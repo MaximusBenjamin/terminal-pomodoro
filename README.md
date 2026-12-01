@@ -21,6 +21,7 @@ A minimalist pomodoro timer for the terminal, built with Go. Lazygit-style TUI w
 - **Log** - View, add, edit, and delete sessions with natural language input
 - **Cloud Sync** - Supabase backend with real-time sync across devices
 - **iOS App** - Companion app with WidgetKit widgets for home screen
+- **iPhone widgets without sideloading** - Home and lock screen widgets via the free Scriptable app ([widgets/scriptable](widgets/scriptable/README.md))
 - **Dark theme** - Tokyo Night inspired color palette
 
 ## Install
