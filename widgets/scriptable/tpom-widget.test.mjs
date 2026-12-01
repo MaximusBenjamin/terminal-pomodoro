@@ -36,14 +36,15 @@ function stats(over = {}) {
 }
 
 test('parseParameter reads goal, handle and per-category goals', () => {
-  assert.deepEqual(w.parseParameter('goal=5; handle=alice ;Mathematics=2,programming=1,5'), {
+  assert.deepEqual(w.parseParameter('goal=5; handle=alice ;Mathematics=2,programming=1,5;view=Timer'), {
     handle: 'alice',
     goal: 5,
+    view: 'timer',
     categoryGoals: { mathematics: 2, programming: 1 }
   });
   assert.equal(w.parseParameter('goal=4,5').goal, 4); // comma separates entries
   assert.equal(w.parseParameter('goal=4.5').goal, 4.5);
-  assert.deepEqual(w.parseParameter(''), { handle: null, goal: null, categoryGoals: {} });
+  assert.deepEqual(w.parseParameter(''), { handle: null, goal: null, view: null, categoryGoals: {} });
   assert.equal(w.parseParameter('goal=abc').goal, null);
 });
 
@@ -88,6 +89,31 @@ test('live timer is passed through only when working', () => {
   const live = { working: true, state: 'running', habit: 'mathematics', remainingSeconds: 600, overtimeSeconds: 0, isOvertime: false };
   assert.equal(w.summarize(stats({ now: live }), { nowKey: '2026-12-01' }).live.habit, 'mathematics');
   assert.equal(w.summarize(stats(), { nowKey: '2026-12-01' }).live, null);
+});
+
+test('quiet days order categories by all-time hours, not the alphabet', () => {
+  const st = stats({
+    weekByHabit: [
+      { habit: 'finance', color: '#9ece6a', daily: [0, 0, 0, 0, 0, 0, 0] },
+      { habit: 'japanese', color: '#e0af68', daily: [0, 0, 0, 0, 0, 0, 0] },
+      { habit: 'mathematics', color: '#bb9af7', daily: [0, 0, 0, 0, 0, 0, 0] }
+    ],
+    habitTotals: [
+      { habit: 'mathematics', hours: 200 },
+      { habit: 'japanese', hours: 54 },
+      { habit: 'finance', hours: 3 }
+    ]
+  });
+  const v = w.summarize(st, { nowKey: '2026-12-01' });
+  assert.deepEqual(v.categories.map((c) => c.name), ['mathematics', 'japanese', 'finance']);
+});
+
+test('shortName keeps lock-screen labels short', () => {
+  assert.equal(w.shortName('mathematics'), 'Maths');
+  assert.equal(w.shortName('programming'), 'Code');
+  assert.equal(w.shortName('cooking'), 'Cooking');
+  assert.equal(w.shortName('neuroscience'), 'Neurosc.');
+  assert.equal(w.shortName(null), 'Focus');
 });
 
 test('formatting', () => {

@@ -16,17 +16,35 @@ What they show:
 
 | Size | Where | Content |
 |---|---|---|
-| Small | home screen | today / goal, streak, live timer or week |
-| Medium | home screen | the small widget plus the top categories |
-| Large | home screen | everything, plus the week chart |
-| Circular | lock screen | ring with today's hours |
-| Rectangular | lock screen | today / goal, streak, live timer or top categories |
+| Small | home screen | goal ring with today's hours; streak chip and the timer pill (or week chip) |
+| Medium | home screen | goal ring, streak and week chips; timer pill and per-category bars in each category's colour |
+| Large | home screen | ring, "1.4h to go", chips, timer pill, all categories in two columns, the week chart with a goal line |
+| Circular | lock screen | gauge of today against the goal |
+| Rectangular | lock screen | one of four panels, picked with `view=` (below) |
 | Inline | lock screen (above the clock) | `⏱ 2.4h/4h · 🔥12` |
+
+### Lock screen: two panels side by side
+
+A rectangular widget takes half the lock-screen row, so two fit side by side.
+Give each one a different panel in its **Parameter** field:
+
+| Parameter | Panel |
+|---|---|
+| `view=today` | gauge with today's hours, "1.4h to go", streak in days |
+| `view=timer` | the live timer large (`Maths · paused`, `17:43`) with its progress; the top categories when nothing runs |
+| `view=categories` | the top three categories today with bars and hours |
+| (empty) | everything in one: today / goal, streak, bar, and the timer or top categories |
+
+A good pair is `view=today` on the left and `view=timer` on the right.
+Lock-screen widgets are tinted by iOS, so they use weight, size and symbols
+rather than colour.
 
 ## Install (about 3 minutes, once)
 
 1. Install **Scriptable** from the App Store.
-2. Open `tpom-widget.js` from this folder and copy the whole file. The easiest
+2. Open `tpom-widget.js` from this folder and copy the whole file. (Updating:
+   replace the script's whole text in Scriptable; the widgets keep their
+   settings.) The easiest
    way to get it on the phone: open the file on GitHub in Safari on the phone,
    tap **Raw**, select all, copy. (Or AirDrop / Notes from the Mac.)
 3. In Scriptable tap **+**, paste, tap the title at the top and rename the
@@ -52,12 +70,13 @@ Per widget, in its **Parameter** field (long-press, Edit Widget):
 ```
 goal=5
 goal=4;mathematics=2;programming=1.5
+view=timer;goal=5
 ```
 
 `goal` is the daily goal in hours (default 4). Any other `name=hours` entry is
 a daily goal for that category (names as in tpom, case does not matter). Use a
-dot for decimals; `;` or `,` separates entries. `handle=...` reads another
-public profile.
+dot for decimals; `;` or `,` separates entries. `view=` picks the lock-screen
+panel (above). `handle=...` reads another public profile.
 
 For defaults that apply to every widget, edit the constants at the top of the
 script in Scriptable: `DAILY_GOAL_HOURS`, `CATEGORY_GOALS`, `TAP_URL`.

@@ -41,13 +41,14 @@ const C = {
 // ---- pure logic (also run by tpom-widget.test.mjs under node) -------------
 
 function parseParameter(raw) {
-  const out = { handle: null, goal: null, categoryGoals: {} };
+  const out = { handle: null, goal: null, view: null, categoryGoals: {} };
   if (!raw) return out;
   for (const part of String(raw).split(/[;,\n]/)) {
     const [k, v] = part.split('=').map((s) => (s || '').trim());
     if (!k || v === undefined || v === '') continue;
     const key = k.toLowerCase();
     if (key === 'handle') out.handle = v;
+    else if (key === 'view') out.view = v.toLowerCase();
     else {
       const n = Number(v.replace(',', '.'));
       if (!Number.isFinite(n) || n < 0) continue;
@@ -97,15 +98,22 @@ function summarize(stats, opts = {}) {
   const stale = !!(opts.nowKey && todayKey && opts.nowKey !== todayKey);
   const idx = todayKey ? weekdayIndex(todayKey) : 0;
 
+  const allTime = {};
+  for (const t of stats.habitTotals || []) allTime[t.habit] = t.hours || 0;
+  // Busiest today first; on a quiet day the categories you use most overall
+  // lead, rather than an alphabetical list of zeros.
   const categories = (stats.weekByHabit || [])
     .map((w) => {
       const daily = w.daily || [];
       const week = daily.reduce((a, b) => a + b, 0);
       const today = stale ? 0 : daily[idx] || 0;
       const g = catGoals[String(w.habit).toLowerCase()];
-      return { name: w.habit, color: w.color, today, week, goal: g != null ? g : null };
+      return { name: w.habit, color: w.color, today, week, allTime: allTime[w.habit] || 0, goal: g != null ? g : null };
     })
-    .sort((a, b) => b.today - a.today || b.week - a.week || a.name.localeCompare(b.name));
+    .sort(
+      (a, b) =>
+        b.today - a.today || b.week - a.week || b.allTime - a.allTime || a.name.localeCompare(b.name)
+    );
 
   // Seven Monday-based day totals for the current week.
   const weekDaily = [0, 0, 0, 0, 0, 0, 0];
@@ -128,6 +136,16 @@ function summarize(stats, opts = {}) {
     generatedAt: stats.generatedAt ? new Date(stats.generatedAt) : null,
     stale
   };
+}
+
+const SHORT_NAMES = { mathematics: 'Maths', programming: 'Code', japanese: 'Japanese', finance: 'Finance', physics: 'Physics', reading: 'Reading' };
+
+// Short, capitalised category label for the lock screen (at most 8 letters).
+function shortName(name) {
+  const n = String(name || 'focus').toLowerCase();
+  if (SHORT_NAMES[n]) return SHORT_NAMES[n];
+  const cap = n.charAt(0).toUpperCase() + n.slice(1);
+  return cap.length > 8 ? cap.slice(0, 7) + '.' : cap;
 }
 
 function lowerKeys(o) {
@@ -172,34 +190,71 @@ async function loadStats(handle) {
   }
 }
 
+
 const col = (hex, a) => (a == null ? new Color(hex) : new Color(hex, a));
 
-function barImage(width, height, fraction, fill, track) {
+// Widget sizes in points by screen width (Apple's published sizes). Unknown
+// screens take the next smaller known size so nothing overflows.
+const SIZES = [
+  // [screen width, small, medium w, medium h, large h]
+  [428, 170, 364, 170, 382],
+  [414, 169, 360, 169, 379],
+  [390, 158, 338, 158, 354],
+  [375, 155, 329, 155, 345],
+  [320, 141, 292, 141, 311]
+];
+
+function familySize(family) {
+  const s = Device.screenSize();
+  const width = Math.min(s.width, s.height);
+  const row = SIZES.find((r) => width >= r[0]) || SIZES[SIZES.length - 1];
+  if (family === 'small') return { w: row[1], h: row[1] };
+  if (family === 'large' || family === 'extraLarge') return { w: row[2], h: row[4] };
+  // Lock screen: circular is square, rectangular about 2.2 : 1.
+  const big = row[0] >= 428;
+  const mid = row[0] >= 390;
+  if (family === 'accessoryCircular') return { w: big ? 76 : mid ? 72 : 68, h: big ? 76 : mid ? 72 : 68 };
+  if (family === 'accessoryRectangular') return { w: big ? 172 : mid ? 158 : 150, h: big ? 76 : mid ? 72 : 68 };
+  return { w: row[2], h: row[3] };
+}
+
+// Type scale, shared by every size.
+const T = {
+  label: () => Font.semiboldRoundedSystemFont(11),
+  body: () => Font.mediumRoundedSystemFont(13),
+  num: () => Font.semiboldRoundedSystemFont(13),
+  chip: () => Font.semiboldRoundedSystemFont(12),
+  small: () => Font.mediumRoundedSystemFont(11)
+};
+
+function ctxOf(w, h) {
   const ctx = new DrawContext();
-  ctx.size = new Size(width, height);
+  ctx.size = new Size(w, h);
   ctx.opaque = false;
   ctx.respectScreenScale = true;
-  const r = height / 2;
-  const bg = new Path();
-  bg.addRoundedRect(new Rect(0, 0, width, height), r, r);
-  ctx.addPath(bg);
-  ctx.setFillColor(track);
+  return ctx;
+}
+
+function fillRounded(ctx, rect, r, color) {
+  const p = new Path();
+  p.addRoundedRect(rect, r, r);
+  ctx.addPath(p);
+  ctx.setFillColor(color);
   ctx.fillPath();
+}
+
+function barImage(width, height, fraction, fill, track) {
+  const ctx = ctxOf(width, height);
+  const r = height / 2;
+  fillRounded(ctx, new Rect(0, 0, width, height), r, track);
   const f = Math.max(0, Math.min(1, fraction));
-  if (f > 0) {
-    const w = Math.max(height, width * f);
-    const fg = new Path();
-    fg.addRoundedRect(new Rect(0, 0, w, height), r, r);
-    ctx.addPath(fg);
-    ctx.setFillColor(fill);
-    ctx.fillPath();
-  }
+  if (f > 0) fillRounded(ctx, new Rect(0, 0, Math.max(height, width * f), height), r, fill);
   return ctx.getImage();
 }
 
 function arcPoints(cx, cy, radius, fraction) {
   const pts = [];
-  const steps = Math.max(2, Math.ceil(120 * fraction));
+  const steps = Math.max(2, Math.ceil(160 * fraction));
   for (let i = 0; i <= steps; i++) {
     const a = -Math.PI / 2 + 2 * Math.PI * fraction * (i / steps);
     pts.push(new Point(cx + radius * Math.cos(a), cy + radius * Math.sin(a)));
@@ -207,85 +262,73 @@ function arcPoints(cx, cy, radius, fraction) {
   return pts;
 }
 
-function ringImage(size, lineWidth, fraction, fill, track, label, sublabel, textColor) {
-  const ctx = new DrawContext();
-  ctx.size = new Size(size, size);
-  ctx.opaque = false;
-  ctx.respectScreenScale = true;
+// Progress ring with round caps, the hours in the middle and the goal under it.
+function ringImage(size, line, fraction, fill, track, label, sublabel, textColor, subColor) {
+  const ctx = ctxOf(size, size);
   const c = size / 2;
-  const radius = c - lineWidth / 2 - 1;
-  const t = new Path();
-  t.addLines(arcPoints(c, c, radius, 1));
-  ctx.addPath(t);
-  ctx.setStrokeColor(track);
-  ctx.setLineWidth(lineWidth);
-  ctx.strokePath();
+  const radius = c - line / 2 - 1;
+  const stroke = (pts, color) => {
+    const p = new Path();
+    p.addLines(pts);
+    ctx.addPath(p);
+    ctx.setStrokeColor(color);
+    ctx.setLineWidth(line);
+    ctx.strokePath();
+  };
+  stroke(arcPoints(c, c, radius, 1), track);
   const f = Math.max(0, Math.min(1, fraction));
   if (f > 0) {
-    const p = new Path();
-    p.addLines(arcPoints(c, c, radius, f));
-    ctx.addPath(p);
-    ctx.setStrokeColor(fill);
-    ctx.setLineWidth(lineWidth);
-    ctx.strokePath();
-  }
-  if (label) {
-    ctx.setTextAlignedCenter();
-    ctx.setTextColor(textColor);
-    ctx.setFont(Font.boldRoundedSystemFont(size * 0.26));
-    const h = size * 0.32;
-    const top = sublabel ? c - h * 0.75 : c - h / 2;
-    ctx.drawTextInRect(label, new Rect(0, top, size, h));
-    if (sublabel) {
-      ctx.setFont(Font.mediumRoundedSystemFont(size * 0.14));
-      ctx.drawTextInRect(sublabel, new Rect(0, top + h * 0.9, size, size * 0.2));
+    const pts = arcPoints(c, c, radius, f);
+    stroke(pts, fill);
+    ctx.setFillColor(fill);
+    for (const pt of [pts[0], pts[pts.length - 1]]) {
+      ctx.fillEllipse(new Rect(pt.x - line / 2, pt.y - line / 2, line, line));
     }
+  }
+  ctx.setTextAlignedCenter();
+  const big = size * 0.27;
+  const sub = size * 0.12;
+  const block = big * 1.2 + (sublabel ? sub * 1.3 : 0);
+  let y = c - block / 2;
+  ctx.setFont(Font.boldRoundedSystemFont(big));
+  ctx.setTextColor(textColor);
+  ctx.drawTextInRect(label, new Rect(0, y, size, big * 1.25));
+  if (sublabel) {
+    y += big * 1.2;
+    ctx.setFont(Font.semiboldRoundedSystemFont(sub));
+    ctx.setTextColor(subColor || textColor);
+    ctx.drawTextInRect(sublabel, new Rect(0, y, size, sub * 1.4));
   }
   return ctx.getImage();
 }
 
 function weekBarsImage(width, height, values, todayIndex, goal) {
-  const ctx = new DrawContext();
-  ctx.size = new Size(width, height);
-  ctx.opaque = false;
-  ctx.respectScreenScale = true;
+  const ctx = ctxOf(width, height);
   const labelH = 14;
-  const chartH = height - labelH - 2;
+  const chartH = height - labelH - 4;
   const max = Math.max(goal || 0, ...values, 0.01);
-  const gap = 6;
+  const gap = 8;
   const bw = (width - gap * 6) / 7;
   const days = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
-  ctx.setFont(Font.mediumRoundedSystemFont(10));
+  ctx.setFont(Font.semiboldRoundedSystemFont(10));
   ctx.setTextAlignedCenter();
   for (let i = 0; i < 7; i++) {
     const x = i * (bw + gap);
-    const track = new Path();
-    track.addRoundedRect(new Rect(x, 0, bw, chartH), 3, 3);
-    ctx.addPath(track);
-    ctx.setFillColor(col(C.dim, 0.35));
-    ctx.fillPath();
+    fillRounded(ctx, new Rect(x, 0, bw, chartH), 5, col(C.dim, 0.35));
     const v = values[i] || 0;
     if (v > 0) {
-      const h = Math.max(3, (chartH * v) / max);
-      const bar = new Path();
-      bar.addRoundedRect(new Rect(x, chartH - h, bw, h), 3, 3);
-      ctx.addPath(bar);
+      const h = Math.max(bw < 10 ? 4 : 8, (chartH * v) / max);
       const met = goal > 0 && v >= goal;
-      ctx.setFillColor(col(met ? C.goalDone : C.accent, i === todayIndex ? 1 : 0.75));
-      ctx.fillPath();
+      fillRounded(ctx, new Rect(x, chartH - h, bw, h), 5, col(met ? C.goalDone : C.accent, i === todayIndex ? 1 : 0.7));
     }
     ctx.setTextColor(col(i === todayIndex ? C.fg : C.muted));
-    ctx.drawTextInRect(days[i], new Rect(x, chartH + 2, bw, labelH));
+    ctx.drawTextInRect(days[i], new Rect(x, chartH + 4, bw, labelH));
   }
   if (goal > 0 && goal <= max) {
     const y = chartH - (chartH * goal) / max;
-    const line = new Path();
-    line.move(new Point(0, y));
-    line.addLine(new Point(width, y));
-    ctx.addPath(line);
-    ctx.setStrokeColor(col(C.goalDone, 0.6));
-    ctx.setLineWidth(1);
-    ctx.strokePath();
+    for (let x = 0; x < width; x += 6) {
+      fillRounded(ctx, new Rect(x, y - 0.5, 3, 1), 0.5, col(C.goalDone, 0.7));
+    }
   }
   return ctx.getImage();
 }
@@ -294,7 +337,7 @@ function text(stack, str, font, color, opts = {}) {
   const t = stack.addText(str);
   t.font = font;
   t.textColor = color;
-  if (opts.lines) t.lineLimit = opts.lines;
+  t.lineLimit = opts.lines || 1;
   if (opts.scale) t.minimumScaleFactor = opts.scale;
   return t;
 }
@@ -308,90 +351,119 @@ function symbol(stack, name, size, color) {
   return img;
 }
 
-// Live timer row. A running timer counts down (or up in overtime) on its own via
-// a timer-style date, so it ticks between widget refreshes.
-function addLive(stack, v, fontSize) {
+function hstack(parent, opts = {}) {
+  const s = parent.addStack();
+  s.layoutHorizontally();
+  s.centerAlignContent();
+  if (opts.bg) s.backgroundColor = opts.bg;
+  if (opts.radius) s.cornerRadius = opts.radius;
+  if (opts.pad) s.setPadding(...opts.pad);
+  if (opts.size) s.size = opts.size;
+  return s;
+}
+
+function vstack(parent, opts = {}) {
+  const s = parent.addStack();
+  s.layoutVertically();
+  if (opts.size) s.size = opts.size;
+  return s;
+}
+
+// Compact chip: icon + value on a card background.
+function chip(parent, icon, value, iconColor, valueColor) {
+  const c = hstack(parent, { bg: col(C.card), radius: 9, pad: [4, 8, 4, 9] });
+  symbol(c, icon, 11, iconColor);
+  c.addSpacer(4);
+  text(c, value, T.chip(), valueColor || col(C.fg));
+  return c;
+}
+
+function streakChip(parent, v) {
+  const on = v.streak > 0;
+  return chip(parent, 'flame.fill', String(v.streak), col(on ? C.streak : C.muted), col(on ? C.fg : C.muted));
+}
+
+function weekChip(parent, v) {
+  return chip(parent, 'calendar', v.week == null ? '–' : fmtHours(v.week), col(C.accent), col(C.fg));
+}
+
+function offlineChip(parent, v) {
+  const at = v.generatedAt ? fmtTime(v.generatedAt) : '';
+  return chip(parent, 'wifi.slash', at || 'offline', col(C.streak), col(C.muted));
+}
+
+// Timer pill, tinted with the habit's colour. A running timer counts down (or up
+// in overtime) by itself through a timer-style date, between widget refreshes.
+function timerPill(parent, v, opts = {}) {
   const live = v.live;
-  if (!live) return false;
-  const row = stack.addStack();
-  row.layoutHorizontally();
-  row.centerAlignContent();
-  const color = col(live.color || C.accent);
-  symbol(row, live.state === 'paused' ? 'pause.circle.fill' : 'timer', fontSize + 1, color);
-  row.addSpacer(4);
-  const name = (live.habit || 'focus') + ' ';
-  text(row, name, Font.mediumRoundedSystemFont(fontSize), col(C.fg), { lines: 1, scale: 0.7 });
+  const tint = live.color || C.accent;
+  const p = hstack(parent, { bg: col(tint, 0.18), radius: 11, pad: [4, 9, 4, 10] });
+  const paused = live.state === 'paused';
+  const over = !paused && live.isOvertime;
+  symbol(p, paused ? 'pause.fill' : over ? 'plus' : 'play.fill', 10, col(tint));
+  p.addSpacer(5);
+  if (!opts.compact) {
+    text(p, opts.short ? shortName(live.habit) : live.habit || 'focus', T.chip(), col(C.fg), { scale: 0.7 });
+    p.addSpacer(6);
+  }
   const base = v.generatedAt ? v.generatedAt.getTime() : Date.now();
-  if (live.state === 'paused') {
-    text(row, `paused ${fmtClock(live.remainingSeconds)}`, Font.mediumMonospacedSystemFont(fontSize), col(C.muted));
-  } else if (live.isOvertime) {
-    text(row, '+', Font.mediumMonospacedSystemFont(fontSize), col(C.streak));
-    const d = row.addDate(new Date(base - live.overtimeSeconds * 1000));
-    d.applyTimerStyle();
-    d.font = Font.mediumMonospacedSystemFont(fontSize);
-    d.textColor = col(C.streak);
+  const font = Font.semiboldMonospacedSystemFont(12);
+  if (paused) {
+    if (!opts.compact) text(p, 'paused ', T.chip(), col(C.muted));
+    text(p, fmtClock(live.remainingSeconds), font, col(C.muted));
   } else {
-    const d = row.addDate(new Date(base + live.remainingSeconds * 1000));
+    const d = p.addDate(new Date(over ? base - live.overtimeSeconds * 1000 : base + live.remainingSeconds * 1000));
     d.applyTimerStyle();
-    d.font = Font.mediumMonospacedSystemFont(fontSize);
-    d.textColor = col(C.fg);
+    d.font = font;
+    d.textColor = col(over ? C.streak : C.fg);
+    d.lineLimit = 1;
   }
-  return true;
+  if (!opts.compact) p.addSpacer();
+  return p;
 }
 
-function addHeader(stack, v, compact) {
-  const row = stack.addStack();
-  row.layoutHorizontally();
-  row.centerAlignContent();
-  text(row, 'TODAY', Font.semiboldRoundedSystemFont(compact ? 11 : 12), col(C.muted));
-  row.addSpacer();
-  symbol(row, 'flame.fill', compact ? 11 : 12, col(v.streak > 0 ? C.streak : C.dim));
-  row.addSpacer(2);
-  text(row, String(v.streak), Font.boldRoundedSystemFont(compact ? 12 : 13), col(v.streak > 0 ? C.streak : C.muted));
+// One category: colour dot, name, hours, and a bar in the category's colour
+// (scaled against the category goal, or else the day goal).
+function categoryRow(parent, v, c, width) {
+  const box = vstack(parent);
+  const top = hstack(box);
+  top.size = new Size(width, 0);
+  const dot = top.addImage(barImage(7, 7, 1, col(c.color || C.accent), col(C.dim)));
+  dot.imageSize = new Size(7, 7);
+  top.addSpacer(6);
+  text(top, c.name, T.body(), col(C.fg), { scale: 0.75 });
+  top.addSpacer();
+  const label = c.goal != null ? `${fmtHours(c.today)} / ${fmtHours(c.goal)}` : fmtHours(c.today);
+  text(top, label, T.num(), col(c.today > 0 ? C.fg : C.muted));
+  box.addSpacer(4);
+  const denom = c.goal != null && c.goal > 0 ? c.goal : Math.max(v.goal || 0, ...v.categories.map((x) => x.today), 0.01);
+  box.addImage(barImage(width, 5, c.today / denom, col(c.color || C.accent), col(c.color || C.accent, 0.16)));
 }
 
-function addTodayBlock(stack, v, width, big) {
-  const hrs = stack.addStack();
-  hrs.layoutHorizontally();
-  hrs.bottomAlignContent();
-  text(hrs, fmtHours(v.today), Font.boldRoundedSystemFont(big), col(v.goalMet ? C.goalDone : C.fg), { lines: 1, scale: 0.6 });
-  hrs.addSpacer(4);
-  if (v.goal > 0) text(hrs, `/ ${fmtHours(v.goal)}`, Font.mediumRoundedSystemFont(Math.round(big * 0.42)), col(C.muted), { lines: 1 });
-  stack.addSpacer(6);
-  if (v.goal > 0) {
-    stack.addImage(barImage(width, 7, v.progress, col(v.goalMet ? C.goalDone : C.accent), col(C.dim, 0.5)));
-  }
-}
-
-function addCategoryRows(stack, v, width, max) {
-  const rows = v.categories.filter((c) => c.today > 0 || c.goal != null).slice(0, max);
-  const show = rows.length ? rows : v.categories.slice(0, Math.min(max, 2));
-  show.forEach((c, i) => {
-    if (i > 0) stack.addSpacer(5);
-    const r = stack.addStack();
-    r.layoutHorizontally();
-    r.centerAlignContent();
-    text(r, c.name, Font.mediumRoundedSystemFont(12), col(C.fg), { lines: 1, scale: 0.7 });
-    r.addSpacer();
-    const label = c.goal != null ? `${fmtHours(c.today)} / ${fmtHours(c.goal)}` : fmtHours(c.today);
-    text(r, label, Font.mediumMonospacedSystemFont(11), col(c.today > 0 ? C.fg : C.muted), { lines: 1 });
-    stack.addSpacer(3);
-    const frac = c.goal != null && c.goal > 0 ? c.today / c.goal : v.today > 0 ? c.today / Math.max(v.today, v.goal || 0) : 0;
-    stack.addImage(barImage(width, 4, frac, col(c.color || C.accent), col(C.dim, 0.45)));
+function categoryList(parent, v, width, count) {
+  const rows = v.categories.slice(0, count);
+  rows.forEach((c, i) => {
+    if (i > 0) parent.addSpacer();
+    categoryRow(parent, v, c, width);
   });
 }
 
-function addFooter(stack, v, offline) {
-  const row = stack.addStack();
-  row.layoutHorizontally();
-  if (v.week != null) text(row, `week ${fmtHours(v.week)}`, Font.mediumRoundedSystemFont(11), col(C.muted));
-  row.addSpacer();
-  if (offline) {
-    const at = v.generatedAt ? ` ${fmtTime(v.generatedAt)}` : '';
-    text(row, `offline${at}`, Font.mediumRoundedSystemFont(11), col(C.streak), { lines: 1 });
-  } else if (v.leewayRemaining > 0) {
-    text(row, `${v.leewayRemaining} leeway`, Font.mediumRoundedSystemFont(11), col(C.muted));
-  }
+function goalRing(parent, v, size) {
+  const met = v.goalMet;
+  const sub = v.goal > 0 ? `of ${fmtHours(v.goal)}` : 'today';
+  const img = parent.addImage(
+    ringImage(size, Math.max(7, size * 0.085), v.progress, col(met ? C.goalDone : C.accent), col(C.dim, 0.55),
+      fmtHours(v.today), sub, col(met ? C.goalDone : C.fg), col(C.muted))
+  );
+  img.imageSize = new Size(size, size);
+  return img;
+}
+
+function background(w) {
+  const g = new LinearGradient();
+  g.colors = [col('#1f2335'), col(C.bg)];
+  g.locations = [0, 1];
+  w.backgroundGradient = g;
 }
 
 function fmtTime(d) {
@@ -401,86 +473,319 @@ function fmtTime(d) {
   return df.string(d);
 }
 
+const PAD = 14;
+
 function buildSmall(w, v, offline) {
-  w.setPadding(14, 14, 14, 14);
-  addHeader(w, v, true);
+  const { h: H } = familySize('small');
+  w.setPadding(PAD, PAD, PAD, PAD);
+  const inner = H - PAD * 2;
+  const ringSize = Math.round(inner - 22 - 8);
+  const top = hstack(w);
+  top.addSpacer();
+  goalRing(top, v, ringSize);
+  top.addSpacer();
   w.addSpacer();
-  addTodayBlock(w, v, 128, 34);
-  w.addSpacer();
-  // Offline: say so instead of showing a cached (possibly finished) timer.
-  if (offline || !addLive(w, v, 11)) addFooter(w, v, offline);
+  const bottom = hstack(w);
+  streakChip(bottom, v);
+  bottom.addSpacer();
+  if (offline) offlineChip(bottom, v);
+  else if (v.live) timerPill(bottom, v, { compact: true });
+  else weekChip(bottom, v);
 }
 
 function buildMedium(w, v, offline) {
-  w.setPadding(14, 16, 14, 16);
-  const row = w.addStack();
-  row.layoutHorizontally();
-  const left = row.addStack();
-  left.layoutVertically();
-  left.size = new Size(118, 0);
-  addHeader(left, v, true);
+  const { w: W, h: H } = familySize('medium');
+  w.setPadding(PAD, PAD + 2, PAD, PAD + 2);
+  const innerW = W - (PAD + 2) * 2;
+  const innerH = H - PAD * 2;
+  const ringSize = Math.round(innerH - 24 - 8);
+  const leftW = Math.max(ringSize, 116);
+  const gap = 16;
+  const rightW = innerW - leftW - gap;
+
+  const row = hstack(w);
+  row.topAlignContent();
+  const left = vstack(row, { size: new Size(leftW, innerH) });
+  const ringRow = hstack(left);
+  ringRow.addSpacer();
+  goalRing(ringRow, v, ringSize);
+  ringRow.addSpacer();
   left.addSpacer();
-  addTodayBlock(left, v, 118, 34);
-  left.addSpacer();
-  if (v.week != null) text(left, `week ${fmtHours(v.week)}`, Font.mediumRoundedSystemFont(11), col(C.muted));
-  row.addSpacer(16);
-  const right = row.addStack();
-  right.layoutVertically();
-  if (v.live) {
-    addLive(right, v, 12);
+  const chips = hstack(left);
+  chips.addSpacer();
+  streakChip(chips, v);
+  chips.addSpacer(6);
+  if (offline) offlineChip(chips, v);
+  else weekChip(chips, v);
+  chips.addSpacer();
+
+  row.addSpacer(gap);
+  const right = vstack(row, { size: new Size(rightW, innerH) });
+  let avail = innerH;
+  if (v.live && !offline) {
+    const p = timerPill(right, v, { short: rightW < 190 });
+    p.size = new Size(rightW, 24);
+    right.addSpacer(10);
+    avail -= 34;
+  } else {
+    text(right, 'TODAY BY CATEGORY', T.label(), col(C.muted));
     right.addSpacer(8);
+    avail -= 21;
   }
-  addCategoryRows(right, v, 160, v.live ? 2 : 3);
-  right.addSpacer();
-  if (offline) addFooter(right, { ...v, week: null }, offline);
+  const rowH = 26; // 16 text + 4 gap + 5 bar, plus breathing room
+  const count = Math.max(1, Math.min(v.categories.length, Math.floor((avail + 6) / (rowH + 6))));
+  categoryList(right, v, rightW, count);
 }
 
 function buildLarge(w, v, offline) {
-  w.setPadding(16, 16, 16, 16);
-  addHeader(w, v, false);
-  w.addSpacer(8);
-  addTodayBlock(w, v, 296, 44);
-  w.addSpacer(10);
-  if (addLive(w, v, 13)) w.addSpacer(10);
-  addCategoryRows(w, v, 296, 5);
-  w.addSpacer();
-  if (v.weekDaily) {
-    text(w, 'THIS WEEK', Font.semiboldRoundedSystemFont(11), col(C.muted));
-    w.addSpacer(6);
-    w.addImage(weekBarsImage(296, 78, v.weekDaily, v.todayIndex, v.goal));
-    w.addSpacer(6);
+  const { w: W, h: H } = familySize('large');
+  w.setPadding(PAD + 2, PAD + 2, PAD + 2, PAD + 2);
+  const innerW = W - (PAD + 2) * 2;
+  const roomy = H >= 375;
+  const ringSize = roomy ? 118 : 100;
+  const chartH = roomy ? 70 : 56;
+
+  const top = hstack(w);
+  top.topAlignContent();
+  goalRing(top, v, ringSize);
+  top.addSpacer(16);
+  const side = vstack(top, { size: new Size(innerW - ringSize - 16, ringSize) });
+  text(side, 'TODAY', T.label(), col(C.muted));
+  side.addSpacer(4);
+  const remaining = v.goal > 0 ? Math.max(0, v.goal - v.today) : 0;
+  const msg = v.goal <= 0 ? `${fmtHours(v.today)} studied` : v.goalMet ? 'Goal reached' : `${fmtHours(remaining)} to go`;
+  text(side, msg, Font.boldRoundedSystemFont(20), col(v.goalMet ? C.goalDone : C.fg), { scale: 0.7 });
+  side.addSpacer();
+  if (v.live && !offline) {
+    const p = timerPill(side, v, { short: innerW - ringSize - 16 < 190 });
+    p.size = new Size(innerW - ringSize - 16, 24);
+    side.addSpacer(8);
   }
-  addFooter(w, v, offline);
+  const chips = hstack(side);
+  streakChip(chips, v);
+  chips.addSpacer(6);
+  if (offline) offlineChip(chips, v);
+  else weekChip(chips, v);
+  if (v.leewayRemaining > 0 && !offline) {
+    chips.addSpacer(6);
+    chip(chips, 'shield.fill', String(v.leewayRemaining), col(C.goalDone), col(C.fg));
+  }
+  chips.addSpacer();
+
+  w.addSpacer();
+  text(w, 'TODAY BY CATEGORY', T.label(), col(C.muted));
+  w.addSpacer(8);
+  // Two columns, up to three rows.
+  const colW = Math.floor((innerW - 18) / 2);
+  const cats = v.categories.slice(0, 6);
+  const grid = vstack(w);
+  for (let r = 0; r < Math.ceil(cats.length / 2); r++) {
+    if (r > 0) grid.addSpacer(10);
+    const line = hstack(grid);
+    line.topAlignContent();
+    const a = vstack(line, { size: new Size(colW, 0) });
+    categoryRow(a, v, cats[r * 2], colW);
+    line.addSpacer(18);
+    const b = vstack(line, { size: new Size(colW, 0) });
+    if (cats[r * 2 + 1]) categoryRow(b, v, cats[r * 2 + 1], colW);
+  }
+
+  w.addSpacer();
+  text(w, 'THIS WEEK', T.label(), col(C.muted));
+  w.addSpacer(8);
+  w.addImage(weekBarsImage(innerW, chartH, v.weekDaily || [0, 0, 0, 0, 0, 0, 0], v.todayIndex, v.goal));
 }
 
-// Lock screen widgets are tinted by iOS, so they use white at varying opacity.
+// Lock screen widgets are tinted by iOS over the wallpaper, so they carry no
+// colour: hierarchy comes from weight, size, opacity and SF Symbols only.
+const WHITE = (a) => new Color('#ffffff', a == null ? 1 : a);
+
+function arcRange(cx, cy, radius, from, sweep) {
+  const pts = [];
+  const steps = Math.max(2, Math.ceil(120 * (sweep / (2 * Math.PI))));
+  for (let i = 0; i <= steps; i++) {
+    const a = from + sweep * (i / steps);
+    pts.push(new Point(cx + radius * Math.cos(a), cy + radius * Math.sin(a)));
+  }
+  return pts;
+}
+
+// Open-bottom gauge (like iOS's capacity gauges): today's hours in the middle,
+// the goal in the gap at the bottom.
+function gaugeImage(size, fraction, label, goalLabel) {
+  const ctx = ctxOf(size, size);
+  const line = Math.round(size * 0.1);
+  const c = size / 2;
+  const radius = c - line / 2 - 1;
+  const from = (135 * Math.PI) / 180;
+  const sweep = (270 * Math.PI) / 180;
+  const stroke = (pts, color) => {
+    const p = new Path();
+    p.addLines(pts);
+    ctx.addPath(p);
+    ctx.setStrokeColor(color);
+    ctx.setLineWidth(line);
+    ctx.strokePath();
+  };
+  const caps = (pts, color) => {
+    ctx.setFillColor(color);
+    for (const pt of [pts[0], pts[pts.length - 1]]) ctx.fillEllipse(new Rect(pt.x - line / 2, pt.y - line / 2, line, line));
+  };
+  const track = arcRange(c, c, radius, from, sweep);
+  stroke(track, WHITE(0.25));
+  caps(track, WHITE(0.25));
+  const f = Math.max(0, Math.min(1, fraction));
+  if (f > 0) {
+    const fill = arcRange(c, c, radius, from, sweep * f);
+    stroke(fill, WHITE());
+    caps(fill, WHITE());
+  }
+  ctx.setTextAlignedCenter();
+  const big = size * 0.28;
+  ctx.setFont(Font.boldRoundedSystemFont(big));
+  ctx.setTextColor(WHITE());
+  ctx.drawTextInRect(label, new Rect(0, c - big * 0.68, size, big * 1.3));
+  if (goalLabel) {
+    const sub = size * 0.15;
+    ctx.setFont(Font.semiboldRoundedSystemFont(sub));
+    ctx.setTextColor(WHITE(0.75));
+    ctx.drawTextInRect(goalLabel, new Rect(0, size - sub * 1.45, size, sub * 1.4));
+  }
+  return ctx.getImage();
+}
+
 function buildCircular(w, v) {
+  const { w: S } = familySize('accessoryCircular');
+  w.setPadding(0, 0, 0, 0);
   w.addAccessoryWidgetBackground = true;
-  const sub = v.goal > 0 ? `/${fmtHours(v.goal)}` : null;
-  const img = w.addImage(ringImage(76, 6, v.progress, Color.white(), new Color('#ffffff', 0.25), fmtHours(v.today), sub, Color.white()));
+  const img = w.addImage(gaugeImage(S, v.progress, fmtHours(v.today), v.goal > 0 ? fmtHours(v.goal) : null));
+  img.imageSize = new Size(S, S);
   img.centerAlignImage();
 }
 
-function buildRectangular(w, v) {
-  const top = w.addStack();
-  top.layoutHorizontally();
-  top.centerAlignContent();
-  text(top, fmtHours(v.today), Font.boldRoundedSystemFont(17), Color.white());
-  if (v.goal > 0) text(top, ` / ${fmtHours(v.goal)}`, Font.mediumRoundedSystemFont(13), new Color('#ffffff', 0.7));
+// A live timer's time: ticking for running/overtime, frozen for paused.
+function liveTime(stack, v, font, color) {
+  const live = v.live;
+  if (live.state === 'paused') return text(stack, fmtClock(live.remainingSeconds), font, color);
+  const base = v.generatedAt ? v.generatedAt.getTime() : Date.now();
+  const over = live.isOvertime;
+  const d = stack.addDate(new Date(over ? base - live.overtimeSeconds * 1000 : base + live.remainingSeconds * 1000));
+  d.applyTimerStyle();
+  d.font = font;
+  d.textColor = color;
+  d.lineLimit = 1;
+  return d;
+}
+
+function liveStatus(v) {
+  const s = v.live.state;
+  return s === 'paused' ? 'paused' : v.live.isOvertime ? 'overtime' : 'focus';
+}
+
+// view=today: gauge on the left, what's left and the streak on the right.
+function rectToday(w, v, W, H) {
+  const row = hstack(w);
+  const g = row.addImage(gaugeImage(H - 4, v.progress, fmtHours(v.today), null));
+  g.imageSize = new Size(H - 4, H - 4);
+  row.addSpacer(10);
+  const col2 = vstack(row);
+  const remaining = v.goal > 0 ? Math.max(0, v.goal - v.today) : 0;
+  text(col2, v.goal <= 0 ? 'today' : v.goalMet ? 'Goal done' : `${fmtHours(remaining)} to go`,
+    Font.boldRoundedSystemFont(15), WHITE(), { scale: 0.7 });
+  if (v.goal > 0) text(col2, `of ${fmtHours(v.goal)} today`, Font.mediumRoundedSystemFont(12), WHITE(0.7), { scale: 0.7 });
+  col2.addSpacer(4);
+  const st = hstack(col2);
+  symbol(st, 'flame.fill', 12, WHITE());
+  st.addSpacer(3);
+  text(st, v.streak === 1 ? '1 day' : `${v.streak} days`, Font.semiboldRoundedSystemFont(13), WHITE());
+  row.addSpacer();
+}
+
+// view=timer: the live timer large; without one, falls back to categories.
+function rectTimer(w, v, W, H) {
+  if (!v.live) return rectCategories(w, v, W, H);
+  const live = v.live;
+  w.addSpacer();
+  const top = hstack(w);
+  symbol(top, live.state === 'paused' ? 'pause.circle.fill' : 'timer', 13, WHITE());
+  top.addSpacer(4);
+  text(top, `${shortName(live.habit)} · ${liveStatus(v)}`, Font.semiboldRoundedSystemFont(13), WHITE(0.85), { scale: 0.75 });
   top.addSpacer();
-  symbol(top, 'flame.fill', 12, Color.white());
-  top.addSpacer(2);
-  text(top, String(v.streak), Font.boldRoundedSystemFont(14), Color.white());
+  w.addSpacer(2);
+  const mid = hstack(w);
+  liveTime(mid, v, Font.boldMonospacedSystemFont(26), WHITE());
+  mid.addSpacer();
   w.addSpacer(3);
-  w.addImage(barImage(150, 5, v.progress, Color.white(), new Color('#ffffff', 0.25)));
-  w.addSpacer(3);
+  const planned = Math.max(1, (live.plannedMinutes || 25) * 60);
+  const done = live.isOvertime ? 1 : 1 - live.remainingSeconds / planned;
+  w.addImage(barImage(W, 5, done, WHITE(), WHITE(0.25)));
+  w.addSpacer();
+}
+
+// view=categories: the top three categories today, in aligned columns.
+function rectCategories(w, v, W, H) {
+  const rows = v.categories.slice(0, 3);
+  const barW = 40;
+  const hoursW = 40;
+  const nameW = W - barW - hoursW - 12;
+  w.addSpacer();
+  rows.forEach((c, i) => {
+    if (i > 0) w.addSpacer(4);
+    const r = hstack(w);
+    const on = c.today > 0;
+    const name = hstack(r, { size: new Size(nameW, 0) });
+    text(name, shortName(c.name), Font.semiboldRoundedSystemFont(13), WHITE(on ? 1 : 0.65), { scale: 0.75 });
+    name.addSpacer();
+    r.addSpacer(6);
+    const denom = c.goal != null && c.goal > 0 ? c.goal : Math.max(v.goal || 0, 0.01);
+    const bar = r.addImage(barImage(barW, 5, c.today / denom, WHITE(), WHITE(0.25)));
+    bar.imageSize = new Size(barW, 5);
+    r.addSpacer(6);
+    const hours = hstack(r, { size: new Size(hoursW, 0) });
+    hours.addSpacer();
+    text(hours, fmtHours(c.today), Font.semiboldMonospacedSystemFont(13), WHITE(on ? 1 : 0.65));
+  });
+  w.addSpacer();
+}
+
+// Default (one widget): today / goal with streak, a bar, and one status line.
+function rectCombined(w, v, W, H) {
+  w.addSpacer();
+  const top = hstack(w);
+  text(top, fmtHours(v.today), Font.boldRoundedSystemFont(20), WHITE());
+  if (v.goal > 0) text(top, ` / ${fmtHours(v.goal)}`, Font.semiboldRoundedSystemFont(14), WHITE(0.65));
+  top.addSpacer();
+  symbol(top, 'flame.fill', 13, WHITE());
+  top.addSpacer(3);
+  text(top, String(v.streak), Font.boldRoundedSystemFont(16), WHITE());
+  w.addSpacer(4);
+  w.addImage(barImage(W, 6, v.progress, WHITE(), WHITE(0.25)));
+  w.addSpacer(5);
+  const line = hstack(w);
   if (v.live) {
-    addLive(w, { ...v, live: { ...v.live, color: '#ffffff' } }, 12);
+    symbol(line, v.live.state === 'paused' ? 'pause.fill' : 'play.fill', 10, WHITE(0.85));
+    line.addSpacer(4);
+    text(line, `${shortName(v.live.habit)} · ${liveStatus(v)}`, Font.semiboldRoundedSystemFont(13), WHITE(0.85), { scale: 0.75 });
+    line.addSpacer();
+    liveTime(line, v, Font.semiboldMonospacedSystemFont(13), WHITE());
   } else {
-    const top2 = v.categories.filter((c) => c.today > 0).slice(0, 2);
-    const line = top2.length ? top2.map((c) => `${c.name.slice(0, 5)} ${fmtHours(c.today)}`).join(' · ') : `week ${fmtHours(v.week)}`;
-    text(w, line, Font.mediumRoundedSystemFont(12), new Color('#ffffff', 0.8), { lines: 1, scale: 0.7 });
+    const active = v.categories.filter((c) => c.today > 0).slice(0, 2);
+    const msg = active.length
+      ? active.map((c) => `${shortName(c.name)} ${fmtHours(c.today)}`).join(' · ')
+      : `This week ${fmtHours(v.week)}`;
+    text(line, msg, Font.semiboldRoundedSystemFont(13), WHITE(0.85), { scale: 0.7 });
+    line.addSpacer();
   }
+  w.addSpacer();
+}
+
+function buildRectangular(w, v, view) {
+  const { w: W, h: H } = familySize('accessoryRectangular');
+  w.setPadding(0, 0, 0, 0);
+  if (view === 'today') rectToday(w, v, W, H);
+  else if (view === 'timer') rectTimer(w, v, W, H);
+  else if (view === 'categories' || view === 'cats') rectCategories(w, v, W, H);
+  else rectCombined(w, v, W, H);
 }
 
 function buildInline(w, v) {
@@ -489,16 +794,20 @@ function buildInline(w, v) {
 }
 
 function buildError(w, family, message) {
-  w.setPadding(14, 14, 14, 14);
   if (family.startsWith('accessory')) {
     text(w, 'tpom offline', Font.mediumSystemFont(12), Color.white());
     return;
   }
-  text(w, 'tpom', Font.boldRoundedSystemFont(16), col(C.fg));
-  w.addSpacer(4);
-  text(w, 'Cannot reach the stats endpoint.', Font.mediumRoundedSystemFont(12), col(C.muted), { lines: 3 });
+  w.setPadding(PAD, PAD, PAD, PAD);
+  const head = hstack(w);
+  symbol(head, 'wifi.slash', 14, col(C.streak));
+  head.addSpacer(6);
+  text(head, 'tpom', Font.boldRoundedSystemFont(16), col(C.fg));
+  w.addSpacer(6);
+  text(w, 'Cannot reach the stats endpoint.', T.body(), col(C.muted), { lines: 3 });
   w.addSpacer(4);
   text(w, message, Font.regularMonospacedSystemFont(10), col(C.streak), { lines: 3, scale: 0.7 });
+  w.addSpacer();
 }
 
 async function main() {
@@ -509,9 +818,7 @@ async function main() {
 
   const { stats, offline, error } = await loadStats(handle);
   const w = new ListWidget();
-  if (!accessory) {
-    w.backgroundColor = col(C.bg);
-  }
+  if (!accessory) background(w);
   if (TAP_URL) w.url = TAP_URL;
 
   if (!stats) {
@@ -521,7 +828,7 @@ async function main() {
     if (family === 'small') buildSmall(w, v, offline);
     else if (family === 'large' || family === 'extraLarge') buildLarge(w, v, offline);
     else if (family === 'accessoryCircular') buildCircular(w, v);
-    else if (family === 'accessoryRectangular') buildRectangular(w, v);
+    else if (family === 'accessoryRectangular') buildRectangular(w, v, param.view);
     else if (family === 'accessoryInline') buildInline(w, v);
     else buildMedium(w, v, offline);
 
@@ -543,7 +850,7 @@ async function main() {
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = { parseParameter, summarize, honestStreak, weekdayIndex, effectiveKey, fmtHours, fmtClock };
+  module.exports = { parseParameter, summarize, honestStreak, weekdayIndex, effectiveKey, fmtHours, fmtClock, shortName };
 }
 if (typeof Script !== 'undefined') {
   main();
