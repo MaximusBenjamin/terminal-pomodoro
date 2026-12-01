@@ -6,12 +6,14 @@ struct Habit: Codable, Identifiable {
     let name: String
     let color: String
     let archived: Bool
+    let countsForStreak: Bool
     let createdAt: String?
 
     enum CodingKeys: String, CodingKey {
         case id
         case userId = "user_id"
         case name, color, archived
+        case countsForStreak = "counts_for_streak"
         case createdAt = "created_at"
     }
 }
@@ -61,6 +63,35 @@ struct NewSession: Codable {
         case overtimeSeconds = "overtime_seconds"
         case completed
         case startTime = "start_time"
+    }
+}
+
+// MARK: - Live timer state (cross-device sync)
+
+/// The currently-running timer for the user (single row, anchor model).
+/// Consumers derive the live clock from startedAt + elapsedBaseSeconds + wall
+/// time, so the row is only written on state transitions (no per-second writes).
+struct LiveState: Codable, Equatable {
+    let userId: UUID?
+    let state: String            // idle | running | paused | overtime
+    let habitId: Int?
+    let plannedMinutes: Int
+    let startedAt: String?       // ISO8601; anchor of current segment, nil when idle/paused
+    let elapsedBaseSeconds: Int
+    let source: String           // terminal | ios
+    let active: Bool
+    let updatedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case userId = "user_id"
+        case state
+        case habitId = "habit_id"
+        case plannedMinutes = "planned_minutes"
+        case startedAt = "started_at"
+        case elapsedBaseSeconds = "elapsed_base_seconds"
+        case source
+        case active
+        case updatedAt = "updated_at"
     }
 }
 

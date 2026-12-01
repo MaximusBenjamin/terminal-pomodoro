@@ -19,6 +19,10 @@ struct TimerView: View {
     @State private var overtimeSeconds = 0
     @State private var elapsedSeconds = 0
     @State private var startTime = Date()
+    // Anchor of the current running segment, mirrored to live_state so other
+    // devices (and the public website) can derive the clock without per-second writes.
+    @State private var segmentStartedAt = Date()
+    @State private var segmentBaseElapsed = 0
     @State private var timerCancellable: AnyCancellable?
     @State private var showSignOutAlert = false
 
@@ -317,27 +321,44 @@ struct TimerView: View {
     }
 
     private func startTimer() {
-        startTime = Date()
+        let now = Date()
+        startTime = now
+        segmentStartedAt = now
+        segmentBaseElapsed = 0
         remainingSeconds = plannedMinutes * 60
         elapsedSeconds = 0
         overtimeSeconds = 0
         timerState = .running
         startTicking()
+        if let habit = selectedHabit {
+            Task { await dataService.startLiveState(habitId: habit.id, plannedMinutes: plannedMinutes, startedAt: now) }
+        }
     }
 
     private func pauseTimer() {
         timerState = .paused
         timerCancellable?.cancel()
+        let base = elapsedSeconds
+        Task { await dataService.patchLiveState(state: "paused", startedAt: nil, elapsedBase: base) }
     }
 
     private func resumeTimer() {
-        timerState = timerState == .paused && remainingSeconds <= 0 ? .overtime : .running
+        let now = Date()
+        segmentStartedAt = now
+        segmentBaseElapsed = elapsedSeconds
+        let isOver = remainingSeconds <= 0
+        timerState = isOver ? .overtime : .running
         startTicking()
+        let state = isOver ? "overtime" : "running"
+        let base = elapsedSeconds
+        Task { await dataService.patchLiveState(state: state, startedAt: now, elapsedBase: base) }
     }
 
     private func stopTimer() {
         timerCancellable?.cancel()
         timerState = .confirming
+        // The run is over; clear the published live state (session save is separate).
+        Task { await dataService.clearLiveState() }
     }
 
     private func startTicking() {
@@ -358,7 +379,15 @@ struct TimerView: View {
             if remainingSeconds <= 0 {
                 remainingSeconds = 0
                 timerState = .overtime
+                // Continuous clock across the boundary: keep the same anchor.
+                let start = segmentStartedAt
+                let base = segmentBaseElapsed
+                Task { await dataService.patchLiveState(state: "overtime", startedAt: start, elapsedBase: base) }
             }
+        }
+        // Heartbeat while active so other devices don't treat the row as stale.
+        if (timerState == .running || timerState == .overtime) && elapsedSeconds % 60 == 0 {
+            Task { await dataService.heartbeatLiveState() }
         }
     }
 

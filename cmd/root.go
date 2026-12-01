@@ -36,8 +36,16 @@ var rootCmd = &cobra.Command{
 
 		m := app.New(c)
 		p := tea.NewProgram(m, tea.WithAltScreen())
-		_, err = p.Run()
-		return err
+		finalModel, err := p.Run()
+		if err != nil {
+			return err
+		}
+		// Bubble Tea does not flush pending commands after tea.Quit, so if the
+		// user quit mid-run, best-effort clear the published live_state here.
+		if am, ok := finalModel.(app.Model); ok && am.TimerWasActive() {
+			_ = c.ClearLiveState()
+		}
+		return nil
 	},
 }
 

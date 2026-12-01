@@ -59,6 +59,19 @@ type Model struct {
 	confirmIsReset   bool // true = reset confirmation, false = stop confirmation
 	stashedCompleted bool
 	lastErr          string
+
+	// live_state anchor for cross-device sync (see internal/api live_state methods).
+	// segmentStart / segmentBaseElapsed describe the current running segment so a
+	// consumer can derive the live clock without per-second writes.
+	segmentStart       time.Time
+	segmentBaseElapsed int
+	tickCount          int
+
+	// remote is a run started on *another* device (phone/web), shown read-only
+	// while this terminal is idle. nil when there's nothing to mirror. remoteTick
+	// paces the periodic live_state read (see remotePollEvery).
+	remote     *common.LiveState
+	remoteTick int
 }
 
 // New creates a new timer model with default settings.
@@ -83,9 +96,10 @@ func New(c *api.Client) Model {
 	return m
 }
 
-// Init implements tea.Model.
+// Init implements tea.Model. It starts the remote-run poll so a timer running
+// on another device is mirrored read-only while this terminal is idle.
 func (m Model) Init() tea.Cmd {
-	return nil
+	return remoteTickCmd()
 }
 
 // Update implements tea.Model.
@@ -123,6 +137,12 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 
 	case TickMsg:
 		return m.handleTick()
+
+	case remoteTickMsg:
+		return m.handleRemoteTick()
+
+	case remoteLiveMsg:
+		return m.handleRemoteLive(msg)
 
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
@@ -202,19 +222,39 @@ func (m Model) handleStartPause() (Model, tea.Cmd) {
 	}
 	switch m.state {
 	case Idle:
+		now := time.Now()
 		m.state = Running
 		m.elapsed = 0
 		m.overtime = 0
-		return m, tickCmd()
+		m.tickCount = 0
+		m.segmentStart = now
+		m.segmentBaseElapsed = 0
+		m.remote = nil // a local run takes over the display from any mirrored one
+		client, habitID, planned := m.client, m.habit.ID, m.plannedMinutes
+		return m, tea.Batch(tickCmd(), writeLiveStateCmd(func() error {
+			return client.StartLiveState(habitID, planned, now)
+		}))
 	case Running, Overtime:
 		m.state = Paused
+		client, base := m.client, m.elapsed
+		return m, writeLiveStateCmd(func() error {
+			return client.PatchLiveState("paused", nil, base)
+		})
 	case Paused:
+		now := time.Now()
+		m.segmentStart = now
+		m.segmentBaseElapsed = m.elapsed
+		state := "running"
 		if m.remaining > 0 {
 			m.state = Running
 		} else {
 			m.state = Overtime
+			state = "overtime"
 		}
-		return m, tickCmd()
+		client, base := m.client, m.elapsed
+		return m, tea.Batch(tickCmd(), writeLiveStateCmd(func() error {
+			return client.PatchLiveState(state, &now, base)
+		}))
 	}
 	return m, nil
 }
@@ -227,7 +267,9 @@ func (m Model) handleStop() (Model, tea.Cmd) {
 	m.stashedCompleted = m.remaining <= 0
 	m.confirmIsReset = false
 	m.state = Confirming
-	return m, nil
+	// The run is over (ticking stopped); clear the published live state now.
+	// Saving the session is independent and happens in handleConfirm.
+	return m, writeLiveStateCmd(m.client.ClearLiveState)
 }
 
 func (m Model) handleReset() (Model, tea.Cmd) {
@@ -239,14 +281,14 @@ func (m Model) handleReset() (Model, tea.Cmd) {
 		m.stashedCompleted = m.remaining <= 0
 		m.confirmIsReset = true
 		m.state = Confirming
-		return m, nil
+		return m, writeLiveStateCmd(m.client.ClearLiveState)
 	}
 	// Nothing elapsed, just reset
 	m.state = Idle
 	m.remaining = m.plannedMinutes * 60
 	m.elapsed = 0
 	m.overtime = 0
-	return m, nil
+	return m, writeLiveStateCmd(m.client.ClearLiveState)
 }
 
 func (m Model) handleTick() (Model, tea.Cmd) {
@@ -255,6 +297,9 @@ func (m Model) handleTick() (Model, tea.Cmd) {
 	}
 
 	m.elapsed++
+	m.tickCount++
+
+	cmds := []tea.Cmd{tickCmd()}
 
 	if m.state == Running {
 		m.remaining--
@@ -262,7 +307,13 @@ func (m Model) handleTick() (Model, tea.Cmd) {
 			m.remaining = 0
 			m.state = Overtime
 			m.overtime++
-			return m, tea.Batch(tickCmd(), playBells())
+			// The clock runs continuously across the boundary: keep the same
+			// anchor and only flip the published state to overtime.
+			client, start, base := m.client, m.segmentStart, m.segmentBaseElapsed
+			cmds = append(cmds, playBells(), writeLiveStateCmd(func() error {
+				return client.PatchLiveState("overtime", &start, base)
+			}))
+			return m, tea.Batch(cmds...)
 		}
 	}
 
@@ -270,7 +321,49 @@ func (m Model) handleTick() (Model, tea.Cmd) {
 		m.overtime++
 	}
 
-	return m, tickCmd()
+	// Periodic heartbeat so a crashed client is detected as stale elsewhere.
+	if m.tickCount%heartbeatInterval == 0 {
+		cmds = append(cmds, writeLiveStateCmd(m.client.HeartbeatLiveState))
+	}
+
+	return m, tea.Batch(cmds...)
+}
+
+// handleRemoteTick re-arms the once-a-second remote ticker (which advances the
+// mirrored clock) and periodically reads live_state to discover a run started on
+// another device. It only reads while this terminal is idle — a local run owns
+// the display and writes its own live_state.
+func (m Model) handleRemoteTick() (Model, tea.Cmd) {
+	cmds := []tea.Cmd{remoteTickCmd()}
+	if m.state == Idle {
+		m.remoteTick++
+		if m.remoteTick%remotePollEvery == 0 {
+			cmds = append(cmds, fetchRemoteLiveCmd(m.client))
+		}
+	} else if m.remote != nil {
+		// A local run started; stop mirroring the remote one.
+		m.remote = nil
+	}
+	return m, tea.Batch(cmds...)
+}
+
+// handleRemoteLive ingests a live_state read. It mirrors only an active,
+// non-stale run from a *different* device (the terminal's own row is ignored).
+func (m Model) handleRemoteLive(msg remoteLiveMsg) (Model, tea.Cmd) {
+	if !msg.ok {
+		return m, nil // transient fetch error: keep the current display
+	}
+	if m.state != Idle {
+		m.remote = nil
+		return m, nil
+	}
+	ls := msg.ls
+	if ls != nil && ls.Source != "terminal" && ls.IsActiveRun() {
+		m.remote = ls
+	} else {
+		m.remote = nil
+	}
+	return m, nil
 }
 
 func playBells() tea.Cmd {
@@ -315,6 +408,12 @@ func (m Model) IsRunning() bool {
 	return m.state == Running || m.state == Overtime
 }
 
+// IsActive returns true if a run is in progress (running, overtime, or paused),
+// i.e. live_state on the server may still be marked active.
+func (m Model) IsActive() bool {
+	return m.state == Running || m.state == Overtime || m.state == Paused
+}
+
 // IsConfirming returns true if waiting for save/discard confirmation.
 func (m Model) IsConfirming() bool {
 	return m.state == Confirming
@@ -322,6 +421,11 @@ func (m Model) IsConfirming() bool {
 
 // View renders the timer display.
 func (m Model) View() string {
+	// While idle, mirror a run started on another device (read-only).
+	if m.state == Idle && m.remote != nil {
+		return m.viewRemote()
+	}
+
 	var sections []string
 
 	// Time display
@@ -364,6 +468,89 @@ func (m Model) View() string {
 	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, content)
 }
 
+// viewRemote renders, read-only, a run started on another device. The clock is
+// derived from the live_state anchor at render time, so it advances on every
+// remote tick even though the row is only written on transitions.
+func (m Model) viewRemote() string {
+	r := m.remote
+	elapsed := r.LiveElapsed(time.Now())
+	planned := r.PlannedMinutes * 60
+	if planned < 1 {
+		planned = 1
+	}
+	isOver := r.State == "overtime" || elapsed >= planned
+	isPaused := r.State == "paused"
+
+	var minutes, seconds int
+	if isOver {
+		minutes = elapsed / 60
+		seconds = elapsed % 60
+	} else {
+		rem := planned - elapsed
+		if rem < 0 {
+			rem = 0
+		}
+		minutes = rem / 60
+		seconds = rem % 60
+	}
+
+	var timeStyle lipgloss.Style
+	switch {
+	case isOver:
+		timeStyle = lipgloss.NewStyle().Foreground(theme.ColorSuccess).Bold(true)
+	case isPaused:
+		timeStyle = lipgloss.NewStyle().Foreground(theme.ColorWarning).Bold(true)
+	default:
+		timeStyle = lipgloss.NewStyle().Foreground(theme.ColorAccent).Bold(true)
+	}
+
+	// Progress bar (full while in overtime).
+	pct := 1.0
+	if !isOver {
+		pct = float64(elapsed) / float64(planned)
+	}
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 1 {
+		pct = 1
+	}
+
+	// Resolve the habit name/color from the loaded list.
+	habitName := "focus"
+	habitColor := string(theme.ColorAccent)
+	for _, h := range m.habits {
+		if h.ID == r.HabitID {
+			habitName = h.Name
+			habitColor = h.Color
+			break
+		}
+	}
+
+	phase := "running"
+	if isPaused {
+		phase = "paused"
+	} else if isOver {
+		phase = "overtime"
+	}
+	device := r.Source
+	if device == "" {
+		device = "another device"
+	}
+
+	sections := []string{
+		bigTime(minutes, seconds, timeStyle),
+		"",
+		m.progress.ViewAs(pct),
+		"",
+		lipgloss.NewStyle().Foreground(lipgloss.Color(habitColor)).Render(habitName),
+		common.MutedStyle.Render(fmt.Sprintf("⟲ %s on %s", phase, device)),
+	}
+
+	content := lipgloss.JoinVertical(lipgloss.Center, sections...)
+	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, content)
+}
+
 func (m Model) renderBigTime() string {
 	var minutes, seconds int
 	isOvertime := m.state == Overtime
@@ -384,30 +571,6 @@ func (m Model) renderBigTime() string {
 		seconds = m.remaining % 60
 	}
 
-	// Clamp minutes to 2 digits for display
-	if minutes > 99 {
-		minutes = 99
-	}
-
-	d1 := minutes / 10
-	d2 := minutes % 10
-	d3 := seconds / 10
-	d4 := seconds % 60 % 10
-
-	// Build 3 lines of the big time display
-	var lines [3]string
-	for row := 0; row < 3; row++ {
-		parts := []string{}
-		parts = append(parts,
-			bigDigits[d1][row], " ",
-			bigDigits[d2][row], " ",
-			bigColon[row], " ",
-			bigDigits[d3][row], " ",
-			bigDigits[d4][row],
-		)
-		lines[row] = strings.Join(parts, "")
-	}
-
 	// Style the time based on state
 	var timeStyle lipgloss.Style
 	switch {
@@ -419,11 +582,39 @@ func (m Model) renderBigTime() string {
 		timeStyle = lipgloss.NewStyle().Foreground(theme.ColorAccent).Bold(true)
 	}
 
-	styled := make([]string, 3)
-	for i, line := range lines {
-		styled[i] = timeStyle.Render(line)
+	return bigTime(minutes, seconds, timeStyle)
+}
+
+// bigTime renders mm:ss as the 3-line tall ASCII display in the given style.
+// minutes is clamped to two digits.
+func bigTime(minutes, seconds int, style lipgloss.Style) string {
+	if minutes > 99 {
+		minutes = 99
+	}
+	if minutes < 0 {
+		minutes = 0
+	}
+	d1 := minutes / 10
+	d2 := minutes % 10
+	d3 := seconds / 10
+	d4 := seconds % 10
+
+	var lines [3]string
+	for row := 0; row < 3; row++ {
+		parts := []string{
+			bigDigits[d1][row], " ",
+			bigDigits[d2][row], " ",
+			bigColon[row], " ",
+			bigDigits[d3][row], " ",
+			bigDigits[d4][row],
+		}
+		lines[row] = strings.Join(parts, "")
 	}
 
+	styled := make([]string, 3)
+	for i, line := range lines {
+		styled[i] = style.Render(line)
+	}
 	return lipgloss.JoinVertical(lipgloss.Center, styled...)
 }
 

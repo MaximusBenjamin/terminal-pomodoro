@@ -10,8 +10,10 @@ struct WidgetSnapshot: Codable {
 }
 
 struct WidgetAuthToken: Codable {
+    // Short-lived access token only. The refresh token is deliberately NOT stored
+    // here: the widget never refreshes (see WidgetAPIClient), and keeping a
+    // long-lived credential in unencrypted App Group UserDefaults is a needless risk.
     let accessToken: String
-    let refreshToken: String
 }
 
 enum WidgetDataStore {

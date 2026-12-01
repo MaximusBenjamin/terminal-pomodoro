@@ -2,6 +2,7 @@ package app
 
 import (
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -16,6 +17,22 @@ import (
 )
 
 const numTabs = 6
+
+// statsPollInterval is how often the terminal re-reads sessions/log/todos in the
+// background, so data created on another device (phone/web) surfaces without a
+// manual tab switch. The live timer is mirrored separately and far more often
+// (see the timer model's remote poll); this is just the slow stats safety net.
+const statsPollInterval = 30 * time.Second
+
+// statsPollMsg fires on the background stats-refresh ticker.
+type statsPollMsg struct{}
+
+// statsPollCmd schedules the next background stats refresh.
+func statsPollCmd() tea.Cmd {
+	return tea.Tick(statsPollInterval, func(time.Time) tea.Msg {
+		return statsPollMsg{}
+	})
+}
 
 // Model is the top-level Bubble Tea model that orchestrates all views.
 type Model struct {
@@ -59,7 +76,13 @@ func New(c *api.Client) Model {
 	}
 }
 
-// Init initializes all sub-models.
+// TimerWasActive reports whether a run was still in progress when the program
+// exited, so the caller can best-effort clear the published live_state.
+func (m Model) TimerWasActive() bool {
+	return m.timer.IsActive()
+}
+
+// Init initializes all sub-models and starts the background stats poll.
 func (m Model) Init() tea.Cmd {
 	return tea.Batch(
 		m.timer.Init(),
@@ -68,6 +91,7 @@ func (m Model) Init() tea.Cmd {
 		m.log.Init(),
 		m.settings.Init(),
 		m.todo.Init(),
+		statsPollCmd(),
 	)
 }
 
@@ -187,6 +211,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, cmd)
 		m.log, cmd = m.log.Update(common.LogRefreshMsg{})
 		cmds = append(cmds, cmd)
+		return m, tea.Batch(cmds...)
+
+	case statsPollMsg:
+		// Background safety net: pull sessions/log/todos created on another device.
+		// Always re-arm; skip refreshing a view whose editor is mid-edit so an
+		// in-flight reload never clobbers what the user is typing.
+		cmds := []tea.Cmd{statsPollCmd()}
+		var cmd tea.Cmd
+		m.stats, cmd = m.stats.Update(common.StatsRefreshMsg{})
+		cmds = append(cmds, cmd)
+		if !(m.activeTab == common.LogTab && m.log.IsEditing()) {
+			m.log, cmd = m.log.Update(common.LogRefreshMsg{})
+			cmds = append(cmds, cmd)
+		}
+		if !(m.activeTab == common.TodoTab && (m.todo.IsEditing() || m.todo.IsConfirming())) {
+			m.todo, cmd = m.todo.Update(common.TodoRefreshMsg{})
+			cmds = append(cmds, cmd)
+		}
 		return m, tea.Batch(cmds...)
 	}
 

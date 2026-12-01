@@ -1,0 +1,49 @@
+/* Tokyo Night palette, mirroring internal/theme/theme.go and ios Theme.swift. */
+:root {
+	--bg: #1a1b26;
+	--bg-elev: #1f2335;
+	--fg: #a9b1d6;
+	--accent: #7aa2f7;
+	--overtime: #f7768e;
+	--success: #9ece6a;
+	--warning: #e0af68;
+	--magenta: #bb9af7;
+	--border: #3b4261;
+	--muted: #565f89;
+}
+
+* {
+	box-sizing: border-box;
+}
+
+html,
+body {
+	margin: 0;
+	padding: 0;
+	background: var(--bg);
+	color: var(--fg);
+	font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+	-webkit-font-smoothing: antialiased;
+}
+
+/* OBS / embed transparent mode (?obs=1) */
+body.obs,
+body.obs html {
+	background: transparent;
+}
+
+a {
+	color: var(--accent);
+	text-decoration: none;
+}
+
+.card {
+	background: var(--bg-elev);
+	border: 1px solid var(--border);
+	border-radius: 14px;
+	padding: 20px;
+}
+
+.muted {
+	color: var(--muted);
+}

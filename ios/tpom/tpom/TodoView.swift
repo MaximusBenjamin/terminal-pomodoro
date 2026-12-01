@@ -169,7 +169,6 @@ struct TodoView: View {
                         .listRowBackground(Theme.border.opacity(0.15))
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            guard dataService.isTodoViewingToday else { return }
                             Task { await dataService.toggleTodo(id: todo.id, completed: !todo.completed) }
                         }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {

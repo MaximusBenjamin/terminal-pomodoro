@@ -12,10 +12,15 @@ import (
 // LeewayLoadedMsg is sent after leeway is fetched from Supabase.
 type LeewayLoadedMsg struct{ Leeway int }
 
+// HabitsLoadedMsg is sent after the habit list is fetched for the streak picker.
+type HabitsLoadedMsg struct{ Habits []common.Habit }
+
 // Model is the Bubble Tea sub-model for the settings view.
 type Model struct {
 	client   *api.Client
 	settings Settings
+	habits   []common.Habit
+	cursor   int
 	lastErr  string
 	width    int
 	height   int
@@ -27,15 +32,24 @@ func New(c *api.Client) Model {
 	return Model{client: c, settings: s}
 }
 
-// Init loads the leeway from Supabase on startup.
+// Init loads the leeway and habit list from Supabase on startup.
 func (m Model) Init() tea.Cmd {
-	return func() tea.Msg {
+	loadLeeway := func() tea.Msg {
 		leeway, err := m.client.GetLeeway()
 		if err != nil {
 			return LeewayLoadedMsg{Leeway: m.settings.LeewayDaysPerWeek}
 		}
 		return LeewayLoadedMsg{Leeway: leeway}
 	}
+	return tea.Batch(loadLeeway, m.loadHabits)
+}
+
+func (m Model) loadHabits() tea.Msg {
+	hs, err := m.client.ListHabits()
+	if err != nil {
+		return HabitsLoadedMsg{}
+	}
+	return HabitsLoadedMsg{Habits: hs}
 }
 
 // Update handles key messages.
@@ -49,17 +63,38 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		m.settings.LeewayDaysPerWeek = msg.Leeway
 		_ = Save(m.settings)
 
+	case HabitsLoadedMsg:
+		m.habits = msg.Habits
+		if m.cursor >= len(m.habits) {
+			m.cursor = max(0, len(m.habits)-1)
+		}
+
 	case tea.KeyMsg:
 		switch msg.String() {
-		case "+", "=", "right", "l":
+		case "+", "=":
 			if m.settings.LeewayDaysPerWeek < 7 {
 				m.settings.LeewayDaysPerWeek++
 				return m, m.persist()
 			}
-		case "-", "left", "h":
+		case "-":
 			if m.settings.LeewayDaysPerWeek > 0 {
 				m.settings.LeewayDaysPerWeek--
 				return m, m.persist()
+			}
+		case "j", "down":
+			if len(m.habits) > 0 {
+				m.cursor = (m.cursor + 1) % len(m.habits)
+			}
+		case "k", "up":
+			if len(m.habits) > 0 {
+				m.cursor = (m.cursor - 1 + len(m.habits)) % len(m.habits)
+			}
+		case " ":
+			if len(m.habits) > 0 {
+				h := m.habits[m.cursor]
+				newCounts := !h.CountsForStreak
+				m.habits[m.cursor].CountsForStreak = newCounts
+				return m, m.persistHabit(h.ID, newCounts)
 			}
 		}
 	}
@@ -74,6 +109,13 @@ func (m *Model) persist() tea.Cmd {
 			// non-fatal: local save already succeeded
 		}
 		return nil
+	}
+}
+
+func (m *Model) persistHabit(id int, counts bool) tea.Cmd {
+	return func() tea.Msg {
+		_ = m.client.SetHabitCountsForStreak(id, counts)
+		return common.StatsRefreshMsg{}
 	}
 }
 
@@ -112,12 +154,38 @@ func (m Model) View() string {
 	}
 	b.WriteString("\n\n")
 
+	b.WriteString(common.AccentStyle.Render("  Counts toward streak"))
+	b.WriteString("\n")
+	b.WriteString(common.MutedStyle.Render("  Only checked habits are required for a day to count."))
+	b.WriteString("\n\n")
+
+	if len(m.habits) == 0 {
+		b.WriteString(common.MutedStyle.Render("  No habits."))
+		b.WriteString("\n\n")
+	} else {
+		for i, h := range m.habits {
+			cursor := "  "
+			if i == m.cursor {
+				cursor = common.AccentStyle.Render("▸ ")
+			}
+			box := "[ ]"
+			if h.CountsForStreak {
+				box = "[✓]"
+			}
+			b.WriteString(fmt.Sprintf("%s%s %s\n", cursor, box, h.Name))
+		}
+		b.WriteString("\n")
+	}
+
 	if m.lastErr != "" {
 		b.WriteString(common.OvertimeStyle.Render("  ⚠ " + m.lastErr))
 		b.WriteString("\n\n")
 	}
 
-	b.WriteString("  " + helpEntry("-/+", "adjust leeway"))
+	b.WriteString("  " +
+		helpEntry("-/+", "leeway") + "  " +
+		helpEntry("j/k", "select habit") + "  " +
+		helpEntry("space", "toggle"))
 
 	return b.String()
 }

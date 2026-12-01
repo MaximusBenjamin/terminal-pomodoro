@@ -23,10 +23,11 @@ type StatsRefreshMsg struct{}
 
 // Habit represents a study habit.
 type Habit struct {
-	ID       int
-	Name     string
-	Color    string
-	Archived bool
+	ID              int
+	Name            string
+	Color           string
+	Archived        bool
+	CountsForStreak bool
 }
 
 // LogRefreshMsg triggers a log data reload.
@@ -44,6 +45,62 @@ type Todo struct {
 
 // TodoRefreshMsg triggers a todo data reload for the currently-viewed date.
 type TodoRefreshMsg struct{}
+
+// LiveState is the cross-device "currently running timer" row (anchor model).
+// Consumers derive the live clock from StartedAt + ElapsedBaseSeconds + wall
+// time, so the row is only written on state transitions. See the add_live_state
+// migration for the full contract.
+type LiveState struct {
+	State              string    // idle | running | paused | overtime
+	HabitID            int       // 0 when null
+	PlannedMinutes     int
+	StartedAt          time.Time // zero when null (idle/paused)
+	ElapsedBaseSeconds int
+	Source             string // terminal | ios
+	Active             bool
+	UpdatedAt          time.Time
+}
+
+// staleAfter is the window past which a running/overtime row that hasn't been
+// heartbeated is treated as inactive (a crashed/disconnected client). Kept in
+// sync with the iOS and web consumers (150s).
+const staleAfter = 150 * time.Second
+
+// IsStale reports whether a running/overtime row has gone past the heartbeat
+// window and should be treated as inactive. Paused rows are intentionally
+// frozen and never go stale.
+func (l LiveState) IsStale() bool {
+	if l.State != "running" && l.State != "overtime" {
+		return false
+	}
+	if l.UpdatedAt.IsZero() {
+		return false
+	}
+	return time.Since(l.UpdatedAt) > staleAfter
+}
+
+// IsActiveRun reports whether the row represents a live run worth displaying
+// (active, not idle, and not stale).
+func (l LiveState) IsActiveRun() bool {
+	return l.Active && l.State != "idle" && !l.IsStale()
+}
+
+// LiveElapsed derives elapsed seconds at instant now from the anchor.
+func (l LiveState) LiveElapsed(now time.Time) int {
+	switch l.State {
+	case "running", "overtime":
+		if l.StartedAt.IsZero() {
+			return l.ElapsedBaseSeconds
+		}
+		d := int(now.Sub(l.StartedAt).Seconds())
+		if d < 0 {
+			d = 0
+		}
+		return l.ElapsedBaseSeconds + d
+	default: // paused / idle
+		return l.ElapsedBaseSeconds
+	}
+}
 
 // Tab identifiers
 type Tab int

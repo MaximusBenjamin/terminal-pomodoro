@@ -8,19 +8,14 @@ enum WidgetAPIClient {
 
     /// Fetch fresh data from Supabase and build a WidgetSnapshot.
     /// Returns nil if auth token is missing or requests fail.
+    ///
+    /// The widget is read-only on auth: it uses the access token written by the
+    /// main app and never refreshes it. Supabase rotates refresh tokens on every
+    /// use, so refreshing here would invalidate the main app's refresh token and
+    /// log the user out. If the access token is expired, the widget shows its
+    /// last-known snapshot and waits for the app to refresh on its next run.
     static func fetchSnapshot() async -> WidgetSnapshot? {
-        guard var token = WidgetDataStore.loadToken() else { return nil }
-
-        // Try fetching with current token
-        if let snapshot = await fetchWithToken(token.accessToken) {
-            return snapshot
-        }
-
-        // Token might be expired — try refreshing
-        guard let refreshed = await refreshToken(token.refreshToken) else { return nil }
-        token = refreshed
-        WidgetDataStore.saveToken(token)
-
+        guard let token = WidgetDataStore.loadToken() else { return nil }
         return await fetchWithToken(token.accessToken)
     }
 
@@ -49,28 +44,6 @@ enum WidgetAPIClient {
         return try? decoder.decode(type, from: data)
     }
 
-    private static func refreshToken(_ refreshToken: String) async -> WidgetAuthToken? {
-        guard let url = URL(string: supabaseURL + "/auth/v1/token?grant_type=refresh_token") else { return nil }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue(supabaseKey, forHTTPHeaderField: "apikey")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try? JSONEncoder().encode(["refresh_token": refreshToken])
-
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              let http = response as? HTTPURLResponse,
-              http.statusCode == 200 else {
-            return nil
-        }
-
-        struct AuthResponse: Decodable {
-            let access_token: String
-            let refresh_token: String
-        }
-        guard let authResp = try? JSONDecoder().decode(AuthResponse.self, from: data) else { return nil }
-        return WidgetAuthToken(accessToken: authResp.access_token, refreshToken: authResp.refresh_token)
-    }
-
     // MARK: - Build snapshot from raw data
 
     private static func buildSnapshot(habits: [Habit], sessions: [Session]) -> WidgetSnapshot {
@@ -79,9 +52,10 @@ enum WidgetAPIClient {
 
         // Today hours (4AM boundary)
         let todayComp = effectiveDate(now)
-        let todayHours = sessions
-            .filter { effectiveDate(parseDate($0.startTime)) == todayComp }
-            .reduce(0.0) { $0 + Double($1.actualSeconds) } / 3600.0
+        let todayHours = sessions.reduce(0.0) { acc, s in
+            guard let d = parseDate(s.startTime), effectiveDate(d) == todayComp else { return acc }
+            return acc + Double(s.actualSeconds)
+        } / 3600.0
 
         // Week hours
         let shifted = calendar.date(byAdding: .hour, value: -4, to: now)!
@@ -90,9 +64,10 @@ enum WidgetAPIClient {
         let mondayShifted = calendar.date(byAdding: .day, value: -daysFromMonday, to: shifted)!
         let mondayStart = calendar.startOfDay(for: mondayShifted)
         let mondayCutoff = calendar.date(byAdding: .hour, value: 4, to: mondayStart)!
-        let weekHours = sessions
-            .filter { parseDate($0.startTime) >= mondayCutoff }
-            .reduce(0.0) { $0 + Double($1.actualSeconds) } / 3600.0
+        let weekHours = sessions.reduce(0.0) { acc, s in
+            guard let d = parseDate(s.startTime), d >= mondayCutoff else { return acc }
+            return acc + Double(s.actualSeconds)
+        } / 3600.0
 
         // All time
         let allTimeHours = sessions.reduce(0.0) { $0 + Double($1.actualSeconds) } / 3600.0
@@ -102,27 +77,28 @@ enum WidgetAPIClient {
         formatter.dateFormat = "yyyy-MM-dd"
         var dayMap: [String: Double] = [:]
         for session in sessions {
-            let date = parseDate(session.startTime)
+            guard let date = parseDate(session.startTime) else { continue }
             let comp = effectiveDate(date)
             if let day = calendar.date(from: comp) {
                 let key = formatter.string(from: day)
                 dayMap[key, default: 0] += Double(session.actualSeconds) / 3600.0
             }
         }
+        // Anchor the 365-day range on the effective day (4 AM boundary), not raw
+        // now, so the "today" cell matches the effective-day buckets before 4 AM.
+        let rangeEnd = calendar.date(from: effectiveDate(now)) ?? now
         var dailyHours: [DailyEntry] = []
         for offset in (0..<365).reversed() {
-            if let date = calendar.date(byAdding: .day, value: -offset, to: now) {
+            if let date = calendar.date(byAdding: .day, value: -offset, to: rangeEnd) {
                 let key = formatter.string(from: date)
                 dailyHours.append(DailyEntry(date: key, hours: dayMap[key] ?? 0))
             }
         }
 
         // Week by habit
-        let habitLookup = Dictionary(uniqueKeysWithValues: habits.map { ($0.id, $0) })
         var habitDays: [Int: [Double]] = [:]
         for session in sessions {
-            let date = parseDate(session.startTime)
-            guard date >= mondayCutoff else { continue }
+            guard let date = parseDate(session.startTime), date >= mondayCutoff else { continue }
             let shiftedDate = calendar.date(byAdding: .hour, value: -4, to: date)!
             let wd = calendar.component(.weekday, from: shiftedDate)
             let dayIndex = (wd == 1) ? 6 : wd - 2
@@ -152,11 +128,11 @@ enum WidgetAPIClient {
         return Calendar.current.dateComponents([.year, .month, .day], from: shifted)
     }
 
-    private static func parseDate(_ str: String) -> Date {
+    private static func parseDate(_ str: String) -> Date? {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if let d = f.date(from: str) { return d }
         f.formatOptions = [.withInternetDateTime]
-        return f.date(from: str) ?? Date()
+        return f.date(from: str)
     }
 }

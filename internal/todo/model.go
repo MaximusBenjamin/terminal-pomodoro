@@ -161,19 +161,6 @@ func (m Model) updateNormal(msg tea.KeyMsg) (Model, tea.Cmd) {
 			return m, m.loadTodos
 		}
 		return m, nil
-	}
-
-	// Past-day view is read-only. The keys below only apply on today.
-	if !m.isToday() {
-		return m, nil
-	}
-
-	switch msg.String() {
-	case "a":
-		m.mode = modeAdd
-		m.input.Reset()
-		m.input.Focus()
-		return m, textinput.Blink
 
 	case " ":
 		if len(m.todos) > 0 {
@@ -188,6 +175,19 @@ func (m Model) updateNormal(msg tea.KeyMsg) (Model, tea.Cmd) {
 			}
 		}
 		return m, nil
+	}
+
+	// The keys below (add/edit/delete) only apply on today.
+	if !m.isToday() {
+		return m, nil
+	}
+
+	switch msg.String() {
+	case "a":
+		m.mode = modeAdd
+		m.input.Reset()
+		m.input.Focus()
+		return m, textinput.Blink
 
 	case "e":
 		if len(m.todos) > 0 {
@@ -363,6 +363,7 @@ func (m Model) View() string {
 	} else {
 		b.WriteString("  " +
 			helpEntry("j/k", "navigate") + "  " +
+			helpEntry("space", "toggle") + "  " +
 			helpEntry("←/→", "day") + "  " +
 			helpEntry("0", "today"))
 	}

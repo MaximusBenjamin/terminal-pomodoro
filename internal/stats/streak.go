@@ -24,13 +24,14 @@ func CalculateStreak(
 	habits []common.Habit,
 	leewayPerWeek int,
 ) StreakResult {
-	if len(habits) == 0 {
-		return StreakResult{LeewayPerWeek: leewayPerWeek}
-	}
-
 	habitIDs := make(map[int]bool, len(habits))
 	for _, h := range habits {
-		habitIDs[h.ID] = true
+		if h.CountsForStreak {
+			habitIDs[h.ID] = true
+		}
+	}
+	if len(habitIDs) == 0 {
+		return StreakResult{LeewayPerWeek: leewayPerWeek}
 	}
 
 	now := time.Now().Local()
@@ -42,11 +43,17 @@ func CalculateStreak(
 	streak := 0
 	leewayUsedThisWeek := 0
 
+	yearCurrent, weekCurrent := today.ISOWeek()
+
 	// Walk backwards from yesterday — today is still in progress
 	for offset := 1; offset <= 365; offset++ {
 		day := today.AddDate(0, 0, -offset)
 		key := day.Format("2006-01-02")
-		weekKey := day.Format("2006-W") + weekNum(day)
+		// Key the leeway bucket by ISO year+week. Both must come from ISOWeek():
+		// the calendar year (day.Format("2006")) disagrees with the ISO week near
+		// New Year, which would split or merge weeks and misaccount leeway.
+		isoYear, isoWeek := day.ISOWeek()
+		weekKey := fmt.Sprintf("%d-W%02d", isoYear, isoWeek)
 
 		sessions := dailySessions[key]
 		dayComplete := isDayComplete(sessions, habitIDs)
@@ -65,9 +72,7 @@ func CalculateStreak(
 		}
 
 		// Track leeway used in the current ISO week (offset=1 is yesterday)
-		yearCurrent, weekCurrent := today.ISOWeek()
-		yearDay, weekDay := day.ISOWeek()
-		if yearDay == yearCurrent && weekDay == weekCurrent {
+		if isoYear == yearCurrent && isoWeek == weekCurrent {
 			leewayUsedThisWeek = leewayUsed[weekKey]
 		}
 	}
@@ -96,9 +101,4 @@ func isDayComplete(sessions map[int]bool, habitIDs map[int]bool) bool {
 		}
 	}
 	return true
-}
-
-func weekNum(t time.Time) string {
-	_, week := t.ISOWeek()
-	return fmt.Sprintf("%02d", week)
 }
