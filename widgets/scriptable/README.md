@@ -13,6 +13,7 @@ What they show:
 - the live timer from the terminal or the app: it counts down (or up in
   overtime) on its own between refreshes
 - this week's hours, and on the large widget a Monday-to-Sunday bar chart
+- with `view=total`, lifetime study hours and a level per 100 hours (below)
 
 | Size | Where | Content |
 |---|---|---|
@@ -20,7 +21,7 @@ What they show:
 | Medium | home screen | goal ring, streak and week chips; timer pill and per-category bars in each category's colour |
 | Large | home screen | ring, "1.4h to go", chips, timer pill, all categories in two columns, the week chart with a goal line |
 | Circular | lock screen | gauge of today against the goal |
-| Rectangular | lock screen | one of four panels, picked with `view=` (below) |
+| Rectangular | lock screen | one of five panels, picked with `view=` (below) |
 | Inline | lock screen (above the clock) | `⏱ 2.4h/4h · 🔥12` |
 
 ### Lock screen: two panels side by side
@@ -33,11 +34,30 @@ Give each one a different panel in its **Parameter** field:
 | `view=today` | gauge with today's hours, "1.4h to go", streak in days |
 | `view=timer` | the live timer large (`Maths · paused`, `17:43`) with its progress; the top categories when nothing runs |
 | `view=categories` | the top three categories today with bars and hours |
+| `view=total` | lifetime hours large, the level, a bar towards the next one |
 | (empty) | everything in one: today / goal, streak, bar, and the timer or top categories |
 
 A good pair is `view=today` on the left and `view=timer` on the right.
 Lock-screen widgets are tinted by iOS, so they use weight, size and symbols
 rather than colour.
+
+### Lifetime total: `view=total`
+
+Put `view=total` in a widget's **Parameter** field to show all study hours ever
+logged (the sum of the categories' all-time hours) instead of today. Every 100
+hours is a level: 283.4 h is level 2, 83.4 % of the way to level 3.
+
+| Size | Shows |
+|---|---|
+| Circular | gauge through the current level, rounded hours in the middle, `Lv 2` |
+| Rectangular | `283.4h`, `Level 2`, a progress bar |
+| Inline | `283h · Lv 2` |
+| Small | `283.4h`, level, progress bar, hours to the next level |
+| Medium | the same, plus today and this week |
+
+The large widget has no total layout and looks as it does without the
+parameter. Categories archived in tpom are not in the endpoint's per-category
+list, so their hours are not counted here.
 
 ## Install (about 3 minutes, once)
 
@@ -71,12 +91,13 @@ Per widget, in its **Parameter** field (long-press, Edit Widget):
 goal=5
 goal=4;mathematics=2;programming=1.5
 view=timer;goal=5
+view=total
 ```
 
 `goal` is the daily goal in hours (default 4). Any other `name=hours` entry is
 a daily goal for that category (names as in tpom, case does not matter). Use a
 dot for decimals; `;` or `,` separates entries. `view=` picks the lock-screen
-panel (above). `handle=...` reads another public profile.
+panel, or `view=total` for the lifetime layout (above). `handle=...` reads another public profile.
 
 For defaults that apply to every widget, edit the constants at the top of the
 script in Scriptable: `DAILY_GOAL_HOURS`, `CATEGORY_GOALS`, `TAP_URL`.
@@ -115,7 +136,8 @@ shared streak code counts a run of pure leeway days as a streak).
 
 ## Tests
 
-The data logic (goal, per-category today, streak correction, stale cache) has
+The data logic (goal, per-category today, streak correction, stale cache,
+total and level) and the `view=total` layout selection have
 tests that run without Scriptable:
 
 ```bash

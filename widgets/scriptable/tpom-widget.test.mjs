@@ -125,3 +125,86 @@ test('formatting', () => {
   assert.equal(w.effectiveKey(new Date(2026, 11, 2, 3, 59)), '2026-12-01');
   assert.equal(w.effectiveKey(new Date(2026, 11, 2, 4, 0)), '2026-12-02');
 });
+
+test('lifetime total sums every category and levels up every 100 h', () => {
+  const habitTotals = [{ habit: 'mathematics', hours: 200.1 }, { habit: 'japanese', hours: 80.2 }, { habit: 'finance', hours: 3.1 }];
+  const { total } = w.summarize(stats({ habitTotals }), { nowKey: '2026-12-01' });
+  assert.equal(total.hours, 283.4);
+  assert.equal(total.level, 2);
+  assert.ok(Math.abs(total.progress - 0.834) < 1e-9);
+  assert.ok(Math.abs(total.toNext - 16.6) < 1e-9);
+  // A stale cache keeps the lifetime figure; missing data is not zero hours.
+  assert.equal(w.summarize(stats({ habitTotals }), { nowKey: '2026-12-02' }).total.hours, 283.4);
+  assert.equal(w.summarize(stats(), {}).total, null);
+});
+
+test('level boundaries and total formatting', () => {
+  assert.deepEqual(w.levelInfo(0), { hours: 0, level: 0, progress: 0, toNext: 100 });
+  assert.equal(w.levelInfo(99.99).level, 0);
+  assert.equal(w.levelInfo(100).level, 1);
+  assert.equal(w.levelInfo(100).progress, 0);
+  // Float noise from summing must not hold a reached level back.
+  assert.equal(w.levelInfo(99.99999999999999).level, 1);
+  assert.equal(w.fmtTotal(w.levelInfo(283.4), 1), '283.4');
+  assert.equal(w.fmtTotal(w.levelInfo(283.6), 0), '284');
+  assert.equal(w.fmtTotal(w.levelInfo(299.96), 1), '299.9');
+  assert.equal(w.fmtTotal(w.levelInfo(299.6), 0), '299');
+  assert.equal(w.fmtTotal(null, 1), '–');
+});
+
+// Just enough of Scriptable's drawing API to record the text a layout shows.
+function render(family, view, v, offline = false) {
+  const shown = [];
+  const any = () =>
+    new Proxy(function () {}, {
+      get: (_, k) => (k === Symbol.toPrimitive ? () => 0 : any()),
+      set: () => true,
+      apply: (_, __, args) => {
+        if (typeof args[0] === 'string') shown.push(args[0]);
+        return any();
+      },
+      construct: () => any()
+    });
+  const node = () =>
+    new Proxy(
+      {},
+      {
+        get: (_, k) => (...args) => {
+          if (k === 'addText' || k === 'drawTextInRect') shown.push(args[0]);
+          return node();
+        },
+        set: () => true
+      }
+    );
+  for (const name of ['Color', 'Font', 'Size', 'Point', 'Rect', 'Path', 'SFSymbol', 'DateFormatter']) globalThis[name] = any();
+  globalThis.DrawContext = function () {
+    return node();
+  };
+  globalThis.Device = { screenSize: () => ({ width: 390, height: 844 }) };
+  w.buildWidget(node(), family, v, offline, view);
+  return shown.filter((s) => typeof s === 'string');
+}
+
+test('view=total selects the lifetime layout on every supported size', () => {
+  assert.equal(w.parseParameter('view=Total;goal=5').view, 'total');
+  const v = w.summarize(stats({ habitTotals: [{ habit: 'mathematics', hours: 283.4 }] }), { nowKey: '2026-12-01' });
+
+  assert.ok(render('accessoryInline', 'total', v).includes('283h · Lv 2'));
+  const circular = render('accessoryCircular', 'total', v);
+  assert.ok(circular.includes('283') && circular.includes('Lv 2'));
+  for (const family of ['accessoryRectangular', 'small', 'medium']) {
+    const shown = render(family, 'total', v);
+    assert.ok(shown.includes('283.4h') && shown.includes('Level 2'), family);
+  }
+  const medium = render('medium', 'total', v);
+  assert.ok(medium.includes('TODAY') && medium.includes('THIS WEEK'));
+});
+
+test('without view=total, and on the large widget, the total is not shown', () => {
+  const v = w.summarize(stats({ habitTotals: [{ habit: 'mathematics', hours: 283.4 }] }), { nowKey: '2026-12-01' });
+  const isTotal = (s) => /283|Level|Lv /.test(s);
+  for (const family of ['accessoryInline', 'accessoryCircular', 'accessoryRectangular', 'small', 'medium']) {
+    assert.ok(!render(family, null, v).some(isTotal), family);
+  }
+  assert.ok(!render('large', 'total', v).some(isTotal));
+});

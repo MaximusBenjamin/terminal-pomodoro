@@ -11,6 +11,7 @@
 // Optional widget Parameter (long-press the widget, Edit Widget, Parameter):
 //   goal=5                        daily goal in hours (overrides DAILY_GOAL_HOURS)
 //   handle=someone                another public handle
+//   view=total                    lifetime hours and level (all sizes but large)
 //   goal=5;mathematics=2;programming=1.5   per-category daily goals
 
 // ---- settings you may edit ------------------------------------------------
@@ -89,6 +90,25 @@ function honestStreak(stats) {
   return n;
 }
 
+const LEVEL_HOURS = 100;
+
+// Lifetime hours and the level they put you in: one level per 100 h.
+function levelInfo(hours) {
+  const h = Math.round(Math.max(0, hours) * 100) / 100;
+  const level = Math.floor(h / LEVEL_HOURS);
+  const into = h - level * LEVEL_HOURS;
+  return { hours: h, level, progress: into / LEVEL_HOURS, toNext: LEVEL_HOURS - into };
+}
+
+// Lifetime hours at 0 or 1 decimals, rounded but never up into a level not yet
+// reached (299.96 h is still level 2, so it must not read as 300).
+function fmtTotal(total, decimals) {
+  if (!total) return '–';
+  const step = 10 ** -decimals;
+  const cap = (total.level + 1) * LEVEL_HOURS - step;
+  return Math.min(total.hours, cap).toFixed(decimals);
+}
+
 function summarize(stats, opts = {}) {
   const goal = opts.goal != null ? opts.goal : DAILY_GOAL_HOURS;
   const catGoals = Object.assign({}, lowerKeys(CATEGORY_GOALS), lowerKeys(opts.categoryGoals || {}));
@@ -132,6 +152,8 @@ function summarize(stats, opts = {}) {
     streak: honestStreak(stats),
     leewayRemaining: stats.streak ? stats.streak.leewayRemaining : 0,
     categories,
+    // Lifetime figure, so a stale cache still counts. Null without the data.
+    total: stats.habitTotals ? levelInfo(stats.habitTotals.reduce((a, t) => a + (t.hours || 0), 0)) : null,
     live: stale ? null : live,
     generatedAt: stats.generatedAt ? new Date(stats.generatedAt) : null,
     stale
@@ -779,10 +801,104 @@ function rectCombined(w, v, W, H) {
   w.addSpacer();
 }
 
+// view=total: lifetime hours, the level, and progress to the next one.
+function rectTotal(w, v, W) {
+  const t = v.total;
+  w.addSpacer();
+  const top = hstack(w);
+  text(top, `${fmtTotal(t, 1)}h`, Font.boldRoundedSystemFont(26), WHITE(), { scale: 0.7 });
+  top.addSpacer();
+  w.addSpacer(1);
+  const mid = hstack(w);
+  text(mid, t ? `Level ${t.level}` : 'Level –', Font.semiboldRoundedSystemFont(13), WHITE(0.85));
+  mid.addSpacer();
+  w.addSpacer(4);
+  w.addImage(barImage(W, 6, t ? t.progress : 0, WHITE(), WHITE(0.25)));
+  w.addSpacer();
+}
+
+function buildCircularTotal(w, v) {
+  const { w: S } = familySize('accessoryCircular');
+  w.setPadding(0, 0, 0, 0);
+  w.addAccessoryWidgetBackground = true;
+  const t = v.total;
+  const img = w.addImage(gaugeImage(S, t ? t.progress : 0, fmtTotal(t, 0), t ? `Lv ${t.level}` : null));
+  img.imageSize = new Size(S, S);
+  img.centerAlignImage();
+}
+
+function buildInlineTotal(w, v) {
+  const t = v.total;
+  text(w, t ? `${fmtTotal(t, 0)}h · Lv ${t.level}` : 'total –', Font.mediumSystemFont(12), Color.white());
+}
+
+// The home-screen total: label, big number, level, bar, hours to the next level.
+function totalColumn(parent, v, width) {
+  const t = v.total;
+  text(parent, 'TOTAL STUDIED', T.label(), col(C.muted));
+  parent.addSpacer(4);
+  text(parent, `${fmtTotal(t, 1)}h`, Font.boldRoundedSystemFont(34), col(C.fg), { scale: 0.6 });
+  parent.addSpacer();
+  text(parent, t ? `Level ${t.level}` : 'Level –', Font.boldRoundedSystemFont(15), col(C.accent));
+  parent.addSpacer(6);
+  const bar = parent.addImage(barImage(width, 7, t ? t.progress : 0, col(C.accent), col(C.dim, 0.55)));
+  bar.imageSize = new Size(width, 7);
+  parent.addSpacer(5);
+  text(parent, t ? `${Math.ceil(t.toNext)}h to level ${t.level + 1}` : 'no totals yet', T.small(), col(C.muted), { scale: 0.7 });
+}
+
+function buildSmallTotal(w, v, offline) {
+  const { w: W } = familySize('small');
+  w.setPadding(PAD, PAD, PAD, PAD);
+  totalColumn(w, v, W - PAD * 2);
+  if (offline) {
+    w.addSpacer(4);
+    offlineChip(w, v);
+  }
+}
+
+function buildMediumTotal(w, v, offline) {
+  const { w: W, h: H } = familySize('medium');
+  w.setPadding(PAD, PAD + 2, PAD, PAD + 2);
+  const innerW = W - (PAD + 2) * 2;
+  const innerH = H - PAD * 2;
+  const sideW = 86;
+  const gap = 18;
+  const mainW = innerW - sideW - gap;
+
+  const row = hstack(w);
+  row.topAlignContent();
+  totalColumn(vstack(row, { size: new Size(mainW, innerH) }), v, mainW);
+  row.addSpacer(gap);
+  const side = vstack(row, { size: new Size(sideW, innerH) });
+  const figure = (label, value) => {
+    text(side, label, T.label(), col(C.muted));
+    side.addSpacer(2);
+    text(side, value, Font.boldRoundedSystemFont(20), col(C.fg), { scale: 0.7 });
+  };
+  figure('TODAY', fmtHours(v.today));
+  side.addSpacer(12);
+  figure('THIS WEEK', fmtHours(v.week));
+  side.addSpacer();
+  if (offline) offlineChip(side, v);
+}
+
+// Pick the layout for a widget family and the `view=` parameter.
+function buildWidget(w, family, v, offline, view) {
+  const total = view === 'total';
+  if (family === 'small') (total ? buildSmallTotal : buildSmall)(w, v, offline);
+  else if (family === 'large' || family === 'extraLarge') buildLarge(w, v, offline);
+  else if (family === 'accessoryCircular') (total ? buildCircularTotal : buildCircular)(w, v);
+  else if (family === 'accessoryRectangular') buildRectangular(w, v, view);
+  else if (family === 'accessoryInline') (total ? buildInlineTotal : buildInline)(w, v);
+  else (total ? buildMediumTotal : buildMedium)(w, v, offline);
+}
+
 function buildRectangular(w, v, view) {
   const { w: W, h: H } = familySize('accessoryRectangular');
   w.setPadding(0, 0, 0, 0);
-  if (view === 'today') rectToday(w, v, W, H);
+  if (view === 'total') rectTotal(w, v, W);
+  else if (view === 'today') rectToday(w, v, W, H);
   else if (view === 'timer') rectTimer(w, v, W, H);
   else if (view === 'categories' || view === 'cats') rectCategories(w, v, W, H);
   else rectCombined(w, v, W, H);
@@ -825,12 +941,7 @@ async function main() {
     buildError(w, family, error || 'no data');
   } else {
     const v = summarize(stats, { goal: param.goal, categoryGoals: param.categoryGoals, nowKey: effectiveKey(new Date()) });
-    if (family === 'small') buildSmall(w, v, offline);
-    else if (family === 'large' || family === 'extraLarge') buildLarge(w, v, offline);
-    else if (family === 'accessoryCircular') buildCircular(w, v);
-    else if (family === 'accessoryRectangular') buildRectangular(w, v, param.view);
-    else if (family === 'accessoryInline') buildInline(w, v);
-    else buildMedium(w, v, offline);
+    buildWidget(w, family, v, offline, param.view);
 
     // Refresh hint: sooner when a running timer is about to finish.
     let next = Date.now() + REFRESH_MINUTES * 60 * 1000;
@@ -850,7 +961,7 @@ async function main() {
 }
 
 if (typeof module !== 'undefined') {
-  module.exports = { parseParameter, summarize, honestStreak, weekdayIndex, effectiveKey, fmtHours, fmtClock, shortName };
+  module.exports = { parseParameter, summarize, honestStreak, weekdayIndex, effectiveKey, fmtHours, fmtClock, shortName, levelInfo, fmtTotal, buildWidget };
 }
 if (typeof Script !== 'undefined') {
   main();
