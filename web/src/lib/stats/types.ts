@@ -1,5 +1,6 @@
-// Shapes returned by the public_* views / used by the stats computations.
-// These mirror the curated Supabase views created in the public_sharing migration.
+// Shapes used by the stats computations. They match the rows of the sessions,
+// habits and live_state tables (the public_* views were removed in
+// 20261216000003_close_public_raw_tables; the stats endpoint uses these too).
 
 export interface PublicSession {
 	habit_id: number;
@@ -25,11 +26,6 @@ export interface PublicLiveState {
 	elapsed_base_seconds: number;
 	source: string; // terminal | ios
 	updated_at: string | null;
-}
-
-export interface PublicProfile {
-	public_handle: string;
-	leeway_days_per_week: number;
 }
 
 export interface DailyEntry {

@@ -161,44 +161,48 @@ export function weekByHabit(
 		.map((h) => ({ habitName: h.name, color: h.color, daily: hd.get(h.id) ?? new Array(7).fill(0) }))
 		.sort((a, b) => a.habitName.localeCompare(b.habitName));
 }
-export function calculateStreak(
-	sessions: PublicSession[],
-	habits: PublicHabit[],
+/**
+ * The streak rule, shared with the terminal (internal/stats/streak.go), the
+ * iPhone app (StatsView.swift), the stats endpoint (vendored copy in
+ * supabase/functions/_shared/stats.ts) and the board SQL:
+ *
+ *  - A day counts when its time on habits that count for the streak reaches
+ *    the person's minimum (streak_min_minutes), or any time at all when the
+ *    minimum is 0. Habits not in the list (archived) always count.
+ *  - Today counts as soon as it qualifies; until then it neither breaks the
+ *    streak nor uses leeway.
+ *  - Walking back from yesterday, a day that does not count uses one leeway
+ *    day of its ISO week: the streak survives but the day adds nothing. With
+ *    no leeway left in that week, the streak ends.
+ */
+export function streakFromDaily(
+	secondsByDay: Map<string, number>,
+	minMinutes: number,
 	leeway: number,
-	tz: string,
-	now: Date
+	todayKey: string
 ): StreakResult {
-	const required = new Set(habits.filter((h) => h.counts_for_streak).map((h) => h.id));
-	if (required.size === 0)
-		return { currentStreak: 0, leewayUsedWeek: 0, leewayRemaining: leeway, leewayPerWeek: leeway };
-	const daily = new Map<string, Set<number>>();
-	for (const x of sessions) {
-		const k = effectiveDateKey(x.start_time, tz);
-		if (!daily.has(k)) daily.set(k, new Set());
-		daily.get(k)!.add(x.habit_id);
-	}
-	const today = keyToUTC(nowEffectiveKey(tz, now));
-	const [cy, cw] = isoWeekAndYear(today);
-	const used = new Map<string, number>();
-	let streak = 0;
-	let usedThisWeek = 0;
-	for (let o = 1; o <= 365; o++) {
-		const day = addUTCDays(today, -o);
-		const key = utcToKey(day);
-		const [y, w] = isoWeekAndYear(day);
-		const wk = `${y}-W${pad(w)}`;
-		const set = daily.get(key) ?? new Set<number>();
-		const complete = [...required].every((id) => set.has(id));
-		if (complete) streak++;
-		else {
-			const u = used.get(wk) ?? 0;
-			if (u < leeway) {
-				used.set(wk, u + 1);
-				streak++;
-			} else break;
+	const need = Math.max(1, minMinutes * 60);
+	const counts = (key: string) => (secondsByDay.get(key) ?? 0) >= need;
+	const today = keyToUTC(todayKey);
+	const [curYear, curWeek] = isoWeekAndYear(today);
+	const curWeekKey = `${curYear}-W${String(curWeek).padStart(2, '0')}`;
+	const leewayUsed = new Map<string, number>();
+
+	let streak = counts(todayKey) ? 1 : 0;
+	for (let offset = 1; offset <= 366; offset++) {
+		const day = addUTCDays(today, -offset);
+		if (counts(utcToKey(day))) {
+			streak++;
+			continue;
 		}
-		if (y === cy && w === cw) usedThisWeek = used.get(wk) ?? 0;
+		const [y, w] = isoWeekAndYear(day);
+		const weekKey = `${y}-W${String(w).padStart(2, '0')}`;
+		const used = leewayUsed.get(weekKey) ?? 0;
+		if (used >= leeway) break;
+		leewayUsed.set(weekKey, used + 1);
 	}
+
+	const usedThisWeek = leewayUsed.get(curWeekKey) ?? 0;
 	return {
 		currentStreak: streak,
 		leewayUsedWeek: usedThisWeek,
@@ -206,6 +210,35 @@ export function calculateStreak(
 		leewayPerWeek: leeway
 	};
 }
+
+/** Seconds per effective day on habits that count for the streak. */
+export function streakSecondsByDay(
+	sessions: PublicSession[],
+	habits: PublicHabit[],
+	tz: string
+): Map<string, number> {
+	const excluded = new Set(habits.filter((h) => !h.counts_for_streak).map((h) => h.id));
+	const daily = new Map<string, number>();
+	for (const s of sessions) {
+		if (excluded.has(s.habit_id)) continue;
+		const key = effectiveDateKey(s.start_time, tz);
+		daily.set(key, (daily.get(key) ?? 0) + s.actual_seconds);
+	}
+	return daily;
+}
+
+/** Current streak for one person's sessions (see streakFromDaily for the rule). */
+export function calculateStreak(
+	sessions: PublicSession[],
+	habits: PublicHabit[],
+	leeway: number,
+	tz: string,
+	now: Date,
+	minMinutes = 0
+): StreakResult {
+	return streakFromDaily(streakSecondsByDay(sessions, habits, tz), minMinutes, leeway, nowEffectiveKey(tz, now));
+}
+
 export function deriveLive(
 	live: PublicLiveState | null,
 	now: Date,

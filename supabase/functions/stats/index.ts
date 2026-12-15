@@ -21,7 +21,8 @@ import {
 	type PublicLiveState
 } from '../_shared/stats.ts';
 
-const STATS_TZ = Deno.env.get('STATS_TZ') ?? 'Europe/Amsterdam';
+// Fallback only: each person's own time zone (user_settings.timezone) is used.
+const DEFAULT_TZ = Deno.env.get('STATS_TZ') ?? 'Europe/Amsterdam';
 
 const admin = createClient(
 	Deno.env.get('SUPABASE_URL')!,
@@ -59,19 +60,29 @@ Deno.serve(async (req) => {
 		admin.from('habits').select('id, name, color, counts_for_streak').eq('user_id', uid).eq('archived', false),
 		admin.from('sessions').select('habit_id, actual_seconds, overtime_seconds, completed, start_time').eq('user_id', uid),
 		admin.from('live_state').select('active, state, habit_id, planned_minutes, started_at, elapsed_base_seconds, source, updated_at').eq('user_id', uid).maybeSingle(),
-		admin.from('user_settings').select('leeway_days_per_week').eq('user_id', uid).maybeSingle()
+		admin
+			.from('user_settings')
+			.select('leeway_days_per_week, streak_min_minutes, timezone')
+			.eq('user_id', uid)
+			.maybeSingle()
 	]);
+	// A failed read must not be served as real zeros (and cached).
+	if (habitsR.error || sessionsR.error || liveR.error || settingsR.error) {
+		return json({ error: 'read failed' }, 503, { 'Cache-Control': 'no-store' });
+	}
 
 	const habits = (habitsR.data ?? []) as PublicHabit[];
 	const sessions = (sessionsR.data ?? []) as PublicSession[];
 	const live = (liveR.data ?? null) as PublicLiveState | null;
 	const leeway = (settingsR.data?.leeway_days_per_week ?? 0) as number;
+	const streakMin = (settingsR.data?.streak_min_minutes ?? 0) as number;
+	const STATS_TZ = (settingsR.data?.timezone ?? DEFAULT_TZ) as string;
 	const now = new Date();
 
 	const d = deriveLive(live, now);
 	const habitsById = new Map(habits.map((h) => [h.id, h]));
 	const liveHabit = d && d.habitId != null ? habitsById.get(d.habitId) : null;
-	const streak = calculateStreak(sessions, habits, leeway, STATS_TZ, now);
+	const streak = calculateStreak(sessions, habits, leeway, STATS_TZ, now, streakMin);
 
 	// Most recent session, so a consumer can render "last studied ..." when
 	// nothing is running. Reported as the moment the session ENDED (start +
@@ -131,6 +142,7 @@ Deno.serve(async (req) => {
 		allTime: round(allTimeHours(sessions)),
 		streak: {
 			current: streak.currentStreak,
+			leewayUsedWeek: streak.leewayUsedWeek,
 			leewayRemaining: streak.leewayRemaining,
 			leewayPerWeek: streak.leewayPerWeek
 		},

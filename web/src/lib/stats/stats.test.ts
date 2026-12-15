@@ -12,6 +12,7 @@ import {
 	dailyHoursForYear,
 	weekByHabit,
 	calculateStreak,
+	streakFromDaily,
 	deriveLive
 } from './compute';
 import { intensityLevel } from './heatmap';
@@ -119,39 +120,61 @@ describe('weekByHabit', () => {
 
 describe('calculateStreak', () => {
 	const habits: PublicHabit[] = [
-		{ id: 1, name: 'programming', color: '#7aa2f7', counts_for_streak: true }
+		{ id: 1, name: 'maths', color: '#7aa2f7', counts_for_streak: true },
+		{ id: 2, name: 'programming', color: '#bb9af7', counts_for_streak: true },
+		{ id: 3, name: 'reading', color: '#e0af68', counts_for_streak: false }
 	];
-	const now = new Date('2026-06-18T12:00:00Z'); // today = 2026-06-18
+	const now = new Date('2026-06-18T12:00:00Z'); // Thursday; today = 2026-06-18
 
-	it('counts consecutive complete days ending yesterday', () => {
+	it('one subject a day is enough (was 0 when every habit was required)', () => {
 		const sessions = [
-			session('2026-06-17T10:00:00Z'),
-			session('2026-06-16T10:00:00Z'),
-			session('2026-06-15T10:00:00Z')
+			session('2026-06-17T10:00:00Z', 1),
+			session('2026-06-16T10:00:00Z', 1),
+			session('2026-06-15T10:00:00Z', 1)
 		];
 		expect(calculateStreak(sessions, habits, 0, UTC, now).currentStreak).toBe(3);
 	});
 
-	it('breaks on a gap with no leeway', () => {
-		const sessions = [session('2026-06-17T10:00:00Z'), session('2026-06-15T10:00:00Z')];
-		// 16th missing, leeway 0 -> streak = 1 (just yesterday)
-		expect(calculateStreak(sessions, habits, 0, UTC, now).currentStreak).toBe(1);
+	it('today counts once studied; an unfinished today does not break', () => {
+		const sessions = [session('2026-06-18T09:00:00Z', 1, 600), session('2026-06-17T10:00:00Z', 1)];
+		expect(calculateStreak(sessions, habits, 0, UTC, now).currentStreak).toBe(2);
+		expect(calculateStreak(sessions.slice(1), habits, 0, UTC, now).currentStreak).toBe(1);
 	});
 
-	it('uses weekly leeway to bridge a gap', () => {
-		// Gap on the 16th (this ISO week). leeway=0 breaks at the gap (streak=1);
-		// leeway=1 bridges it (streak extends past it) and consumes this week's slot.
-		const sessions = [session('2026-06-17T10:00:00Z'), session('2026-06-15T10:00:00Z')];
+	it('no sessions means no streak, whatever the leeway (was 2 and 365)', () => {
+		expect(calculateStreak([], habits, 1, UTC, now).currentStreak).toBe(0);
+		expect(calculateStreak([], habits, 7, UTC, now).currentStreak).toBe(0);
+	});
+
+	it('a leeway day bridges a gap but adds nothing', () => {
+		const sessions = [session('2026-06-17T10:00:00Z', 1), session('2026-06-15T10:00:00Z', 1)];
 		expect(calculateStreak(sessions, habits, 0, UTC, now).currentStreak).toBe(1);
 		const r = calculateStreak(sessions, habits, 1, UTC, now);
-		expect(r.currentStreak).toBeGreaterThan(1); // 16th bridged
+		expect(r.currentStreak).toBe(2);
 		expect(r.leewayUsedWeek).toBe(1);
 		expect(r.leewayRemaining).toBe(0);
 	});
 
-	it('returns zero when no habit counts for streak', () => {
-		const none: PublicHabit[] = [{ id: 1, name: 'x', color: '#fff', counts_for_streak: false }];
-		expect(calculateStreak([session('2026-06-17T10:00:00Z')], none, 2, UTC, now).currentStreak).toBe(0);
+	it('honours the minimum and ignores habits that do not count', () => {
+		const sessions = [
+			session('2026-06-17T10:00:00Z', 1, 20 * 60),
+			session('2026-06-17T11:00:00Z', 3, 60 * 60), // reading: not counted
+			session('2026-06-16T10:00:00Z', 2, 30 * 60)
+		];
+		expect(calculateStreak(sessions, habits, 0, UTC, now, 30).currentStreak).toBe(0);
+		expect(calculateStreak(sessions, habits, 0, UTC, now, 20).currentStreak).toBe(2);
+	});
+
+	it('sessions of an archived habit (not in the list) count', () => {
+		expect(calculateStreak([session('2026-06-17T10:00:00Z', 99)], habits, 0, UTC, now).currentStreak).toBe(1);
+	});
+
+	it('streakFromDaily works on the board\'s per-day totals', () => {
+		const daily = new Map([
+			['2026-06-17', 3600],
+			['2026-06-15', 3600]
+		]);
+		expect(streakFromDaily(daily, 0, 1, '2026-06-18').currentStreak).toBe(2);
 	});
 });
 

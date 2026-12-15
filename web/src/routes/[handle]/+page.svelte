@@ -1,25 +1,8 @@
 <script lang="ts">
 	import { page } from '$app/stores';
-	import { onMount, onDestroy } from 'svelte';
-	import { STATS_TZ } from '$lib/config';
-	import {
-		loadDashboard,
-		subscribeDashboard,
-		fetchSessions,
-		fetchHabits,
-		fetchLive,
-		type DashboardData
-	} from '$lib/dashboard';
-	import {
-		todayHours,
-		weekHours,
-		allTimeHours,
-		dailyHoursForYear,
-		weekByHabit,
-		calculateStreak,
-		deriveLive,
-		type StreakResult
-	} from '$lib/stats';
+	import { onMount } from 'svelte';
+	import { fetchPublicStats, liveAt, toStreak, toWeeks, type PublicStats } from '$lib/publicStats';
+	import type { PublicHabit, StreakResult } from '$lib/stats';
 	import NowWorkingCard from '$lib/components/NowWorkingCard.svelte';
 	import TotalsRow from '$lib/components/TotalsRow.svelte';
 	import StreakCard from '$lib/components/StreakCard.svelte';
@@ -29,81 +12,35 @@
 	const handle = $derived($page.params.handle);
 	const widget = $derived($page.url.searchParams.get('widget')); // e.g. ?widget=now for OBS
 
-	let data = $state<DashboardData | null>(null);
+	// How often to re-read the endpoint (it caches replies for 30 s).
+	const POLL_MS = 30000;
+
+	let data = $state<PublicStats | null>(null);
 	let loading = $state(true);
 	let notFound = $state(false);
 	let now = $state(new Date());
 
-	let channel: ReturnType<typeof subscribeDashboard> | null = null;
-
-	function teardown() {
-		if (channel) {
-			channel.unsubscribe();
-			channel = null;
-		}
-	}
-
-	/**
-	 * Re-pull everything for the current user. Used by the realtime resubscribe
-	 * catch-up, the low-frequency safety poll, and the refocus handler — any of
-	 * which may run while the realtime channel is dropped, so the page can't get
-	 * stuck on stale data until a manual reload.
-	 */
-	async function refreshAll() {
-		if (!data) return;
-		const uid = data.userId;
-		const [sessions, habits, liveRow] = await Promise.all([
-			fetchSessions(uid),
-			fetchHabits(uid),
-			fetchLive(uid)
-		]);
-		// The handle may have changed (data reset/reloaded) while awaiting.
-		if (data && data.userId === uid) {
-			data = { ...data, sessions, habits, live: liveRow };
-		}
-	}
-
-	async function init(h: string) {
-		loading = true;
-		notFound = false;
-		teardown();
-		const d = await loadDashboard(h);
-		if (!d) {
-			notFound = true;
+	async function load(h: string) {
+		try {
+			const d = await fetchPublicStats(h);
+			if (h !== handle) return; // the handle changed while loading
+			notFound = d === null;
+			data = d;
+		} catch {
+			// keep showing the last good data; the next poll retries
+		} finally {
 			loading = false;
-			return;
 		}
-		data = d;
-		loading = false;
-		channel = subscribeDashboard(d.userId, {
-			onSessions: async () => {
-				if (data) data = { ...data, sessions: await fetchSessions(data.userId) };
-			},
-			onHabits: async () => {
-				if (data) data = { ...data, habits: await fetchHabits(data.userId) };
-			},
-			onLive: async () => {
-				if (data) data = { ...data, live: await fetchLive(data.userId) };
-			},
-			// On every (re)subscribe, replay anything missed while the socket was down.
-			onResubscribe: () => {
-				refreshAll();
-			}
-		});
 	}
 
 	onMount(() => {
 		const clock = setInterval(() => (now = new Date()), 1000);
-		// Low-frequency safety poll, independent of the realtime channel: if the
-		// socket is dropped (and its resubscribe never fires) this still pulls
-		// fresh data so the page can't sit stale until a manual reload.
-		const poll = setInterval(() => refreshAll(), 30000);
-		// On refocus, the 1s clock may have been throttled while hidden and the
-		// socket may have dropped — snap the clock to real time and re-pull.
+		const poll = setInterval(() => handle && load(handle), POLL_MS);
+		// On refocus the 1 s clock may have been throttled: snap it and re-read.
 		const onFocus = () => {
 			if (document.visibilityState === 'hidden') return;
 			now = new Date();
-			refreshAll();
+			if (handle) load(handle);
 		};
 		document.addEventListener('visibilitychange', onFocus);
 		window.addEventListener('focus', onFocus);
@@ -114,25 +51,22 @@
 			window.removeEventListener('focus', onFocus);
 		};
 	});
-	onDestroy(teardown);
 
 	// (Re)load whenever the handle changes.
 	$effect(() => {
-		if (handle) init(handle);
+		if (handle) {
+			loading = true;
+			data = null;
+			load(handle);
+		}
 	});
 
-	const habitsById = $derived(new Map((data?.habits ?? []).map((h) => [h.id, h])));
-	const live = $derived(data ? deriveLive(data.live, now) : null);
-	const liveHabit = $derived(live && live.habitId != null ? (habitsById.get(live.habitId) ?? null) : null);
-	const today = $derived(data ? todayHours(data.sessions, STATS_TZ, now) : 0);
-	const week = $derived(data ? weekHours(data.sessions, STATS_TZ, now) : 0);
-	const allTime = $derived(data ? allTimeHours(data.sessions) : 0);
-	const heat = $derived(data ? dailyHoursForYear(data.sessions, STATS_TZ, now) : []);
-	const weekBars = $derived(data ? weekByHabit(data.sessions, data.habits, STATS_TZ, now) : []);
+	const live = $derived(data ? liveAt(data, now) : null);
+	const liveHabit: PublicHabit | null = $derived(
+		data?.now.working ? { id: 0, name: data.now.habit ?? 'focus', color: data.now.color ?? '', counts_for_streak: true } : null
+	);
 	const streak: StreakResult = $derived(
-		data
-			? calculateStreak(data.sessions, data.habits, data.profile.leeway_days_per_week, STATS_TZ, now)
-			: { currentStreak: 0, leewayUsedWeek: 0, leewayRemaining: 0, leewayPerWeek: 0 }
+		data ? toStreak(data) : { currentStreak: 0, leewayUsedWeek: 0, leewayRemaining: 0, leewayPerWeek: 0 }
 	);
 </script>
 
@@ -155,21 +89,21 @@
 		<main>
 			<header>
 				<div class="brand">tpom</div>
-				<div class="who">@{data.profile.public_handle}</div>
+				<div class="who">@{data.handle}</div>
 			</header>
 
 			<NowWorkingCard {live} habit={liveHabit} />
-			<TotalsRow {today} {week} {allTime} />
+			<TotalsRow today={data.today} week={data.week} allTime={data.allTime} />
 
 			<div class="row">
 				<StreakCard {streak} />
 			</div>
 
-			<Heatmap entries={heat} />
-			<WeekByHabit weeks={weekBars} />
+			<Heatmap entries={data.heatmap} />
+			<WeekByHabit weeks={toWeeks(data)} />
 
 			<footer class="muted">
-				live · times in {STATS_TZ} · day boundary 4&nbsp;AM
+				updates every 30&nbsp;s · days start at 4&nbsp;AM in their time zone
 			</footer>
 		</main>
 	{/if}
