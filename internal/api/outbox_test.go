@@ -89,7 +89,7 @@ func TestOutboxIsPerUser(t *testing.T) {
 	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
 	})
-	if err := c.CreateSession(1, 25, 60, 0, false); err != ErrQueued {
+	if err := c.CreateSession(1, 25, 60, 0, false, time.Now()); err != ErrQueued {
 		t.Fatalf("err = %v, want ErrQueued", err)
 	}
 	other := &Client{baseURL: c.baseURL, userID: "user-b", httpClient: c.httpClient}

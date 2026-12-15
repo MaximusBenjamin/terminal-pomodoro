@@ -153,7 +153,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil // any other key keeps the timer going
 		}
-		if m.activeTab == common.HabitsTab && m.habits.IsEditing() {
+		if m.activeTab == common.HabitsTab && m.habits.IsBusy() {
 			// Typing a habit name: h, l and q are letters, not shortcuts.
 			if msg.String() == "ctrl+c" {
 				return m, tea.Quit

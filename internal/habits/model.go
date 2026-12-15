@@ -256,13 +256,6 @@ func helpEntry(key, desc string) string {
 	return common.HelpKeyStyle.Render("["+key+"]") + " " + common.HelpDescStyle.Render(desc)
 }
 
-// IsEditing reports whether the habits view is reading keys for itself (typing
-// a new habit name or answering the archive question), so the app must not
-// treat h, l or q as navigation.
-func (m Model) IsEditing() bool {
-	return m.adding || m.confirming
-}
-
 // SelectedHabit returns the currently selected habit.
 func (m Model) SelectedHabit() common.Habit {
 	for _, h := range m.habits {
@@ -276,7 +269,8 @@ func (m Model) SelectedHabit() common.Habit {
 	return common.Habit{}
 }
 
-// IsBusy reports whether the view is waiting for a name or a delete confirmation.
+// IsBusy reports whether the view is waiting for a name or an archive
+// confirmation. The app then passes h, l and q through as typed letters.
 func (m Model) IsBusy() bool {
 	return m.adding || m.confirming
 }
