@@ -240,7 +240,7 @@ func TestParseStudyTime(t *testing.T) {
 			t.Errorf("%q = %d, %v", in, got, ok)
 		}
 	}
-	for _, in := range []string{"", "0", "-5", "abc", "1:75", "1:5", "25h", "999999999999"} {
+	for _, in := range []string{"", "0", "-5", "abc", "1:75", "1:5", "25h", "17h", "16:01", "999999999999"} {
 		if got, ok := parseStudyTime(in); ok {
 			t.Errorf("%q accepted as %d", in, got)
 		}
