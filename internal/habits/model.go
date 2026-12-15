@@ -268,3 +268,8 @@ func (m Model) SelectedHabit() common.Habit {
 	}
 	return common.Habit{}
 }
+
+// IsBusy reports whether the view is waiting for a name or a delete confirmation.
+func (m Model) IsBusy() bool {
+	return m.adding || m.confirming
+}

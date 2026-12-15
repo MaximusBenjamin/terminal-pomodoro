@@ -14,7 +14,7 @@ A minimalist pomodoro timer for the terminal, built with Go. Lazygit-style TUI w
 
 ## Features
 
-- **Timer** - Countdown with adjustable duration, pause/resume, overtime tracking
+- **Timer** - Countdown with adjustable duration, pause/resume, overtime tracking, "Still studying?" check
 - **Todo** - Daily plain-text todo list that resets at the 4 AM day boundary; past days are kept and navigable read-only
 - **Habits** - Track time across categories (programming, mathematics, finance, etc.)
 - **Stats** - Year-long heatmap, weekly per-category bar chart, today/week/all-time totals
@@ -78,6 +78,12 @@ tpom logout
 | `r` | Reset (prompts save/discard) |
 | `j` / `k` | Cycle habit |
 | `+` / `-` | Adjust time by 5 min |
+
+#### "Still studying?"
+
+The timer asks 15 minutes after the planned time is up, and at least every 2 hours. Press `y` to answer. After 10 minutes without an answer it pauses, and the time since your last answer is only counted if you confirm it (`y`), not if you press `n`. On macOS it also asks sooner after 15 minutes without keyboard or mouse input.
+
+If you stop late, you can save all the time, only the planned time (`p`), or type the real time (`e`).
 
 ### Todo
 

@@ -1,0 +1,231 @@
+package timer
+
+import (
+	"testing"
+	"time"
+
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+type saved struct {
+	planned, actual, overtime int
+	completed                 bool
+	start                     time.Time
+}
+
+type fakeClient struct{ sessions []saved }
+
+func (f *fakeClient) ListHabits() ([]common.Habit, error) { return nil, nil }
+
+func (f *fakeClient) CreateSession(_, planned, actual, overtime int, completed bool, start time.Time) error {
+	f.sessions = append(f.sessions, saved{planned, actual, overtime, completed, start})
+	return nil
+}
+
+func press(m Model, key string) Model {
+	msg := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)}
+	switch key {
+	case "enter":
+		msg = tea.KeyMsg{Type: tea.KeyEnter}
+	case "esc":
+		msg = tea.KeyMsg{Type: tea.KeyEsc}
+	}
+	m, _ = m.Update(msg)
+	return m
+}
+
+// run delivers one tick per second of d.
+func run(m Model, d time.Duration) Model {
+	for i := 0; i < secs(d); i++ {
+		m, _ = m.Update(TickMsg{})
+	}
+	return m
+}
+
+// started returns a running timer with the given planned minutes.
+func started(planned int) (Model, *fakeClient) {
+	f := &fakeClient{}
+	m := Model{client: f, plannedMinutes: planned, habit: common.Habit{ID: 1}}
+	return press(m, " "), f
+}
+
+func TestAsksAfterPlannedTime(t *testing.T) {
+	m, _ := started(25)
+	m = run(m, 40*time.Minute-time.Second)
+	if m.asking {
+		t.Fatal("asked too early")
+	}
+	m = run(m, time.Second)
+	if !m.asking || !m.IsRunning() {
+		t.Fatalf("asking=%v state=%v, want an open question on a running timer", m.asking, m.state)
+	}
+}
+
+func TestAsksAtLeastEveryTwoHours(t *testing.T) {
+	m, _ := started(300)
+	for i := 1; i <= 2; i++ {
+		m = run(m, 2*time.Hour-time.Second)
+		if m.asking {
+			t.Fatalf("round %d: asked too early", i)
+		}
+		m = run(m, time.Second)
+		if !m.asking {
+			t.Fatalf("round %d: not asked at 2 h", i)
+		}
+		m = press(m, "y")
+		if m.asking || m.lastAnswer != i*secs(2*time.Hour) {
+			t.Fatalf("round %d: asking=%v lastAnswer=%d", i, m.asking, m.lastAnswer)
+		}
+	}
+}
+
+func TestAnsweringAfterPlanWaitsTwoHours(t *testing.T) {
+	m, _ := started(25)
+	m = press(run(m, 45*time.Minute), "y")
+	m = run(m, 2*time.Hour-time.Second)
+	if m.asking {
+		t.Fatal("asked again too early")
+	}
+	if m = run(m, time.Second); !m.asking {
+		t.Fatal("not asked 2 h after the answer")
+	}
+}
+
+func TestUnansweredPausesAndStopsCounting(t *testing.T) {
+	m, _ := started(25)
+	// Left running for hours, as while gaming: no idle reports are needed.
+	m = run(m, 5*time.Hour)
+	if m.state != Paused || !m.missed {
+		t.Fatalf("state=%v missed=%v, want paused after a missed question", m.state, m.missed)
+	}
+	if m.elapsed != secs(50*time.Minute) || m.lastAnswer != 0 {
+		t.Fatalf("elapsed=%d lastAnswer=%d", m.elapsed, m.lastAnswer)
+	}
+	if m = press(m, " "); m.state != Paused {
+		t.Fatal("space resumed without a choice")
+	}
+}
+
+// missedAfterAnswer answers once at 45:00 and misses the next question.
+func missedAfterAnswer() (Model, *fakeClient) {
+	m, f := started(25)
+	m = press(run(m, 45*time.Minute), "y")
+	return run(m, 3*time.Hour), f
+}
+
+func TestMissedCheckChoices(t *testing.T) {
+	confirmed := secs(45 * time.Minute)
+	all := confirmed + secs(2*time.Hour+10*time.Minute)
+
+	m, _ := missedAfterAnswer()
+	if m.elapsed != all || m.lastAnswer != confirmed {
+		t.Fatalf("elapsed=%d lastAnswer=%d", m.elapsed, m.lastAnswer)
+	}
+
+	yes := press(m, "y")
+	if yes.state != Overtime || yes.lastAnswer != all || yes.missed {
+		t.Fatalf("y: state=%v lastAnswer=%d", yes.state, yes.lastAnswer)
+	}
+
+	no := press(m, "n")
+	if no.state != Paused || no.elapsed != confirmed || no.missed {
+		t.Fatalf("n: state=%v elapsed=%d", no.state, no.elapsed)
+	}
+	no = run(press(no, " "), time.Minute)
+	if no.elapsed != confirmed+60 {
+		t.Fatalf("n then resume: elapsed=%d", no.elapsed)
+	}
+
+	for key, want := range map[string]int{"c": confirmed, "p": 25 * 60, "y": all} {
+		m, f := missedAfterAnswer()
+		press(press(m, "s"), key)
+		if len(f.sessions) != 1 || f.sessions[0].actual != want {
+			t.Fatalf("stop then %s: saved %+v, want %d s", key, f.sessions, want)
+		}
+	}
+}
+
+func TestPausedTimeIsNotCountedOrAsked(t *testing.T) {
+	m, _ := started(25)
+	m = press(run(m, 10*time.Minute), " ")
+	m = run(m, 6*time.Hour)
+	if m.elapsed != secs(10*time.Minute) || m.asking || m.missed {
+		t.Fatalf("elapsed=%d asking=%v missed=%v", m.elapsed, m.asking, m.missed)
+	}
+	m = run(press(m, " "), 30*time.Minute)
+	if !m.asking || m.elapsed != secs(40*time.Minute) {
+		t.Fatalf("elapsed=%d asking=%v", m.elapsed, m.asking)
+	}
+}
+
+func TestIdleOnlyAsksSooner(t *testing.T) {
+	idle := func(m Model, d time.Duration) Model {
+		m, _ = m.Update(idleMsg{idle: d})
+		return m
+	}
+
+	m, _ := started(60)
+	m = run(m, 20*time.Minute)
+	if idle(m, idleAsk-time.Second).asking {
+		t.Fatal("asked below the idle threshold")
+	}
+	m = idle(m, 3*time.Hour)
+	if !m.asking || m.elapsed != secs(20*time.Minute) {
+		t.Fatalf("asking=%v elapsed=%d, want a question and no time removed", m.asking, m.elapsed)
+	}
+	m = press(m, "y")
+	// Idle time older than the last answer must not ask again.
+	if idle(run(m, time.Minute), time.Hour).asking {
+		t.Fatal("asked again right after an answer")
+	}
+}
+
+func TestStopLate(t *testing.T) {
+	m, f := started(25)
+	begun := m.startedAt
+	m = press(run(m, 35*time.Minute), "s")
+	press(m, "p")
+	got := f.sessions[0]
+	if got.actual != 25*60 || got.overtime != 0 || !got.completed || !got.start.Equal(begun) {
+		t.Fatalf("planned: %+v", got)
+	}
+
+	m, f = started(25)
+	m = press(press(run(m, 35*time.Minute), "s"), "e")
+	for _, r := range "1:30" {
+		m = press(m, string(r))
+	}
+	if m = press(m, "enter"); m.state != Idle {
+		t.Fatalf("state=%v after entering a time", m.state)
+	}
+	if got := f.sessions[0]; got.actual != 90*60 || got.overtime != 65*60 {
+		t.Fatalf("entered: %+v", got)
+	}
+}
+
+func TestStopOnTimeOffersOnlySaveOrDiscard(t *testing.T) {
+	m, f := started(25)
+	m = press(run(m, 10*time.Minute), "s")
+	m = press(press(press(m, "p"), "e"), "c")
+	if m.state != Confirming || m.entering || len(f.sessions) != 0 {
+		t.Fatalf("state=%v entering=%v saved=%v", m.state, m.entering, f.sessions)
+	}
+	press(m, "y")
+	if got := f.sessions[0]; got.actual != 10*60 || got.completed {
+		t.Fatalf("saved %+v", got)
+	}
+}
+
+func TestParseStudyTime(t *testing.T) {
+	for in, want := range map[string]int{"90": 5400, "90m": 5400, "1h30m": 5400, "1:30": 5400, "2h": 7200} {
+		if got, ok := parseStudyTime(in); !ok || got != want {
+			t.Errorf("%q = %d, %v", in, got, ok)
+		}
+	}
+	for _, in := range []string{"", "0", "-5", "abc", "1:75", "1:5", "25h", "999999999999"} {
+		if got, ok := parseStudyTime(in); ok {
+			t.Errorf("%q accepted as %d", in, got)
+		}
+	}
+}

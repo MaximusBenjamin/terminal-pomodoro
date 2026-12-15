@@ -1,0 +1,93 @@
+package timer
+
+import (
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+// "Still studying?" check intervals. askAfterPlan, askEvery and answerWindow are
+// measured in timer time, so they stand still while the timer is paused.
+const (
+	askAfterPlan = 15 * time.Minute // ask this long after the planned time is up
+	askEvery     = 2 * time.Hour    // never go longer than this without asking
+	answerWindow = 10 * time.Minute // unanswered for this long pauses the timer
+	idleAsk      = 15 * time.Minute // no key press or mouse move: ask sooner
+	idlePoll     = time.Minute      // how often the computer's idle time is read
+	lateAfter    = time.Minute      // overtime from which stopping offers more choices
+)
+
+func secs(d time.Duration) int { return int(d / time.Second) }
+
+// idleMsg reports how long the computer has had no keyboard or mouse input.
+type idleMsg struct{ idle time.Duration }
+
+func idleCmd() tea.Cmd {
+	return func() tea.Msg {
+		d, ok := systemIdle()
+		if !ok {
+			return nil
+		}
+		return idleMsg{idle: d}
+	}
+}
+
+// checkDue reports whether the timed question should be asked now. It does not
+// look at the computer's idle time: a game keeps the keyboard and mouse busy.
+func (m Model) checkDue() bool {
+	afterPlan := m.plannedMinutes*60 + secs(askAfterPlan)
+	if m.lastAnswer < afterPlan && m.elapsed >= afterPlan {
+		return true
+	}
+	return m.elapsed-m.lastAnswer >= secs(askEvery)
+}
+
+// ask raises the question. The timer keeps counting until it is missed.
+func (m *Model) ask() tea.Cmd {
+	m.asking = true
+	m.askedFor = 0
+	return playBells()
+}
+
+// answered records that the user is at the timer: everything up to now counts.
+func (m *Model) answered() {
+	m.lastAnswer = m.elapsed
+	m.asking = false
+	m.missed = false
+}
+
+// handleIdle only ever brings the question forward. It never removes time.
+func (m Model) handleIdle(msg idleMsg) (Model, tea.Cmd) {
+	if !m.IsRunning() || m.asking {
+		return m, nil
+	}
+	if msg.idle < idleAsk || m.elapsed-m.lastAnswer < secs(idleAsk) {
+		return m, nil
+	}
+	cmd := m.ask()
+	return m, cmd
+}
+
+// resume continues a paused timer.
+func (m Model) resume() (Model, tea.Cmd) {
+	m.answered()
+	if m.remaining() > 0 {
+		m.state = Running
+	} else {
+		m.state = Overtime
+	}
+	return m, tickCmd()
+}
+
+// dropUnconfirmed removes the time since the last answer after a missed check,
+// leaving the timer paused.
+func (m Model) dropUnconfirmed() Model {
+	m.elapsed = m.lastAnswer
+	m.missed = false
+	return m
+}
+
+// NeedsAnswer reports whether a "Still studying?" question is open or was missed.
+func (m Model) NeedsAnswer() bool {
+	return (m.asking && m.IsRunning()) || (m.missed && m.state == Paused)
+}

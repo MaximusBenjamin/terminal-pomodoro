@@ -242,6 +242,7 @@ func (m Model) updateActiveTab(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m Model) updateAll(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 	var cmd tea.Cmd
+	wasAsking := m.timer.NeedsAnswer()
 
 	m.timer, cmd = m.timer.Update(msg)
 	cmds = append(cmds, cmd)
@@ -256,7 +257,26 @@ func (m Model) updateAll(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.todo, cmd = m.todo.Update(msg)
 	cmds = append(cmds, cmd)
 
+	// Bring a new "Still studying?" question into view, unless that would
+	// interrupt typing on another tab.
+	if !wasAsking && m.timer.NeedsAnswer() && !m.isTyping() {
+		m.activeTab = common.TimerTab
+	}
+
 	return m, tea.Batch(cmds...)
+}
+
+// isTyping reports whether the active tab is waiting for input of its own.
+func (m Model) isTyping() bool {
+	switch m.activeTab {
+	case common.LogTab:
+		return m.log.IsEditing()
+	case common.TodoTab:
+		return m.todo.IsEditing() || m.todo.IsConfirming()
+	case common.HabitsTab:
+		return m.habits.IsBusy()
+	}
+	return false
 }
 
 // View renders the full application.
@@ -288,6 +308,9 @@ func (m Model) View() string {
 	}
 	nav := common.MutedStyle.Render("  ← h  l →")
 	tabParts = append(tabParts, nav)
+	if m.activeTab != common.TimerTab && m.timer.NeedsAnswer() {
+		tabParts = append(tabParts, common.OvertimeStyle.Render("   Still studying? See Timer"))
+	}
 	tabBar := lipgloss.JoinHorizontal(lipgloss.Top, tabParts...)
 
 	// Separator line.

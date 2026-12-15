@@ -5,12 +5,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/bubbles/progress"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/theme"
+	"github.com/charmbracelet/bubbles/progress"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // TimerState represents the current state of the timer.
@@ -45,20 +45,50 @@ var bigColon = []string{" ", ":", " "}
 type Model struct {
 	state          TimerState
 	plannedMinutes int
-	remaining      int // seconds remaining (counts down)
-	overtime       int // seconds of overtime (counts up)
-	elapsed        int // total seconds elapsed
-	habit          common.Habit
-	habits         []common.Habit // all available habits
-	habitIdx       int            // current index in habits slice
-	client         *api.Client
-	width, height  int
-	progress       progress.Model
+	elapsed        int // total seconds counted
+	startedAt      time.Time
 
-	// Confirming state: stash values while waiting for y/x
-	confirmIsReset   bool // true = reset confirmation, false = stop confirmation
-	stashedCompleted bool
-	lastErr          string
+	// "Still studying?" check (see checkin.go)
+	lastAnswer int  // elapsed when the user last showed they were there
+	asking     bool // a question is open
+	askedFor   int  // seconds the open question has waited
+	missed     bool // a question went unanswered and paused the timer
+
+	habit         common.Habit
+	habits        []common.Habit // all available habits
+	habitIdx      int            // current index in habits slice
+	client        sessionClient
+	width, height int
+	progress      progress.Model
+
+	// Confirming state
+	confirmIsReset bool // true = reset confirmation, false = stop confirmation
+	entering       bool // typing the real study time
+	entry          string
+	lastErr        string
+}
+
+// sessionClient is the part of api.Client the timer uses.
+type sessionClient interface {
+	ListHabits() ([]common.Habit, error)
+	CreateSession(habitID, plannedMinutes, actualSeconds, overtimeSeconds int, completed bool, start time.Time) error
+}
+
+// remaining is the seconds left of the planned time.
+func (m Model) remaining() int { return max(0, m.plannedMinutes*60-m.elapsed) }
+
+// overtime is the seconds counted beyond the planned time.
+func (m Model) overtime() int { return max(0, m.elapsed-m.plannedMinutes*60) }
+
+// reset returns the timer to idle, forgetting the current session.
+func (m *Model) reset() {
+	m.state = Idle
+	m.elapsed = 0
+	m.lastAnswer = 0
+	m.asking = false
+	m.missed = false
+	m.entering = false
+	m.entry = ""
 }
 
 // New creates a new timer model with default settings.
@@ -70,7 +100,6 @@ func New(c *api.Client) Model {
 	m := Model{
 		state:          Idle,
 		plannedMinutes: 25,
-		remaining:      25 * 60,
 		client:         c,
 		progress:       p,
 	}
@@ -98,6 +127,26 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			return m.handleConfirm(msg)
 		}
 
+		// An open or missed "Still studying?" question
+		if m.NeedsAnswer() {
+			switch msg.String() {
+			case "y", "enter":
+				if m.missed {
+					return m.resume()
+				}
+				m.answered()
+				return m, nil
+			case "n":
+				if m.missed {
+					return m.dropUnconfirmed(), nil
+				}
+			case " ":
+				if m.missed {
+					return m, nil // choose y, n or s first
+				}
+			}
+		}
+
 		switch msg.String() {
 		case " ":
 			return m.handleStartPause()
@@ -106,12 +155,10 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		case "+", "=":
 			if m.state == Idle {
 				m.plannedMinutes += 5
-				m.remaining = m.plannedMinutes * 60
 			}
 		case "-":
 			if m.state == Idle && m.plannedMinutes > 5 {
 				m.plannedMinutes -= 5
-				m.remaining = m.plannedMinutes * 60
 			}
 		case "r":
 			return m.handleReset()
@@ -123,6 +170,9 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 
 	case TickMsg:
 		return m.handleTick()
+
+	case idleMsg:
+		return m.handleIdle(msg)
 
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
@@ -155,66 +205,21 @@ func (m *Model) setHabitByID(id int) {
 	}
 }
 
-func (m Model) handleConfirm(msg tea.KeyMsg) (Model, tea.Cmd) {
-	switch msg.String() {
-	case "y":
-		// Save the session
-		completed := m.stashedCompleted
-		habitID := m.habit.ID
-		elapsed := m.elapsed
-		overtime := m.overtime
-		planned := m.plannedMinutes
-
-		if err := m.client.CreateSession(habitID, planned, elapsed, overtime, completed); err != nil {
-			m.lastErr = "Failed to save session"
-		} else {
-			m.lastErr = ""
-		}
-
-		endMsg := common.SessionEndMsg{
-			HabitID:         habitID,
-			PlannedMinutes:  planned,
-			ActualSeconds:   elapsed,
-			OvertimeSeconds: overtime,
-			Completed:       completed,
-		}
-
-		m.state = Idle
-		m.remaining = m.plannedMinutes * 60
-		m.elapsed = 0
-		m.overtime = 0
-		return m, func() tea.Msg { return endMsg }
-
-	case "x", "esc":
-		// Discard - reset without saving
-		m.state = Idle
-		m.remaining = m.plannedMinutes * 60
-		m.elapsed = 0
-		m.overtime = 0
-		return m, nil
-	}
-	return m, nil
-}
-
 func (m Model) handleStartPause() (Model, tea.Cmd) {
 	if m.habit.ID == 0 {
 		return m, nil
 	}
 	switch m.state {
 	case Idle:
+		m.reset()
 		m.state = Running
-		m.elapsed = 0
-		m.overtime = 0
+		m.startedAt = time.Now().Local()
 		return m, tickCmd()
 	case Running, Overtime:
+		m.answered()
 		m.state = Paused
 	case Paused:
-		if m.remaining > 0 {
-			m.state = Running
-		} else {
-			m.state = Overtime
-		}
-		return m, tickCmd()
+		return m.resume()
 	}
 	return m, nil
 }
@@ -224,7 +229,7 @@ func (m Model) handleStop() (Model, tea.Cmd) {
 		return m, nil
 	}
 
-	m.stashedCompleted = m.remaining <= 0
+	m.asking = false
 	m.confirmIsReset = false
 	m.state = Confirming
 	return m, nil
@@ -236,41 +241,44 @@ func (m Model) handleReset() (Model, tea.Cmd) {
 	}
 	// If there's elapsed time, ask for confirmation
 	if m.elapsed > 0 {
-		m.stashedCompleted = m.remaining <= 0
+		m.asking = false
 		m.confirmIsReset = true
 		m.state = Confirming
 		return m, nil
 	}
 	// Nothing elapsed, just reset
-	m.state = Idle
-	m.remaining = m.plannedMinutes * 60
-	m.elapsed = 0
-	m.overtime = 0
+	m.reset()
 	return m, nil
 }
 
 func (m Model) handleTick() (Model, tea.Cmd) {
-	if m.state != Running && m.state != Overtime {
+	if !m.IsRunning() {
 		return m, nil
 	}
 
 	m.elapsed++
+	cmds := []tea.Cmd{}
 
-	if m.state == Running {
-		m.remaining--
-		if m.remaining <= 0 {
-			m.remaining = 0
-			m.state = Overtime
-			m.overtime++
-			return m, tea.Batch(tickCmd(), playBells())
+	if m.state == Running && m.remaining() == 0 {
+		m.state = Overtime
+		cmds = append(cmds, playBells())
+	}
+
+	if m.asking {
+		m.askedFor++
+		if m.askedFor >= secs(answerWindow) {
+			m.asking = false
+			m.missed = true
+			m.state = Paused
+			return m, playBells()
 		}
+	} else if m.checkDue() {
+		cmds = append(cmds, m.ask())
+	} else if m.elapsed%secs(idlePoll) == 0 {
+		cmds = append(cmds, idleCmd())
 	}
 
-	if m.state == Overtime {
-		m.overtime++
-	}
-
-	return m, tickCmd()
+	return m, tea.Batch(append(cmds, tickCmd())...)
 }
 
 func playBells() tea.Cmd {
@@ -346,6 +354,18 @@ func (m Model) View() string {
 	statusLine := m.renderStatus()
 	sections = append(sections, statusLine)
 
+	// "Still studying?" question
+	if m.NeedsAnswer() {
+		sections = append(sections, "", m.renderQuestion())
+	}
+	if m.state == Confirming && m.missed {
+		sections = append(sections, common.MutedStyle.Render(
+			clock(m.lastAnswer)+" confirmed · "+clock(m.elapsed-m.lastAnswer)+" unanswered"))
+	}
+	if m.entering {
+		sections = append(sections, "", common.AccentStyle.Render("real study time: "+m.entry+"█"))
+	}
+
 	// Error
 	if m.lastErr != "" {
 		sections = append(sections, common.OvertimeStyle.Render("⚠ "+m.lastErr))
@@ -368,7 +388,7 @@ func (m Model) renderBigTime() string {
 	var minutes, seconds int
 	isOvertime := m.state == Overtime
 
-	isPausedOvertime := m.state == Paused && m.remaining <= 0 && m.overtime > 0
+	isPausedOvertime := m.state == Paused && m.overtime() > 0
 
 	if m.state == Confirming {
 		// Show total elapsed time during confirmation
@@ -380,8 +400,8 @@ func (m Model) renderBigTime() string {
 		minutes = total / 60
 		seconds = total % 60
 	} else {
-		minutes = m.remaining / 60
-		seconds = m.remaining % 60
+		minutes = m.remaining() / 60
+		seconds = m.remaining() % 60
 	}
 
 	// Clamp minutes to 2 digits for display
@@ -434,7 +454,7 @@ func (m Model) renderProgress() string {
 	} else {
 		total := float64(m.plannedMinutes * 60)
 		if total > 0 {
-			pct = 1.0 - float64(m.remaining)/total
+			pct = 1.0 - float64(m.remaining())/total
 		}
 	}
 
@@ -465,6 +485,9 @@ func (m Model) renderStatus() string {
 	case Running:
 		return common.SuccessStyle.Render("running")
 	case Paused:
+		if m.missed {
+			return common.WarningStyle.Render("paused: no answer")
+		}
 		return common.WarningStyle.Render("paused")
 	case Overtime:
 		return common.SuccessStyle.Render("overtime")
@@ -477,33 +500,47 @@ func (m Model) renderStatus() string {
 	return ""
 }
 
-func (m Model) renderHelp() string {
-	var pairs []struct {
-		key  string
-		desc string
+func (m Model) renderQuestion() string {
+	if m.missed {
+		return lipgloss.JoinVertical(lipgloss.Center,
+			common.OvertimeStyle.Render("Were you still studying?"),
+			common.MutedStyle.Render(clock(m.elapsed-m.lastAnswer)+" since your last answer is not counted unless you confirm it"),
+		)
 	}
+	return lipgloss.JoinVertical(lipgloss.Center,
+		common.OvertimeStyle.Render("Still studying?"),
+		common.MutedStyle.Render("timer pauses in "+clock(secs(answerWindow)-m.askedFor)),
+	)
+}
 
-	if m.state == Confirming {
-		pairs = []struct {
-			key  string
-			desc string
-		}{
-			{"y", "save"},
-			{"x", "discard"},
-			{"esc", "discard"},
+type keyHelp struct{ key, desc string }
+
+func (m Model) helpKeys() []keyHelp {
+	switch {
+	case m.entering:
+		return []keyHelp{{"enter", "save"}, {"esc", "back"}}
+	case m.state == Confirming:
+		if !m.stoppedLate() {
+			return []keyHelp{{"y", "save"}, {"x", "discard"}, {"esc", "discard"}}
 		}
-	} else {
-		pairs = []struct {
-			key  string
-			desc string
-		}{
-			{"space", "start/pause"},
-			{"s", "stop"},
-			{"j/k", "habit"},
-			{"+/-", "adjust time"},
-			{"r", "reset"},
+		keys := []keyHelp{{"y", "save all " + clock(m.elapsed)}}
+		if m.missed && m.lastAnswer > 0 {
+			keys = append(keys, keyHelp{"c", "confirmed " + clock(m.lastAnswer)})
 		}
+		if m.elapsed > m.plannedMinutes*60 {
+			keys = append(keys, keyHelp{"p", "planned " + clock(m.plannedMinutes*60)})
+		}
+		return append(keys, keyHelp{"e", "enter time"}, keyHelp{"x", "discard"})
+	case m.missed && m.state == Paused:
+		return []keyHelp{{"y", "count it and continue"}, {"n", "don't count it"}, {"s", "stop and choose"}}
+	case m.NeedsAnswer():
+		return []keyHelp{{"y", "still studying"}, {"s", "stop"}, {"space", "pause"}}
 	}
+	return []keyHelp{{"space", "start/pause"}, {"s", "stop"}, {"j/k", "habit"}, {"+/-", "adjust time"}, {"r", "reset"}}
+}
+
+func (m Model) renderHelp() string {
+	pairs := m.helpKeys()
 
 	var parts []string
 	for _, p := range pairs {
@@ -512,5 +549,20 @@ func (m Model) renderHelp() string {
 		parts = append(parts, k+" "+d)
 	}
 
-	return strings.Join(parts, common.MutedStyle.Render("  ·  "))
+	// Wrap onto more lines rather than overflow a narrow window
+	sep := common.MutedStyle.Render("  ·  ")
+	var lines []string
+	line := ""
+	for _, part := range parts {
+		switch {
+		case line == "":
+			line = part
+		case m.width > 0 && lipgloss.Width(line+sep+part) > m.width:
+			lines = append(lines, line)
+			line = part
+		default:
+			line += sep + part
+		}
+	}
+	return lipgloss.JoinVertical(lipgloss.Center, append(lines, line)...)
 }

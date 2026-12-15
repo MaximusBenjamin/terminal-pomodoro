@@ -265,9 +265,9 @@ type SessionWithHabit struct {
 	Completed  bool
 }
 
-func (c *Client) CreateSession(habitID, plannedMinutes, actualSeconds, overtimeSeconds int, completed bool) error {
-	now := time.Now().Local()
-	start := now.Add(-time.Duration(actualSeconds) * time.Second)
+// CreateSession saves a timed session. start is when the timer was started, so
+// that saving less than the measured time keeps the session on the right day.
+func (c *Client) CreateSession(habitID, plannedMinutes, actualSeconds, overtimeSeconds int, completed bool, start time.Time) error {
 
 	body := map[string]interface{}{
 		"habit_id":         habitID,

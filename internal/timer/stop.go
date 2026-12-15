@@ -1,0 +1,133 @@
+package timer
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+// stoppedLate reports whether to offer the planned or a hand-entered time.
+func (m Model) stoppedLate() bool {
+	return m.missed || m.overtime() >= secs(lateAfter)
+}
+
+func (m Model) handleConfirm(msg tea.KeyMsg) (Model, tea.Cmd) {
+	if m.entering {
+		return m.handleEntry(msg)
+	}
+	switch msg.String() {
+	case "y":
+		return m.save(m.elapsed)
+	case "c":
+		if m.missed && m.lastAnswer > 0 {
+			return m.save(m.lastAnswer)
+		}
+	case "p":
+		if m.stoppedLate() && m.elapsed > m.plannedMinutes*60 {
+			return m.save(m.plannedMinutes * 60)
+		}
+	case "e":
+		if m.stoppedLate() {
+			m.entering = true
+			m.entry = ""
+			m.lastErr = ""
+		}
+	case "x", "esc":
+		// Discard - reset without saving
+		m.reset()
+	}
+	return m, nil
+}
+
+// handleEntry reads the real study time typed by the user.
+func (m Model) handleEntry(msg tea.KeyMsg) (Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyEsc:
+		m.entering = false
+		m.lastErr = ""
+	case tea.KeyBackspace:
+		if len(m.entry) > 0 {
+			m.entry = m.entry[:len(m.entry)-1]
+		}
+	case tea.KeyRunes:
+		m.entry += string(msg.Runes)
+	case tea.KeyEnter:
+		seconds, ok := parseStudyTime(m.entry)
+		if !ok {
+			m.lastErr = "Enter minutes, 1h30m or 1:30"
+			return m, nil
+		}
+		return m.save(seconds)
+	}
+	return m, nil
+}
+
+// parseStudyTime accepts minutes ("90"), a duration ("1h30m") or h:mm ("1:30")
+// and returns seconds. Anything under a minute or over a day is rejected.
+func parseStudyTime(s string) (int, bool) {
+	s = strings.ToLower(strings.ReplaceAll(s, " ", ""))
+	var d time.Duration
+	if h, min, found := strings.Cut(s, ":"); found {
+		hours, errH := strconv.Atoi(h)
+		minutes, errM := strconv.Atoi(min)
+		if errH != nil || errM != nil || hours < 0 || hours > 24 || len(min) != 2 || minutes < 0 || minutes > 59 {
+			return 0, false
+		}
+		d = time.Duration(hours)*time.Hour + time.Duration(minutes)*time.Minute
+	} else if minutes, err := strconv.Atoi(s); err == nil {
+		if minutes < 0 || minutes > 24*60 {
+			return 0, false
+		}
+		d = time.Duration(minutes) * time.Minute
+	} else {
+		d, err = time.ParseDuration(s)
+		if err != nil {
+			return 0, false
+		}
+	}
+	if d < time.Minute || d > 24*time.Hour {
+		return 0, false
+	}
+	return secs(d), true
+}
+
+// save records a session of the given length, starting when the timer did.
+func (m Model) save(seconds int) (Model, tea.Cmd) {
+	if seconds <= 0 {
+		m.reset()
+		return m, nil
+	}
+
+	planned := m.plannedMinutes
+	overtime := max(0, seconds-planned*60)
+	completed := seconds >= planned*60
+
+	if err := m.client.CreateSession(m.habit.ID, planned, seconds, overtime, completed, m.startedAt); err != nil {
+		m.lastErr = "Failed to save session"
+	} else {
+		m.lastErr = ""
+	}
+
+	endMsg := common.SessionEndMsg{
+		HabitID:         m.habit.ID,
+		PlannedMinutes:  planned,
+		ActualSeconds:   seconds,
+		OvertimeSeconds: overtime,
+		Completed:       completed,
+	}
+
+	m.reset()
+	return m, func() tea.Msg { return endMsg }
+}
+
+// clock formats seconds as m:ss or h:mm:ss.
+func clock(s int) string {
+	if s >= 3600 {
+		return fmt.Sprintf("%d:%02d:%02d", s/3600, s/60%60, s%60)
+	}
+	return fmt.Sprintf("%d:%02d", s/60, s%60)
+}
