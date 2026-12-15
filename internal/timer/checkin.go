@@ -81,8 +81,9 @@ func (m Model) resume() (Model, tea.Cmd) {
 		m.state = Overtime
 		state = "overtime"
 	}
+	m.tickGen++
 	client, base := m.client, m.elapsed
-	return m, tea.Batch(tickCmd(), writeLiveStateCmd(func() error {
+	return m, tea.Batch(tickCmd(m.tickGen), writeLiveStateCmd(func() error {
 		return client.PatchLiveState(state, &now, base)
 	}))
 }

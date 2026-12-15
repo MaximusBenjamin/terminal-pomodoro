@@ -73,6 +73,10 @@ type Model struct {
 	segmentStart       time.Time
 	segmentBaseElapsed int
 	tickCount          int
+	// tickGen identifies the one live tick chain. Start and resume bump it, so a
+	// tick still in flight from before a quick pause/resume is dropped instead
+	// of starting a second chain that counts every second twice.
+	tickGen int
 
 	// remote is a run started on *another* device (phone/web), shown read-only
 	// while this terminal is idle. nil when there's nothing to mirror. remoteTick
@@ -190,6 +194,9 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		}
 
 	case TickMsg:
+		if msg.gen != m.tickGen {
+			return m, nil // stale chain from before a pause/resume
+		}
 		return m.handleTick()
 
 	case idleMsg:
@@ -246,8 +253,9 @@ func (m Model) handleStartPause() (Model, tea.Cmd) {
 		m.segmentStart = now
 		m.segmentBaseElapsed = 0
 		m.remote = nil // a local run takes over the display from any mirrored one
+		m.tickGen++
 		client, habitID, planned := m.client, m.habit.ID, m.plannedMinutes
-		return m, tea.Batch(tickCmd(), writeLiveStateCmd(func() error {
+		return m, tea.Batch(tickCmd(m.tickGen), writeLiveStateCmd(func() error {
 			return client.StartLiveState(habitID, planned, now)
 		}))
 	case Running, Overtime:
@@ -333,7 +341,7 @@ func (m Model) handleTick() (Model, tea.Cmd) {
 		cmds = append(cmds, writeLiveStateCmd(m.client.HeartbeatLiveState))
 	}
 
-	return m, tea.Batch(append(cmds, tickCmd())...)
+	return m, tea.Batch(append(cmds, tickCmd(m.tickGen))...)
 }
 
 // handleRemoteTick re-arms the once-a-second remote ticker (which advances the

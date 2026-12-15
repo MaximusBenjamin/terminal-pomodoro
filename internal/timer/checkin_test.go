@@ -44,7 +44,7 @@ func press(m Model, key string) Model {
 // run delivers one tick per second of d.
 func run(m Model, d time.Duration) Model {
 	for i := 0; i < secs(d); i++ {
-		m, _ = m.Update(TickMsg{})
+		m, _ = m.Update(TickMsg{gen: m.tickGen})
 	}
 	return m
 }

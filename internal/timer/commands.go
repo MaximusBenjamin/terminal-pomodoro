@@ -10,12 +10,13 @@ import (
 // TickMsg is sent every second while the timer is running.
 type TickMsg struct {
 	Time time.Time
+	gen  int // tick chain this tick belongs to (see Model.tickGen)
 }
 
-// tickCmd returns a command that ticks every second.
-func tickCmd() tea.Cmd {
+// tickCmd returns a command that ticks every second for tick chain gen.
+func tickCmd(gen int) tea.Cmd {
 	return tea.Tick(time.Second, func(t time.Time) tea.Msg {
-		return TickMsg{Time: t}
+		return TickMsg{Time: t, gen: gen}
 	})
 }
 
