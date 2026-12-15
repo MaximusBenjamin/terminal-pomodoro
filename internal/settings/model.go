@@ -12,6 +12,9 @@ import (
 // LeewayLoadedMsg is sent after leeway is fetched from Supabase.
 type LeewayLoadedMsg struct{ Leeway int }
 
+// ProfileLoadedMsg carries the streak minimum and daily goal from Supabase.
+type ProfileLoadedMsg struct{ Profile api.Profile }
+
 // HabitsLoadedMsg is sent after the habit list is fetched for the streak picker.
 type HabitsLoadedMsg struct{ Habits []common.Habit }
 
@@ -22,6 +25,11 @@ type Model struct {
 	habits   []common.Habit
 	cursor   int
 	lastErr  string
+	// streakMin is the minutes a day needs to count for the streak (0 = any
+	// session); profileOK is false until it has been read from Supabase, so a
+	// key press never overwrites the stored value with the zero default.
+	streakMin int
+	profileOK bool
 	width    int
 	height   int
 }
@@ -41,7 +49,14 @@ func (m Model) Init() tea.Cmd {
 		}
 		return LeewayLoadedMsg{Leeway: leeway}
 	}
-	return tea.Batch(loadLeeway, m.loadHabits)
+	loadProfile := func() tea.Msg {
+		p, err := m.client.GetProfile()
+		if err != nil {
+			return nil
+		}
+		return ProfileLoadedMsg{Profile: p}
+	}
+	return tea.Batch(loadLeeway, m.loadHabits, loadProfile)
 }
 
 func (m Model) loadHabits() tea.Msg {
@@ -63,6 +78,10 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		m.settings.LeewayDaysPerWeek = msg.Leeway
 		_ = Save(m.settings)
 
+	case ProfileLoadedMsg:
+		m.streakMin = msg.Profile.StreakMinMinutes
+		m.profileOK = true
+
 	case HabitsLoadedMsg:
 		m.habits = msg.Habits
 		if m.cursor >= len(m.habits) {
@@ -80,6 +99,19 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			if m.settings.LeewayDaysPerWeek > 0 {
 				m.settings.LeewayDaysPerWeek--
 				return m, m.persist()
+			}
+		case "[", "]":
+			if !m.profileOK {
+				break
+			}
+			step := 15
+			if msg.String() == "[" {
+				step = -15
+			}
+			next := min(240, max(0, m.streakMin+step))
+			if next != m.streakMin {
+				m.streakMin = next
+				return m, m.persistStreakMin(next)
 			}
 		case "j", "down":
 			if len(m.habits) > 0 {
@@ -112,6 +144,13 @@ func (m *Model) persist() tea.Cmd {
 	}
 }
 
+func (m *Model) persistStreakMin(minutes int) tea.Cmd {
+	return func() tea.Msg {
+		_ = m.client.SaveProfile(map[string]interface{}{"streak_min_minutes": minutes})
+		return common.StatsRefreshMsg{}
+	}
+}
+
 func (m *Model) persistHabit(id int, counts bool) tea.Cmd {
 	return func() tea.Msg {
 		_ = m.client.SetHabitCountsForStreak(id, counts)
@@ -133,11 +172,10 @@ func (m Model) View() string {
 
 	b.WriteString(common.AccentStyle.Render("  Streak leeway days per week"))
 	b.WriteString("\n")
-	b.WriteString(common.MutedStyle.Render("  Days you can miss each week without breaking your streak."))
+	b.WriteString(common.MutedStyle.Render("  Days you can miss each week without breaking your streak. They keep it alive but do not add to it."))
 	b.WriteString("\n\n")
 
 	leeway := m.settings.LeewayDaysPerWeek
-	days := 7 - leeway
 	b.WriteString(fmt.Sprintf("  %s  %s  %s",
 		common.HelpKeyStyle.Render("[-]"),
 		common.AccentStyle.Render(fmt.Sprintf("%d", leeway)),
@@ -146,17 +184,33 @@ func (m Model) View() string {
 	b.WriteString("\n\n")
 
 	if leeway == 0 {
-		b.WriteString(common.MutedStyle.Render("  You must complete all habits every day."))
+		b.WriteString(common.MutedStyle.Render("  Study every day to keep your streak."))
 	} else if leeway == 7 {
-		b.WriteString(common.MutedStyle.Render("  No streak tracking (always leeway)."))
+		b.WriteString(common.MutedStyle.Render("  Your streak never breaks; it counts the days you study."))
 	} else {
-		b.WriteString(common.MutedStyle.Render(fmt.Sprintf("  Target: all habits %d/7 days per week.", days)))
+		b.WriteString(common.MutedStyle.Render(fmt.Sprintf("  Target: study %d of 7 days per week.", 7-leeway)))
 	}
+	b.WriteString("\n\n")
+
+	b.WriteString(common.AccentStyle.Render("  A day counts from"))
+	b.WriteString("\n")
+	minLabel := "any session"
+	if m.streakMin > 0 {
+		minLabel = fmt.Sprintf("%d min", m.streakMin)
+	}
+	if !m.profileOK {
+		minLabel = "…"
+	}
+	b.WriteString(fmt.Sprintf("  %s  %s  %s",
+		common.HelpKeyStyle.Render("[[]"),
+		common.AccentStyle.Render(minLabel),
+		common.HelpKeyStyle.Render("[]]"),
+	))
 	b.WriteString("\n\n")
 
 	b.WriteString(common.AccentStyle.Render("  Counts toward streak"))
 	b.WriteString("\n")
-	b.WriteString(common.MutedStyle.Render("  Only checked habits are required for a day to count."))
+	b.WriteString(common.MutedStyle.Render("  Only time on checked habits counts toward the day's minimum."))
 	b.WriteString("\n\n")
 
 	if len(m.habits) == 0 {
@@ -184,6 +238,7 @@ func (m Model) View() string {
 
 	b.WriteString("  " +
 		helpEntry("-/+", "leeway") + "  " +
+		helpEntry("[/]", "day minimum") + "  " +
 		helpEntry("j/k", "select habit") + "  " +
 		helpEntry("space", "toggle"))
 

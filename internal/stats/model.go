@@ -256,10 +256,15 @@ func (m Model) loadData() tea.Cmd {
 		d.dailyHours, _ = m.client.DailyHoursRange(365)
 		d.weekByHabit, _ = m.client.WeekDailyByHabit(weekOffset)
 
-		// Streak calculation
+		// Streak calculation (rule in streak.go). The minimum comes from the
+		// profile; leeway from the settings tab, which may be newer.
 		d.habits, _ = m.client.ListHabits()
-		dailySessions, _ := m.client.DailyHabitSessions(365)
-		d.streak = CalculateStreak(dailySessions, d.habits, leeway)
+		minMinutes := 0
+		if p, err := m.client.GetProfile(); err == nil {
+			minMinutes = p.StreakMinMinutes
+		}
+		daily, _ := m.client.DailyStreakSeconds(366, d.habits)
+		d.streak = CalculateStreak(daily, minMinutes, leeway)
 
 		return d
 	}
