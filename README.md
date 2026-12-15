@@ -81,7 +81,7 @@ tpom logout
 
 #### "Still studying?"
 
-The timer asks 15 minutes after the planned time is up, and at least every 2 hours. Press `y` to answer. After 10 minutes without an answer it pauses, and the time since your last answer is only counted if you confirm it (`y`), not if you press `n`. On macOS it also asks sooner after 15 minutes without keyboard or mouse input.
+The timer asks every 2 hours of timer time; running past the planned time does not trigger an extra question. Press `y` to answer. After 10 minutes without an answer it pauses, and the time since your last answer is only counted if you confirm it (`y`), not if you press `n`. On macOS it also asks sooner after 15 minutes without keyboard or mouse input.
 
 If you stop late, you can save all the time, only the planned time (`p`), or type the real time (`e`).
 

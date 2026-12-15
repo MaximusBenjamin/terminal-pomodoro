@@ -56,15 +56,15 @@ func started(planned int) (Model, *fakeClient) {
 	return press(m, " "), f
 }
 
-func TestAsksAfterPlannedTime(t *testing.T) {
+func TestNoQuestionWhenPlannedTimeRunsOut(t *testing.T) {
 	m, _ := started(25)
-	m = run(m, 40*time.Minute-time.Second)
+	m = run(m, 2*time.Hour-time.Second)
 	if m.asking {
-		t.Fatal("asked too early")
+		t.Fatal("asked before 2 h, well past the planned time")
 	}
 	m = run(m, time.Second)
 	if !m.asking || !m.IsRunning() {
-		t.Fatalf("asking=%v state=%v, want an open question on a running timer", m.asking, m.state)
+		t.Fatalf("asking=%v state=%v, want an open question on a running timer at 2 h", m.asking, m.state)
 	}
 }
 
@@ -86,9 +86,14 @@ func TestAsksAtLeastEveryTwoHours(t *testing.T) {
 	}
 }
 
-func TestAnsweringAfterPlanWaitsTwoHours(t *testing.T) {
+func TestAnsweringAnIdleQuestionRestartsTheTwoHours(t *testing.T) {
 	m, _ := started(25)
-	m = press(run(m, 45*time.Minute), "y")
+	m = run(m, 45*time.Minute)
+	m, _ = m.Update(idleMsg{idle: time.Hour})
+	if !m.asking {
+		t.Fatal("idle did not ask")
+	}
+	m = press(m, "y")
 	m = run(m, 2*time.Hour-time.Second)
 	if m.asking {
 		t.Fatal("asked again too early")
@@ -105,7 +110,7 @@ func TestUnansweredPausesAndStopsCounting(t *testing.T) {
 	if m.state != Paused || !m.missed {
 		t.Fatalf("state=%v missed=%v, want paused after a missed question", m.state, m.missed)
 	}
-	if m.elapsed != secs(50*time.Minute) || m.lastAnswer != 0 {
+	if m.elapsed != secs(2*time.Hour+10*time.Minute) || m.lastAnswer != 0 {
 		t.Fatalf("elapsed=%d lastAnswer=%d", m.elapsed, m.lastAnswer)
 	}
 	if m = press(m, " "); m.state != Paused {
@@ -113,15 +118,15 @@ func TestUnansweredPausesAndStopsCounting(t *testing.T) {
 	}
 }
 
-// missedAfterAnswer answers once at 45:00 and misses the next question.
+// missedAfterAnswer answers the question at 2:00:00 and misses the next one.
 func missedAfterAnswer() (Model, *fakeClient) {
 	m, f := started(25)
-	m = press(run(m, 45*time.Minute), "y")
+	m = press(run(m, 2*time.Hour), "y")
 	return run(m, 3*time.Hour), f
 }
 
 func TestMissedCheckChoices(t *testing.T) {
-	confirmed := secs(45 * time.Minute)
+	confirmed := secs(2 * time.Hour)
 	all := confirmed + secs(2*time.Hour+10*time.Minute)
 
 	m, _ := missedAfterAnswer()
@@ -159,8 +164,14 @@ func TestPausedTimeIsNotCountedOrAsked(t *testing.T) {
 	if m.elapsed != secs(10*time.Minute) || m.asking || m.missed {
 		t.Fatalf("elapsed=%d asking=%v missed=%v", m.elapsed, m.asking, m.missed)
 	}
-	m = run(press(m, " "), 30*time.Minute)
-	if !m.asking || m.elapsed != secs(40*time.Minute) {
+	// Resuming counts as an answer, so the next question is 2 h of timer time
+	// after the resume; the 6 paused hours count for nothing.
+	m = run(press(m, " "), 2*time.Hour-time.Second)
+	if m.asking {
+		t.Fatal("asked before 2 h of timer time since the resume")
+	}
+	m = run(m, time.Second)
+	if !m.asking || m.elapsed != secs(10*time.Minute+2*time.Hour) {
 		t.Fatalf("elapsed=%d asking=%v", m.elapsed, m.asking)
 	}
 }

@@ -6,10 +6,11 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// "Still studying?" check intervals. askAfterPlan, askEvery and answerWindow are
-// measured in timer time, so they stand still while the timer is paused.
+// "Still studying?" check intervals. askEvery and answerWindow are measured in
+// timer time, so they stand still while the timer is paused. There is no extra
+// question when the planned time runs out: going well past it is normal, so
+// only the 2-hour rule (or computer idle time) asks.
 const (
-	askAfterPlan = 15 * time.Minute // ask this long after the planned time is up
 	askEvery     = 2 * time.Hour    // never go longer than this without asking
 	answerWindow = 10 * time.Minute // unanswered for this long pauses the timer
 	idleAsk      = 15 * time.Minute // no key press or mouse move: ask sooner
@@ -35,10 +36,6 @@ func idleCmd() tea.Cmd {
 // checkDue reports whether the timed question should be asked now. It does not
 // look at the computer's idle time: a game keeps the keyboard and mouse busy.
 func (m Model) checkDue() bool {
-	afterPlan := m.plannedMinutes*60 + secs(askAfterPlan)
-	if m.lastAnswer < afterPlan && m.elapsed >= afterPlan {
-		return true
-	}
 	return m.elapsed-m.lastAnswer >= secs(askEvery)
 }
 
