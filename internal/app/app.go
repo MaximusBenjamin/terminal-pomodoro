@@ -37,7 +37,7 @@ func statsPollCmd() tea.Cmd {
 // flushPendingCmd sends timer sessions that were kept offline after a failed
 // save (see api.FlushPendingSessions). When any went through, stats refresh.
 func flushPendingCmd(c *api.Client) tea.Cmd {
-	if api.PendingSessions() == 0 {
+	if c.PendingSessions() == 0 {
 		return nil
 	}
 	return func() tea.Msg {

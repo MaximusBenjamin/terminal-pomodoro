@@ -3,7 +3,6 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -11,11 +10,11 @@ import (
 
 func testClient(t *testing.T, h http.HandlerFunc) *Client {
 	t.Helper()
-	outboxPathOverride = filepath.Join(t.TempDir(), "pending.json")
-	t.Cleanup(func() { outboxPathOverride = "" })
+	outboxDirOverride = t.TempDir()
+	t.Cleanup(func() { outboxDirOverride = "" })
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return &Client{baseURL: srv.URL, httpClient: &http.Client{Timeout: 2 * time.Second}}
+	return &Client{baseURL: srv.URL, userID: "user-a", httpClient: &http.Client{Timeout: 2 * time.Second}}
 }
 
 func TestFailedSaveIsKeptAndRetried(t *testing.T) {
@@ -37,7 +36,7 @@ func TestFailedSaveIsKeptAndRetried(t *testing.T) {
 	if err := c.CreateSession(1, 25, 90*60, 65*60, true, time.Now()); err != ErrQueued {
 		t.Fatalf("offline save: err = %v, want ErrQueued", err)
 	}
-	if n := PendingSessions(); n != 1 {
+	if n := c.PendingSessions(); n != 1 {
 		t.Fatalf("pending = %d, want 1", n)
 	}
 
@@ -46,7 +45,7 @@ func TestFailedSaveIsKeptAndRetried(t *testing.T) {
 	if err != nil || n != 1 || posts.Load() != 1 {
 		t.Fatalf("flush: n=%d err=%v posts=%d", n, err, posts.Load())
 	}
-	if n := PendingSessions(); n != 0 {
+	if n := c.PendingSessions(); n != 0 {
 		t.Fatalf("pending after flush = %d, want 0", n)
 	}
 }
@@ -60,7 +59,7 @@ func TestRefusedSaveIsNotQueued(t *testing.T) {
 	if err == nil || err == ErrQueued {
 		t.Fatalf("err = %v, want the server's refusal", err)
 	}
-	if n := PendingSessions(); n != 0 {
+	if n := c.PendingSessions(); n != 0 {
 		t.Fatalf("pending = %d, want 0", n)
 	}
 }
@@ -75,13 +74,29 @@ func TestFlushSkipsRowAlreadySaved(t *testing.T) {
 		posts.Add(1)
 		w.WriteHeader(http.StatusCreated)
 	})
-	if err := writeOutbox([]map[string]interface{}{{"habit_id": 1, "start_time": "2026-12-15T10:00:00+01:00"}}); err != nil {
+	if err := writeOutbox(c.userID, []map[string]interface{}{{"habit_id": 1, "start_time": "2026-12-15T10:00:00+01:00"}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.FlushPendingSessions(); err != nil {
 		t.Fatal(err)
 	}
-	if posts.Load() != 0 || PendingSessions() != 0 {
-		t.Fatalf("posts=%d pending=%d, want 0 and 0", posts.Load(), PendingSessions())
+	if posts.Load() != 0 || c.PendingSessions() != 0 {
+		t.Fatalf("posts=%d pending=%d, want 0 and 0", posts.Load(), c.PendingSessions())
+	}
+}
+
+func TestOutboxIsPerUser(t *testing.T) {
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	})
+	if err := c.CreateSession(1, 25, 60, 0, false); err != ErrQueued {
+		t.Fatalf("err = %v, want ErrQueued", err)
+	}
+	other := &Client{baseURL: c.baseURL, userID: "user-b", httpClient: c.httpClient}
+	if n := other.PendingSessions(); n != 0 {
+		t.Fatalf("another account sees %d pending sessions, want 0", n)
+	}
+	if n := c.PendingSessions(); n != 1 {
+		t.Fatalf("owner pending = %d, want 1", n)
 	}
 }

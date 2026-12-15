@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -29,26 +30,28 @@ var ErrQueued = errors.New("session kept offline, will retry")
 // outboxMu serialises access to the outbox file within this process.
 var outboxMu sync.Mutex
 
-func outboxPath() (string, error) {
+// outboxPath is one file per account (the JWT subject), so sessions kept
+// offline are only ever sent as the user who recorded them, even if someone
+// else logs in on this computer in between.
+func outboxPath(userID string) (string, error) {
+	if userID == "" || strings.ContainsAny(userID, `/\.`) {
+		return "", errors.New("no signed-in user for the offline outbox")
+	}
+	if outboxDirOverride != "" {
+		return filepath.Join(outboxDirOverride, "pending_sessions_"+userID+".json"), nil
+	}
 	dir, err := authDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "pending_sessions.json"), nil
+	return filepath.Join(dir, "pending_sessions_"+userID+".json"), nil
 }
 
-// outboxPathOverride lets tests point the outbox at a temporary file.
-var outboxPathOverride string
+// outboxDirOverride lets tests point the outbox at a temporary folder.
+var outboxDirOverride string
 
-func pendingFile() (string, error) {
-	if outboxPathOverride != "" {
-		return outboxPathOverride, nil
-	}
-	return outboxPath()
-}
-
-func readOutbox() ([]map[string]interface{}, error) {
-	path, err := pendingFile()
+func readOutbox(userID string) ([]map[string]interface{}, error) {
+	path, err := outboxPath(userID)
 	if err != nil {
 		return nil, err
 	}
@@ -66,8 +69,8 @@ func readOutbox() ([]map[string]interface{}, error) {
 	return rows, nil
 }
 
-func writeOutbox(rows []map[string]interface{}) error {
-	path, err := pendingFile()
+func writeOutbox(userID string, rows []map[string]interface{}) error {
+	path, err := outboxPath(userID)
 	if err != nil {
 		return err
 	}
@@ -109,21 +112,21 @@ func (c *Client) insertSession(body map[string]interface{}) error {
 	}
 	outboxMu.Lock()
 	defer outboxMu.Unlock()
-	rows, rerr := readOutbox()
+	rows, rerr := readOutbox(c.userID)
 	if rerr != nil {
 		return fmt.Errorf("%v; and could not keep it offline: %w", err, rerr)
 	}
-	if werr := writeOutbox(append(rows, body)); werr != nil {
+	if werr := writeOutbox(c.userID, append(rows, body)); werr != nil {
 		return fmt.Errorf("%v; and could not keep it offline: %w", err, werr)
 	}
 	return ErrQueued
 }
 
-// PendingSessions returns how many sessions wait in the outbox.
-func PendingSessions() int {
+// PendingSessions returns how many of this user's sessions wait in the outbox.
+func (c *Client) PendingSessions() int {
 	outboxMu.Lock()
 	defer outboxMu.Unlock()
-	rows, _ := readOutbox()
+	rows, _ := readOutbox(c.userID)
 	return len(rows)
 }
 
@@ -135,7 +138,7 @@ func PendingSessions() int {
 func (c *Client) FlushPendingSessions() (int, error) {
 	outboxMu.Lock()
 	defer outboxMu.Unlock()
-	rows, err := readOutbox()
+	rows, err := readOutbox(c.userID)
 	if err != nil || len(rows) == 0 {
 		return 0, err
 	}
@@ -157,7 +160,7 @@ func (c *Client) FlushPendingSessions() (int, error) {
 			lastErr = err // refused for good: drop it
 		}
 	}
-	if werr := writeOutbox(keep); werr != nil {
+	if werr := writeOutbox(c.userID, keep); werr != nil {
 		return saved, werr
 	}
 	return saved, lastErr
