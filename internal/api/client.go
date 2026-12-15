@@ -168,13 +168,13 @@ func (c *Client) doRequest(method, path string, body interface{}, headers map[st
 			return nil, fmt.Errorf("reading retry response: %w", err)
 		}
 		if retryResp.StatusCode < 200 || retryResp.StatusCode >= 300 {
-			return nil, fmt.Errorf("API error %d: %s", retryResp.StatusCode, string(data))
+			return nil, &APIError{Status: retryResp.StatusCode, Body: string(data)}
 		}
 		return data, nil
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("API error %d: %s", resp.StatusCode, string(data))
+		return nil, &APIError{Status: resp.StatusCode, Body: string(data)}
 	}
 
 	return data, nil
@@ -316,8 +316,10 @@ func (c *Client) CreateSession(habitID, plannedMinutes, actualSeconds, overtimeS
 		"completed":        completed,
 		"start_time":       start.Format(time.RFC3339),
 	}
-	_, err := c.doRequest("POST", "/rest/v1/sessions", body, nil)
-	return err
+	// A failed timer save must not lose the hours: insertSession keeps the row
+	// in the local outbox and returns ErrQueued when the server is unreachable.
+	_, _ = c.FlushPendingSessions()
+	return c.insertSession(body)
 }
 
 func (c *Client) CreateManualSession(habitID int, startTime, endTime time.Time, actualSeconds int) error {

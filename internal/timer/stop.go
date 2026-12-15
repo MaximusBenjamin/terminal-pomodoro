@@ -1,11 +1,13 @@
 package timer
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -106,8 +108,14 @@ func (m Model) save(seconds int) (Model, tea.Cmd) {
 	overtime := max(0, seconds-planned*60)
 	completed := seconds >= planned*60
 
-	if err := m.client.CreateSession(m.habit.ID, planned, seconds, overtime, completed, m.startedAt); err != nil {
-		m.lastErr = "Failed to save session"
+	if err := m.client.CreateSession(m.habit.ID, planned, seconds, overtime, completed, m.startedAt); errors.Is(err, api.ErrQueued) {
+		m.lastErr = "Offline: session kept on this computer, will save when back online"
+	} else if err != nil {
+		// Refused by the server: keep the session on screen so it is not
+		// lost; the same keys try again, x discards it.
+		m.entering = false
+		m.lastErr = "Could not save session (try again, or x to discard): " + err.Error()
+		return m, nil
 	} else {
 		m.lastErr = ""
 	}

@@ -34,6 +34,20 @@ func statsPollCmd() tea.Cmd {
 	})
 }
 
+// flushPendingCmd sends timer sessions that were kept offline after a failed
+// save (see api.FlushPendingSessions). When any went through, stats refresh.
+func flushPendingCmd(c *api.Client) tea.Cmd {
+	if api.PendingSessions() == 0 {
+		return nil
+	}
+	return func() tea.Msg {
+		if n, _ := c.FlushPendingSessions(); n > 0 {
+			return common.StatsRefreshMsg{}
+		}
+		return nil
+	}
+}
+
 // Model is the top-level Bubble Tea model that orchestrates all views.
 type Model struct {
 	activeTab common.Tab
@@ -92,6 +106,7 @@ func (m Model) Init() tea.Cmd {
 		m.settings.Init(),
 		m.todo.Init(),
 		statsPollCmd(),
+		flushPendingCmd(m.client),
 	)
 }
 
@@ -217,7 +232,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Background safety net: pull sessions/log/todos created on another device.
 		// Always re-arm; skip refreshing a view whose editor is mid-edit so an
 		// in-flight reload never clobbers what the user is typing.
-		cmds := []tea.Cmd{statsPollCmd()}
+		cmds := []tea.Cmd{statsPollCmd(), flushPendingCmd(m.client)}
 		var cmd tea.Cmd
 		m.stats, cmd = m.stats.Update(common.StatsRefreshMsg{})
 		cmds = append(cmds, cmd)
