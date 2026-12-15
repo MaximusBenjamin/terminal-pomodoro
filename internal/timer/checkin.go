@@ -68,15 +68,23 @@ func (m Model) handleIdle(msg idleMsg) (Model, tea.Cmd) {
 	return m, cmd
 }
 
-// resume continues a paused timer.
+// resume continues a paused timer and publishes the new running segment.
 func (m Model) resume() (Model, tea.Cmd) {
 	m.answered()
+	now := time.Now()
+	m.segmentStart = now
+	m.segmentBaseElapsed = m.elapsed
+	state := "running"
 	if m.remaining() > 0 {
 		m.state = Running
 	} else {
 		m.state = Overtime
+		state = "overtime"
 	}
-	return m, tickCmd()
+	client, base := m.client, m.elapsed
+	return m, tea.Batch(tickCmd(), writeLiveStateCmd(func() error {
+		return client.PatchLiveState(state, &now, base)
+	}))
 }
 
 // dropUnconfirmed removes the time since the last answer after a missed check,

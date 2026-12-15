@@ -22,6 +22,7 @@
 		75EB1672CC324D15F23167CB /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EBCB6DB5C15DC634820E80B /* Models.swift */; };
 		78FA69EE809A53CE4062DC12 /* AuthView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B6B2CE81F0FABDB25B9E46F /* AuthView.swift */; };
 		7A3D0F23AE6003B9DF63B16A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 494E189092D4E1A5538B75D4 /* Assets.xcassets */; };
+		7B7D96D2CAAF4471AEC9EFA5 /* FocusClockView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C78558CB3424A19B0046281 /* FocusClockView.swift */; };
 		8B54DD8DA1EE1D23B0F7CC3A /* Supabase in Frameworks */ = {isa = PBXBuildFile; productRef = A56BE729F6038469EA2D44ED /* Supabase */; };
 		949A2C8EBF6AC9D3E5FAE9D0 /* StatsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C17B399A8FDF12CE32DFC4D1 /* StatsView.swift */; };
 		99F065EF162F13CEF427E7E0 /* WeeklyHabitWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5907ACC9148C60D51AF6C5F3 /* WeeklyHabitWidget.swift */; };
@@ -73,6 +74,7 @@
 		2EBCB6DB5C15DC634820E80B /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		36B7EF1746362D847F44FD14 /* LogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LogView.swift; sourceTree = "<group>"; };
 		3976F0DC2E3E48A5D00B9DD9 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		3C78558CB3424A19B0046281 /* FocusClockView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FocusClockView.swift; sourceTree = "<group>"; };
 		41EC06A008724E0666348668 /* TimerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimerView.swift; sourceTree = "<group>"; };
 		494E189092D4E1A5538B75D4 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		499C7407A60E555D92A482F4 /* SummaryWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SummaryWidget.swift; sourceTree = "<group>"; };
@@ -93,9 +95,9 @@
 		905C43054FEE33EC1DED96E2 /* WidgetDataStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetDataStore.swift; sourceTree = "<group>"; };
 		9BB3D490F80440277F358ED6 /* WeeklyChartWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeeklyChartWidget.swift; sourceTree = "<group>"; };
 		A5F98232A6376ADBDC6A6B9E /* tpomWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = tpomWidgets.swift; sourceTree = "<group>"; };
-		B598CDC75706907A24181EFA /* tpom.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = tpom.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B598CDC75706907A24181EFA /* tpom.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = tpom.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C17B399A8FDF12CE32DFC4D1 /* StatsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatsView.swift; sourceTree = "<group>"; };
-		E44763E712B274DF11411538 /* tpomWidgets.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = tpomWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		E44763E712B274DF11411538 /* tpomWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = tpomWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		F0521C26BB9CCBA98288E3AA /* tpom.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = tpom.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -128,6 +130,7 @@
 				5387384AA19E66119477FD2B /* SummaryCard.swift */,
 				050DA365B794B019D01A868F /* SupabaseClient.swift */,
 				41EC06A008724E0666348668 /* TimerView.swift */,
+				3C78558CB3424A19B0046281 /* FocusClockView.swift */,
 				5E381BF8393D5BA0C2A6DC86 /* TodoView.swift */,
 				F0521C26BB9CCBA98288E3AA /* tpom.entitlements */,
 				5B7A860BFE5EDAB4CDD1CBF7 /* tpomApp.swift */,
@@ -293,6 +296,7 @@
 				180BEE06D06F940799818328 /* SupabaseClient.swift in Sources */,
 				125C4535B648BE8A5C052AF0 /* Theme.swift in Sources */,
 				B57AC81CD384653EA0F98071 /* TimerView.swift in Sources */,
+				7B7D96D2CAAF4471AEC9EFA5 /* FocusClockView.swift in Sources */,
 				ABCE4158243FC72BE43AB265 /* TodoView.swift in Sources */,
 				A36D3DC19DD307C5B27E36AF /* WeeklyChartView.swift in Sources */,
 				5574A962C443D614E7ABFDD6 /* WidgetAPIClient.swift in Sources */,
@@ -455,11 +459,12 @@
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = CT73T9Z8H3;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = tpom;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -477,6 +482,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = tpomWidgets/tpomWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = CT73T9Z8H3;
 				INFOPLIST_FILE = tpomWidgets/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -498,11 +504,12 @@
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = CT73T9Z8H3;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = tpom;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -520,6 +527,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = tpomWidgets/tpomWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = CT73T9Z8H3;
 				INFOPLIST_FILE = tpomWidgets/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

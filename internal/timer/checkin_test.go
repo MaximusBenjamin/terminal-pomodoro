@@ -18,6 +18,12 @@ type fakeClient struct{ sessions []saved }
 
 func (f *fakeClient) ListHabits() ([]common.Habit, error) { return nil, nil }
 
+func (f *fakeClient) GetLiveState() (*common.LiveState, error)     { return nil, nil }
+func (f *fakeClient) StartLiveState(int, int, time.Time) error     { return nil }
+func (f *fakeClient) PatchLiveState(string, *time.Time, int) error { return nil }
+func (f *fakeClient) HeartbeatLiveState() error                    { return nil }
+func (f *fakeClient) ClearLiveState() error                        { return nil }
+
 func (f *fakeClient) CreateSession(_, planned, actual, overtime int, completed bool, start time.Time) error {
 	f.sessions = append(f.sessions, saved{planned, actual, overtime, completed, start})
 	return nil

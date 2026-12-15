@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"net/url"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
@@ -25,6 +27,7 @@ type Client struct {
 	anonKey      string
 	authToken    string
 	refreshToken string
+	userID       string // Supabase user id (JWT "sub"); see liveStateFilter.
 	httpClient   *http.Client
 }
 
@@ -49,6 +52,7 @@ func NewClient() (*Client, error) {
 		anonKey:      supabaseAnonKey,
 		authToken:    auth.AccessToken,
 		refreshToken: auth.RefreshToken,
+		userID:       userIDFromJWT(auth.AccessToken),
 		httpClient:   &http.Client{Timeout: 15 * time.Second},
 	}, nil
 }
@@ -59,8 +63,30 @@ func NewClientWithToken(token string) *Client {
 		baseURL:    supabaseURL,
 		anonKey:    supabaseAnonKey,
 		authToken:  token,
+		userID:     userIDFromJWT(token),
 		httpClient: &http.Client{Timeout: 15 * time.Second},
 	}
+}
+
+// userIDFromJWT extracts the Supabase user id (the "sub" claim) from a Supabase
+// access token without verifying it (the server still enforces auth/RLS). The
+// live_state writers need it to scope their UPDATEs — see liveStateFilter.
+func userIDFromJWT(token string) string {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+	var claims struct {
+		Sub string `json:"sub"`
+	}
+	if json.Unmarshal(payload, &claims) != nil {
+		return ""
+	}
+	return claims.Sub
 }
 
 // Close is a no-op for the API client (satisfies the same pattern as store.Store).
@@ -112,6 +138,7 @@ func (c *Client) doRequest(method, path string, body interface{}, headers map[st
 		_ = SaveAuth(refreshed)
 		c.authToken = refreshed.AccessToken
 		c.refreshToken = refreshed.RefreshToken
+		c.userID = userIDFromJWT(refreshed.AccessToken) // keep userID in sync with the token
 
 		// Rebuild the request with new token
 		var retryReader io.Reader
@@ -156,10 +183,11 @@ func (c *Client) doRequest(method, path string, body interface{}, headers map[st
 // --- Habit types and methods ---
 
 type apiHabit struct {
-	ID       int    `json:"id"`
-	Name     string `json:"name"`
-	Color    string `json:"color"`
-	Archived bool   `json:"archived"`
+	ID              int    `json:"id"`
+	Name            string `json:"name"`
+	Color           string `json:"color"`
+	Archived        bool   `json:"archived"`
+	CountsForStreak bool   `json:"counts_for_streak"`
 }
 
 func (c *Client) ListHabits() ([]common.Habit, error) {
@@ -176,10 +204,11 @@ func (c *Client) ListHabits() ([]common.Habit, error) {
 	habits := make([]common.Habit, len(apiHabits))
 	for i, h := range apiHabits {
 		habits[i] = common.Habit{
-			ID:       h.ID,
-			Name:     h.Name,
-			Color:    h.Color,
-			Archived: h.Archived,
+			ID:              h.ID,
+			Name:            h.Name,
+			Color:           h.Color,
+			Archived:        h.Archived,
+			CountsForStreak: h.CountsForStreak,
 		}
 	}
 	return habits, nil
@@ -232,25 +261,35 @@ func (c *Client) GetHabit(id int) (common.Habit, error) {
 
 	h := apiHabits[0]
 	return common.Habit{
-		ID:       h.ID,
-		Name:     h.Name,
-		Color:    h.Color,
-		Archived: h.Archived,
+		ID:              h.ID,
+		Name:            h.Name,
+		Color:           h.Color,
+		Archived:        h.Archived,
+		CountsForStreak: h.CountsForStreak,
 	}, nil
+}
+
+// SetHabitCountsForStreak toggles whether a habit is required for the daily
+// completion check that drives the streak counter.
+func (c *Client) SetHabitCountsForStreak(id int, counts bool) error {
+	body := map[string]interface{}{"counts_for_streak": counts}
+	path := fmt.Sprintf("/rest/v1/habits?id=eq.%d", id)
+	_, err := c.doRequest("PATCH", path, body, nil)
+	return err
 }
 
 // --- Session types and methods ---
 
 type apiSession struct {
-	ID              int        `json:"id"`
-	HabitID         int        `json:"habit_id"`
-	PlannedMinutes  int        `json:"planned_minutes"`
-	ActualSeconds   int        `json:"actual_seconds"`
-	OvertimeSeconds int        `json:"overtime_seconds"`
-	Completed       bool       `json:"completed"`
-	StartTime       time.Time  `json:"start_time"`
-	CreatedAt       time.Time  `json:"created_at"`
-	Habit           *apiHabit  `json:"habits,omitempty"` // joined via PostgREST select
+	ID              int       `json:"id"`
+	HabitID         int       `json:"habit_id"`
+	PlannedMinutes  int       `json:"planned_minutes"`
+	ActualSeconds   int       `json:"actual_seconds"`
+	OvertimeSeconds int       `json:"overtime_seconds"`
+	Completed       bool      `json:"completed"`
+	StartTime       time.Time `json:"start_time"`
+	CreatedAt       time.Time `json:"created_at"`
+	Habit           *apiHabit `json:"habits,omitempty"` // joined via PostgREST select
 }
 
 // SessionWithHabit mirrors store.SessionWithHabit for display in the log view.
@@ -487,7 +526,7 @@ func (c *Client) DailyHoursRange(days int) ([]DailyHours, error) {
 	// Fill in all days
 	result := make([]DailyHours, days)
 	for i := 0; i < days; i++ {
-		d := today.AddDate(0, 0, -(days-1-i))
+		d := today.AddDate(0, 0, -(days - 1 - i))
 		dateStr := d.Format("2006-01-02")
 		result[i] = DailyHours{
 			Date:  d,
@@ -708,6 +747,139 @@ func (c *Client) SetLeeway(leeway int) error {
 	_, err := c.doRequest("POST", "/rest/v1/user_settings", body, map[string]string{
 		"Prefer": "resolution=merge-duplicates",
 	})
+	return err
+}
+
+// --- Live timer state (cross-device sync) ---
+//
+// live_state is a single row per user (RLS scopes PATCH to the caller's row).
+// Writers only touch it on state transitions (anchor model): consumers derive
+// the live clock from started_at + elapsed_base_seconds + wall time, so there
+// are no per-second writes. See the add_live_state migration for the contract.
+
+// liveStateFilter returns the PostgREST row filter for live_state writes. The
+// project's Postgres runs with pg_safeupdate, which rejects any UPDATE that has
+// no WHERE clause ("UPDATE requires a WHERE clause"), so an unfiltered PATCH —
+// even though RLS already scopes it to the caller's single row — fails with 400.
+// We filter by the caller's own user_id. Callers must skip the write when userID
+// is empty (see the guards in the live_state writers) so we never emit an
+// all-rows predicate that would lean on RLS alone to stay owner-scoped.
+func (c *Client) liveStateFilter() string {
+	return "?user_id=eq." + c.userID
+}
+
+// apiLiveState mirrors the live_state row as returned by PostgREST (nullable
+// columns are pointers so a null started_at/habit_id decodes cleanly).
+type apiLiveState struct {
+	State              string     `json:"state"`
+	HabitID            *int       `json:"habit_id"`
+	PlannedMinutes     int        `json:"planned_minutes"`
+	StartedAt          *time.Time `json:"started_at"`
+	ElapsedBaseSeconds int        `json:"elapsed_base_seconds"`
+	Source             string     `json:"source"`
+	Active             bool       `json:"active"`
+	UpdatedAt          time.Time  `json:"updated_at"`
+}
+
+// GetLiveState reads the caller's single live_state row so the terminal can
+// display a run started on another device. Returns nil (no error) when the
+// userID is unknown. Filters by user_id rather than relying on RLS alone, to
+// match the writers.
+func (c *Client) GetLiveState() (*common.LiveState, error) {
+	if c.userID == "" {
+		return nil, nil
+	}
+	data, err := c.doRequest("GET", "/rest/v1/live_state"+c.liveStateFilter(), nil, map[string]string{
+		"Accept": "application/vnd.pgrst.object+json",
+	})
+	if err != nil {
+		return nil, err
+	}
+	var row apiLiveState
+	if err := json.Unmarshal(data, &row); err != nil {
+		return nil, fmt.Errorf("decoding live_state: %w", err)
+	}
+	ls := &common.LiveState{
+		State:              row.State,
+		PlannedMinutes:     row.PlannedMinutes,
+		ElapsedBaseSeconds: row.ElapsedBaseSeconds,
+		Source:             row.Source,
+		Active:             row.Active,
+		UpdatedAt:          row.UpdatedAt,
+	}
+	if row.HabitID != nil {
+		ls.HabitID = *row.HabitID
+	}
+	if row.StartedAt != nil {
+		ls.StartedAt = row.StartedAt.Local()
+	}
+	return ls, nil
+}
+
+// StartLiveState upserts the live_state row at the start of a run.
+func (c *Client) StartLiveState(habitID, plannedMinutes int, startedAt time.Time) error {
+	body := map[string]interface{}{
+		"state":                "running",
+		"habit_id":             habitID,
+		"planned_minutes":      plannedMinutes,
+		"started_at":           startedAt.UTC().Format(time.RFC3339),
+		"elapsed_base_seconds": 0,
+		"source":               "terminal",
+		"active":               true,
+		"updated_at":           time.Now().UTC().Format(time.RFC3339),
+	}
+	_, err := c.doRequest("POST", "/rest/v1/live_state", body, map[string]string{
+		"Prefer": "resolution=merge-duplicates",
+	})
+	return err
+}
+
+// PatchLiveState updates the row on a transition (pause/resume/overtime).
+// startedAt is nil for paused (the anchor is cleared and elapsedBase is frozen).
+func (c *Client) PatchLiveState(state string, startedAt *time.Time, elapsedBase int) error {
+	if c.userID == "" {
+		return nil // best-effort; never emit an unscoped (all-rows) UPDATE
+	}
+	body := map[string]interface{}{
+		"state":                state,
+		"elapsed_base_seconds": elapsedBase,
+		"active":               state != "idle",
+		"updated_at":           time.Now().UTC().Format(time.RFC3339),
+	}
+	if startedAt != nil {
+		body["started_at"] = startedAt.UTC().Format(time.RFC3339)
+	} else {
+		body["started_at"] = nil
+	}
+	_, err := c.doRequest("PATCH", "/rest/v1/live_state"+c.liveStateFilter(), body, nil)
+	return err
+}
+
+// HeartbeatLiveState bumps updated_at so a running row isn't treated as stale.
+func (c *Client) HeartbeatLiveState() error {
+	if c.userID == "" {
+		return nil // best-effort; never emit an unscoped (all-rows) UPDATE
+	}
+	body := map[string]interface{}{
+		"updated_at": time.Now().UTC().Format(time.RFC3339),
+	}
+	_, err := c.doRequest("PATCH", "/rest/v1/live_state"+c.liveStateFilter(), body, nil)
+	return err
+}
+
+// ClearLiveState marks the run finished (idle/inactive).
+func (c *Client) ClearLiveState() error {
+	if c.userID == "" {
+		return nil // best-effort; never emit an unscoped (all-rows) UPDATE
+	}
+	body := map[string]interface{}{
+		"state":                "idle",
+		"active":               false,
+		"started_at":           nil,
+		"elapsed_base_seconds": 0,
+		"updated_at":           time.Now().UTC().Format(time.RFC3339),
+	}
+	_, err := c.doRequest("PATCH", "/rest/v1/live_state"+c.liveStateFilter(), body, nil)
 	return err
 }
 

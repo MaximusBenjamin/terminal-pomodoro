@@ -7,6 +7,15 @@ let supabase = SupabaseClient(
     options: SupabaseClientOptions(
         auth: SupabaseClientOptions.AuthOptions(
             emitLocalSessionAsInitialSession: true
+        ),
+        realtime: RealtimeClientOptions(
+            // Default is 5 reconnect attempts (~35s); after that realtime gives up
+            // permanently while the app stays foreground, silently freezing
+            // cross-device sync until the next background→foreground cycle. Keep
+            // retrying so a longer network blip self-heals. Backgrounding tears the
+            // channel down explicitly (see DataService.stopRealtime), so this only
+            // affects the foreground session.
+            maxRetryAttempts: 1_000_000
         )
     )
 )

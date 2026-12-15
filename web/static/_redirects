@@ -1,0 +1,3 @@
+# Cloudflare Pages SPA fallback: serve the app shell for /[handle] routes.
+# Static assets on disk are served first; only unmatched paths hit this.
+/*    /index.html    200
