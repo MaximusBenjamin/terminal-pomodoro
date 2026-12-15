@@ -7,6 +7,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/app"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/setup"
 	"github.com/spf13/cobra"
 )
 
@@ -33,6 +34,14 @@ var rootCmd = &cobra.Command{
 			return fmt.Errorf("initializing API client: %w", err)
 		}
 		defer c.Close()
+
+		// First run: ask name, subjects, daily goal and time zone before the
+		// full-screen app. Skipped when the settings cannot be read.
+		if setup.Needed(c) {
+			if err := setup.Run(c, os.Stdin, os.Stdout); err != nil {
+				return fmt.Errorf("setup: %w", err)
+			}
+		}
 
 		m := app.New(c)
 		p := tea.NewProgram(m, tea.WithAltScreen())
