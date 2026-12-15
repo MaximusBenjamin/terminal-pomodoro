@@ -6,7 +6,8 @@
 alter table public.user_settings
   -- Name shown to friends on the board. Null until first-run setup.
   add column display_name text
-    check (display_name is null or length(btrim(display_name)) between 1 and 24),
+    check (display_name is null
+           or (length(btrim(display_name)) between 1 and 24 and display_name !~ '[[:cntrl:]]')),
   -- IANA time zone. Days start at 4:00 in this zone, for this person's
   -- streak, totals and board rows. Validated by the trigger below.
   add column timezone text not null default 'Europe/Amsterdam',

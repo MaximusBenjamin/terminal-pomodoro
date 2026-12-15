@@ -97,17 +97,25 @@ func (c *Client) SetGroupPublic(groupID, slug string) error {
 	return rpcError(err)
 }
 
-// SetMySharing sets whether the caller appears on the group's public board
-// (sharePublic) and shows "studying now" to the group (shareLive).
-func (c *Client) SetMySharing(groupID string, sharePublic, shareLive bool) error {
+// SetMySharing changes only the given settings of the caller's membership:
+// "share_public" (appear on the group's public board) and/or "share_live"
+// (show "studying now" to the group).
+func (c *Client) SetMySharing(groupID string, fields map[string]bool) error {
 	if c.userID == "" {
 		return fmt.Errorf("not signed in")
 	}
+	if len(fields) == 0 {
+		return fmt.Errorf("nothing to change")
+	}
+	body := map[string]interface{}{}
+	for k, v := range fields {
+		if k != "share_public" && k != "share_live" {
+			return fmt.Errorf("unknown setting %q", k)
+		}
+		body[k] = v
+	}
 	path := "/rest/v1/group_members?group_id=eq." + url.QueryEscape(groupID) + "&user_id=eq." + url.QueryEscape(c.userID)
-	_, err := c.doRequest("PATCH", path, map[string]interface{}{
-		"share_public": sharePublic,
-		"share_live":   shareLive,
-	}, nil)
+	_, err := c.doRequest("PATCH", path, body, nil)
 	return rpcError(err)
 }
 

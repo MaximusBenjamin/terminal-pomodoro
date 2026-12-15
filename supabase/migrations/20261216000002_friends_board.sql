@@ -22,7 +22,7 @@
 
 create table public.groups (
   id          uuid primary key default gen_random_uuid(),
-  name        text not null check (length(btrim(name)) between 1 and 40),
+  name        text not null check (length(btrim(name)) between 1 and 40 and name !~ '[[:cntrl:]]'),
   -- 12 random hex characters (48 bits), shown as xxxx-xxxx-xxxx.
   join_code   text not null unique,
   -- Set to publish the board at /board/<slug> for anyone; null = members only.

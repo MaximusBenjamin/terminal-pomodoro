@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/spf13/cobra"
@@ -34,30 +35,59 @@ func listGroups() error {
 		if g.PublicSlug != nil {
 			public = "public board: " + *g.PublicSlug
 		}
-		fmt.Printf("%s  (%d members, %s)\n  join code: %s\n", g.Name, g.Members, public, api.FormatJoinCode(g.JoinCode))
+		fmt.Printf("%s  (%d members, %s)\n  join code: %s\n", clean(g.Name), g.Members, clean(public), clean(api.FormatJoinCode(g.JoinCode)))
 	}
 	return nil
 }
 
-// findGroup picks one of the caller's groups by name (case-insensitive), or
-// the only group when name is empty.
-func findGroup(c *api.Client, name string) (api.Group, error) {
+// clean drops control characters (such as terminal escape sequences) from
+// text that other people wrote, before it is printed.
+func clean(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// findGroup picks one of the caller's groups by join code or by name
+// (case-insensitive), or the only group when ref is empty. A name shared by
+// several of your groups is refused: use the join code.
+func findGroup(c *api.Client, ref string) (api.Group, error) {
 	gs, err := c.MyGroups()
 	if err != nil {
 		return api.Group{}, err
 	}
-	if name == "" && len(gs) == 1 {
-		return gs[0], nil
+	if ref == "" {
+		if len(gs) == 1 {
+			return gs[0], nil
+		}
+		return api.Group{}, fmt.Errorf("you are in %d groups: pick one with --group <name or join code>", len(gs))
 	}
+	code := strings.ToLower(strings.ReplaceAll(ref, "-", ""))
+	var byName []api.Group
 	for _, g := range gs {
-		if strings.EqualFold(g.Name, name) {
+		if g.JoinCode == code {
 			return g, nil
 		}
+		if strings.EqualFold(g.Name, ref) {
+			byName = append(byName, g)
+		}
 	}
-	if name == "" {
-		return api.Group{}, fmt.Errorf("you are in %d groups: name one with --group", len(gs))
+	switch len(byName) {
+	case 1:
+		return byName[0], nil
+	case 0:
+		return api.Group{}, fmt.Errorf("you are not in a group called %q", clean(ref))
+	default:
+		return api.Group{}, fmt.Errorf("%d of your groups are called %q: use the join code with --group", len(byName), clean(ref))
 	}
-	return api.Group{}, fmt.Errorf("you are not in a group called %q", name)
+}
+
+// groupLabel names a group with its join code, so the target is unambiguous.
+func groupLabel(g api.Group) string {
+	return fmt.Sprintf("%s (%s)", clean(g.Name), api.FormatJoinCode(g.JoinCode))
 }
 
 var groupCreateCmd = &cobra.Command{
@@ -73,7 +103,7 @@ var groupCreateCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Created %q. Friends join with:\n  tpom group join %s\n", g.Name, api.FormatJoinCode(g.JoinCode))
+		fmt.Printf("Created %s. Friends join with:\n  tpom group join %s\n", clean(g.Name), api.FormatJoinCode(g.JoinCode))
 		return nil
 	},
 }
@@ -110,12 +140,27 @@ var groupShareCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		public, _ := cmd.Flags().GetBool("public")
-		live, _ := cmd.Flags().GetBool("live")
-		if err := c.SetMySharing(g.ID, public, live); err != nil {
+		// Change only what was asked: an unset flag must not overwrite an
+		// earlier choice with its default.
+		fields := map[string]bool{}
+		var said []string
+		if cmd.Flags().Changed("public") {
+			v, _ := cmd.Flags().GetBool("public")
+			fields["share_public"] = v
+			said = append(said, "public board "+onOff(v))
+		}
+		if cmd.Flags().Changed("live") {
+			v, _ := cmd.Flags().GetBool("live")
+			fields["share_live"] = v
+			said = append(said, "studying now "+onOff(v))
+		}
+		if len(fields) == 0 {
+			return fmt.Errorf("say what to change: --public, --public=false, --live or --live=false")
+		}
+		if err := c.SetMySharing(g.ID, fields); err != nil {
 			return err
 		}
-		fmt.Printf("%s: public board %s, studying now %s.\n", g.Name, onOff(public), onOff(live))
+		fmt.Printf("%s: %s.\n", groupLabel(g), strings.Join(said, ", "))
 		return nil
 	},
 }
@@ -145,9 +190,9 @@ var groupPublishCmd = &cobra.Command{
 			return err
 		}
 		if slug == "" {
-			fmt.Printf("%s is members-only now.\n", g.Name)
+			fmt.Printf("%s is members-only now.\n", groupLabel(g))
 		} else {
-			fmt.Printf("%s's board is public as %q. Members appear once they run: tpom group share --public\n", g.Name, slug)
+			fmt.Printf("%s: board public as %q. Members appear once they run: tpom group share --public\n", groupLabel(g), slug)
 		}
 		return nil
 	},
@@ -169,7 +214,7 @@ var groupLeaveCmd = &cobra.Command{
 		if err := c.LeaveGroup(g.ID); err != nil {
 			return err
 		}
-		fmt.Printf("Left %s.\n", g.Name)
+		fmt.Printf("Left %s.\n", groupLabel(g))
 		return nil
 	},
 }
@@ -183,7 +228,7 @@ func onOff(b bool) string {
 
 func init() {
 	for _, c := range []*cobra.Command{groupShareCmd, groupPublishCmd, groupLeaveCmd} {
-		c.Flags().String("group", "", "group name (needed when you are in more than one)")
+		c.Flags().String("group", "", "group name or join code (needed when you are in more than one)")
 	}
 	groupShareCmd.Flags().Bool("public", false, "appear on the group's public board")
 	groupShareCmd.Flags().Bool("live", true, "show the group when you are studying right now")
