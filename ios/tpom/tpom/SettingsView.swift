@@ -41,7 +41,7 @@ struct SettingsView: View {
                 .font(.headline)
                 .foregroundStyle(Theme.accent)
 
-            Text("Days per week you can miss without breaking your streak.")
+            Text("Days per week you can miss without breaking your streak. They keep it alive but do not add to it.")
                 .font(.caption)
                 .foregroundStyle(Theme.muted)
 
@@ -90,9 +90,9 @@ struct SettingsView: View {
     }
 
     private var leewayDescription: String {
-        if leeway == 0 { return "Must hit\nevery day" }
-        if leeway == 7 { return "No streak\ntracking" }
-        return "Target\n\(7 - leeway)/7 days"
+        if leeway == 0 { return "Study\nevery day" }
+        if leeway == 7 { return "Never\nbreaks" }
+        return "Study\n\(7 - leeway)/7 days"
     }
 
     // MARK: - Counts toward streak
@@ -103,7 +103,7 @@ struct SettingsView: View {
                 .font(.headline)
                 .foregroundStyle(Theme.accent)
 
-            Text("Only checked habits are required for a day to count.")
+            Text("Only time on checked habits counts toward a streak day.")
                 .font(.caption)
                 .foregroundStyle(Theme.muted)
 

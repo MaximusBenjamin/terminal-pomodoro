@@ -62,13 +62,16 @@ struct HabitsListView: View {
                                 Spacer()
                             }
                             .listRowBackground(Theme.border.opacity(0.15))
-                        }
-                        .onDelete { indexSet in
-                            Task {
-                                for index in indexSet {
-                                    let habit = dataService.habits[index]
-                                    await dataService.deleteHabit(id: habit.id)
+                            // Swipe archives: the habit leaves the list, its
+                            // hours stay (the database keeps habits that have
+                            // sessions).
+                            .swipeActions(edge: .trailing) {
+                                Button {
+                                    Task { await dataService.archiveHabit(id: habit.id) }
+                                } label: {
+                                    Label("Archive", systemImage: "archivebox")
                                 }
+                                .tint(.orange)
                             }
                         }
                     }

@@ -178,4 +178,13 @@ enum AppSettings {
         get { UserDefaults(suiteName: suiteName)?.integer(forKey: leewayKey) ?? 0 }
         set { UserDefaults(suiteName: suiteName)?.set(newValue, forKey: leewayKey) }
     }
+
+    private static let streakMinKey = "streak_min_minutes"
+
+    /// Minutes a day needs (on habits that count for the streak) to count;
+    /// 0 means any session. Read from user_settings.streak_min_minutes.
+    static var streakMinMinutes: Int {
+        get { UserDefaults(suiteName: suiteName)?.integer(forKey: streakMinKey) ?? 0 }
+        set { UserDefaults(suiteName: suiteName)?.set(newValue, forKey: streakMinKey) }
+    }
 }

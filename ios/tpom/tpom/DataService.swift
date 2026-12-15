@@ -190,6 +190,19 @@ class DataService {
         } catch {
             // Non-fatal: keep existing value
         }
+        // Separate read: before the profile migration this column does not
+        // exist, and that must not stop the leeway from loading.
+        do {
+            struct MinRow: Decodable { let streak_min_minutes: Int }
+            let row: MinRow = try await supabase.from("user_settings")
+                .select("streak_min_minutes")
+                .single()
+                .execute()
+                .value
+            AppSettings.streakMinMinutes = row.streak_min_minutes
+        } catch {
+            // Non-fatal: keep existing value
+        }
     }
 
     func saveLeeway(_ leeway: Int) async {
@@ -223,10 +236,13 @@ class DataService {
         }
     }
 
-    func deleteHabit(id: Int) async {
+    /// Hides a habit from the lists; its sessions and hours stay. The database
+    /// refuses to delete a habit that has sessions.
+    func archiveHabit(id: Int) async {
+        struct Patch: Encodable { let archived: Bool }
         do {
             try await supabase.from("habits")
-                .delete()
+                .update(Patch(archived: true))
                 .eq("id", value: id)
                 .execute()
             await fetchHabits()
@@ -578,62 +594,56 @@ class DataService {
         }.sorted { $0.hours > $1.hours }
     }
 
-    func calculateStreak(leeway: Int) -> StreakResult {
-        let habitIDs = Set(habits.filter { $0.countsForStreak }.map { $0.id })
-        guard !habitIDs.isEmpty else {
-            return StreakResult(currentStreak: 0, leewayUsedWeek: 0, leewayRemaining: leeway, leewayPerWeek: leeway)
-        }
-
+    /// The streak rule, shared with the terminal (internal/stats/streak.go),
+    /// the web and the stats endpoint (stats.ts) and the board SQL:
+    /// - A day counts when its time on habits that count for the streak reaches
+    ///   `minMinutes` (any time at all when 0). Habits not in the list
+    ///   (archived) always count.
+    /// - Today counts as soon as it qualifies; until then it neither breaks the
+    ///   streak nor uses leeway.
+    /// - Walking back from yesterday, a day that does not count uses one leeway
+    ///   day of its ISO week: the streak survives but the day adds nothing.
+    ///   With no leeway left in that week, the streak ends.
+    func calculateStreak(leeway: Int, minMinutes: Int = AppSettings.streakMinMinutes) -> StreakResult {
+        let excluded = Set(habits.filter { !$0.countsForStreak }.map { $0.id })
         let calendar = Calendar.current
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd"
 
-        // Build map: date string → set of habit IDs with sessions
-        var dailySessions: [String: Set<Int>] = [:]
-        for session in sessions {
+        // Seconds per effective day on habits that count
+        var dailySeconds: [String: Int] = [:]
+        for session in sessions where !excluded.contains(session.habitId) {
             guard let date = parseDate(session.startTime) else { continue }
-            let comp = effectiveDate(date)
-            if let day = calendar.date(from: comp) {
-                let key = formatter.string(from: day)
-                dailySessions[key, default: []].insert(session.habitId)
+            if let day = calendar.date(from: effectiveDate(date)) {
+                dailySeconds[formatter.string(from: day), default: 0] += session.actualSeconds
             }
         }
+
+        let need = max(1, minMinutes * 60)
+        let counts: (Date) -> Bool = { (dailySeconds[formatter.string(from: $0)] ?? 0) >= need }
 
         let today = calendar.date(from: effectiveDate(Date()))!
+        let (todayYear, todayWeek) = calendar.isoWeekAndYear(from: today)
+        let currentWeekKey = "\(todayYear)-W\(String(format: "%02d", todayWeek))"
         var leewayUsed: [String: Int] = [:] // weekKey → used count
-        var streak = 0
-        var leewayUsedThisWeek = 0
+        var streak = counts(today) ? 1 : 0
 
-        for offset in 1...365 {
+        for offset in 1...366 {
             guard let day = calendar.date(byAdding: .day, value: -offset, to: today) else { break }
-            let key = formatter.string(from: day)
+            if counts(day) {
+                streak += 1
+                continue
+            }
             let (year, week) = calendar.isoWeekAndYear(from: day)
             let weekKey = "\(year)-W\(String(format: "%02d", week))"
-
-            let daySessions = dailySessions[key] ?? []
-            let complete = habitIDs.isSubset(of: daySessions)
-
-            if complete {
-                streak += 1
-            } else {
-                let used = leewayUsed[weekKey] ?? 0
-                if used < leeway {
-                    leewayUsed[weekKey] = used + 1
-                    streak += 1
-                } else {
-                    break
-                }
-            }
-
-            // Track leeway for current ISO week
-            let (todayYear, todayWeek) = calendar.isoWeekAndYear(from: today)
-            if year == todayYear && week == todayWeek {
-                leewayUsedThisWeek = leewayUsed[weekKey] ?? 0
-            }
+            let used = leewayUsed[weekKey] ?? 0
+            if used >= leeway { break }
+            leewayUsed[weekKey] = used + 1
         }
 
-        let remaining = max(0, leeway - leewayUsedThisWeek)
-        return StreakResult(currentStreak: streak, leewayUsedWeek: leewayUsedThisWeek, leewayRemaining: remaining, leewayPerWeek: leeway)
+        let usedThisWeek = leewayUsed[currentWeekKey] ?? 0
+        return StreakResult(currentStreak: streak, leewayUsedWeek: usedThisWeek,
+                            leewayRemaining: max(0, leeway - usedThisWeek), leewayPerWeek: leeway)
     }
 
     func sessionsWithHabits() -> [SessionWithHabit] {
