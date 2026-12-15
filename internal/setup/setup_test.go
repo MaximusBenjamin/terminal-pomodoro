@@ -17,8 +17,8 @@ type fake struct {
 	joined  string
 }
 
-func (f *fake) GetProfile() (api.Profile, error)            { return f.profile, nil }
-func (f *fake) ListHabits() ([]common.Habit, error)         { return f.habits, nil }
+func (f *fake) GetProfile() (api.Profile, error)           { return f.profile, nil }
+func (f *fake) ListHabits() ([]common.Habit, error)        { return f.habits, nil }
 func (f *fake) SaveProfile(m map[string]interface{}) error { f.saved = m; return nil }
 func (f *fake) AddHabit(name, _ string) (int, error) {
 	f.added = append(f.added, name)

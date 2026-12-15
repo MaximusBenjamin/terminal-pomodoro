@@ -16,7 +16,8 @@ A minimalist pomodoro timer for the terminal, built with Go. Lazygit-style TUI w
 
 - **Timer** - Countdown with adjustable duration, pause/resume, overtime tracking, "Still studying?" check
 - **Todo** - Daily plain-text todo list that resets at the 4 AM day boundary; past days are kept and navigable read-only
-- **Habits** - Track time across categories (programming, mathematics, finance, etc.)
+- **Habits** - Track time across your own subjects; archiving a habit keeps its hours
+- **Friends** - Join a group with a code to compare daily hours and see who is studying now
 - **Stats** - Year-long heatmap, weekly per-category bar chart, today/week/all-time totals
 - **Log** - View, add, edit, and delete sessions with natural language input
 - **Cloud Sync** - Supabase backend with real-time sync across devices
@@ -54,6 +55,21 @@ tpom login       # Sign in (prompts for email and password)
 tpom             # Launch the TUI
 ```
 
+On first start tpom asks for your name (as friends see it), your subjects, a daily goal and your time zone (days start at 4 AM there). Run `tpom setup` to change them.
+
+### Friends
+
+```bash
+tpom group create "Study club"   # prints a join code to send to friends
+tpom group join ab12-cd34-ef56   # join with a code
+tpom group                       # your groups and their codes
+tpom group share --public        # appear on the group's public board, if any
+tpom group publish club          # creator: publish the board for anyone (off: members only)
+tpom group leave
+```
+
+Members see each other's hours per day and whether someone is studying right now, never individual sessions or subject names. Use `tpom group share --live=false` to hide "studying now".
+
 To sign out:
 
 ```bash
@@ -67,7 +83,7 @@ tpom logout
 | Key | Action |
 |-----|--------|
 | `h` / `l` | Switch tabs (left/right) |
-| `q` | Quit |
+| `q` | Quit (asks first while a timer runs) |
 
 ### Timer
 
@@ -84,6 +100,12 @@ tpom logout
 The timer asks every 2 hours of timer time; running past the planned time does not trigger an extra question. Press `y` to answer. After 10 minutes without an answer it pauses, and the time since your last answer is only counted if you confirm it (`y`), not if you press `n`. On macOS it also asks sooner after 15 minutes without keyboard or mouse input.
 
 If you stop late, you can save all the time, only the planned time (`p`), or type the real time (`e`).
+
+If a session cannot be saved because you are offline, tpom keeps it in `~/.pomo/` and saves it when the connection is back.
+
+### Streak
+
+A day counts when you studied at all, or reached the minimum you set in Settings (`[` / `]`). Only habits checked under "Counts toward streak" add to that minimum. Leeway days (Settings, `-` / `+`) let you miss days without breaking the streak, but they do not add to it.
 
 ### Todo
 
@@ -114,7 +136,7 @@ Past days are read-only.
 | `j` / `k` | Navigate |
 | `enter` | Select habit |
 | `a` | Add habit |
-| `d` | Delete habit |
+| `d` | Archive habit (its hours stay) |
 
 ### Log
 
@@ -122,7 +144,7 @@ Past days are read-only.
 |-----|--------|
 | `j` / `k` | Navigate |
 | `a` | Add session (natural language) |
-| `e` | Edit session |
+| `e` | Edit session (keeps its date and start time) |
 | `d` | Delete session |
 
 ## Adding Sessions Manually
@@ -132,6 +154,7 @@ The log tab accepts natural language input:
 ```
 30m math
 2h programming
+1h30m math
 1.5h finance
 1pm to 2pm programming
 1:30pm - 2:30pm math yesterday
