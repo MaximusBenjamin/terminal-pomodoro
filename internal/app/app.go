@@ -61,6 +61,10 @@ type Model struct {
 	width     int
 	height    int
 	ready     bool
+
+	// quitConfirm is set when q was pressed while a timer run is in progress:
+	// quitting then would lose the session, so the app asks first.
+	quitConfirm bool
 }
 
 // New creates the top-level application model with all sub-models.
@@ -142,6 +146,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 
 	case tea.KeyMsg:
+		if m.quitConfirm {
+			m.quitConfirm = false
+			if msg.String() == "y" {
+				return m, tea.Quit
+			}
+			return m, nil // any other key keeps the timer going
+		}
+		if m.activeTab == common.HabitsTab && m.habits.IsEditing() {
+			// Typing a habit name: h, l and q are letters, not shortcuts.
+			if msg.String() == "ctrl+c" {
+				return m, tea.Quit
+			}
+			return m.updateActiveTab(msg)
+		}
 		switch msg.String() {
 		case "ctrl+c":
 			return m, tea.Quit
@@ -158,6 +176,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if m.timer.IsConfirming() {
 				break
+			}
+			if m.timer.IsActive() {
+				m.quitConfirm = true
+				return m, nil
 			}
 			return m, tea.Quit
 
@@ -389,6 +411,11 @@ func (m Model) View() string {
 		content = m.log.View()
 	case common.SettingsTab:
 		content = m.settings.View()
+	}
+
+	if m.quitConfirm {
+		content += "\n\n" + common.WarningStyle.Render(
+			"  The timer is running. Quit and lose this session? [y] quit  [any other key] keep going")
 	}
 
 	// Compose the inner layout.

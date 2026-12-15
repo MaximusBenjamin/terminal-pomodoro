@@ -237,10 +237,11 @@ func (c *Client) AddHabit(name, color string) (int, error) {
 	return result[0].ID, nil
 }
 
-func (c *Client) DeleteHabit(id int) error {
-	// Delete sessions first, then the habit (PostgREST handles cascade, but be explicit)
+// ArchiveHabit hides a habit from the lists and the timer. Its sessions and
+// hours stay; the database refuses to delete a habit that still has sessions.
+func (c *Client) ArchiveHabit(id int) error {
 	path := fmt.Sprintf("/rest/v1/habits?id=eq.%d", id)
-	_, err := c.doRequest("DELETE", path, nil, nil)
+	_, err := c.doRequest("PATCH", path, map[string]interface{}{"archived": true}, nil)
 	return err
 }
 

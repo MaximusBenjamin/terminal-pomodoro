@@ -27,7 +27,7 @@ type Model struct {
 	habits     []common.Habit
 	cursor     int
 	adding     bool
-	confirming bool // true when confirming delete
+	confirming bool // true when confirming archive
 	input      textinput.Model
 	width      int
 	height     int
@@ -137,8 +137,8 @@ func (m Model) updateConfirming(msg tea.KeyMsg) (Model, tea.Cmd) {
 	case "y":
 		if len(m.habits) > 0 {
 			h := m.habits[m.cursor]
-			if err := m.client.DeleteHabit(h.ID); err != nil {
-				m.lastErr = "Failed to delete habit"
+			if err := m.client.ArchiveHabit(h.ID); err != nil {
+				m.lastErr = "Failed to archive habit"
 			} else {
 				m.lastErr = ""
 			}
@@ -226,9 +226,9 @@ func (m Model) View() string {
 	if m.confirming && len(m.habits) > 0 {
 		h := m.habits[m.cursor]
 		b.WriteString("\n")
-		b.WriteString(common.WarningStyle.Render(fmt.Sprintf("  Delete \"%s\"? This removes all its data.", h.Name)))
+		b.WriteString(common.WarningStyle.Render(fmt.Sprintf("  Archive \"%s\"? It leaves your lists; its hours stay.", h.Name)))
 		b.WriteString("\n")
-		b.WriteString("  " + helpEntry("y", "delete") + "  " + helpEntry("x", "cancel"))
+		b.WriteString("  " + helpEntry("y", "archive") + "  " + helpEntry("x", "cancel"))
 		b.WriteString("\n")
 	} else if m.adding {
 		b.WriteString("\n")
@@ -245,7 +245,7 @@ func (m Model) View() string {
 	b.WriteString("\n")
 	help := helpEntry("enter", "select") + "  " +
 		helpEntry("a", "add") + "  " +
-		helpEntry("d", "delete") + "  " +
+		helpEntry("d", "archive") + "  " +
 		helpEntry("esc", "back")
 	b.WriteString(help)
 
@@ -254,6 +254,13 @@ func (m Model) View() string {
 
 func helpEntry(key, desc string) string {
 	return common.HelpKeyStyle.Render("["+key+"]") + " " + common.HelpDescStyle.Render(desc)
+}
+
+// IsEditing reports whether the habits view is reading keys for itself (typing
+// a new habit name or answering the archive question), so the app must not
+// treat h, l or q as navigation.
+func (m Model) IsEditing() bool {
+	return m.adding || m.confirming
 }
 
 // SelectedHabit returns the currently selected habit.
