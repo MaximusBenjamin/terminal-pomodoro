@@ -24,6 +24,12 @@ func TestParseDuration(t *testing.T) {
 		{"2h programming", 2 * 3600, false},
 		{"1.5h finance", 90 * 60, false},
 		{"1h 30m math", 90 * 60, false},
+		{"1h30m math", 90 * 60, false},
+		{"2h15m programming", 135 * 60, false},
+		{"1h30 math", 90 * 60, false},
+		{"1h 30 min math", 90 * 60, false},
+		{"math 1h30m yesterday", 90 * 60, false},
+		{"2h 15 march math", 2 * 3600, false},
 		{"45 minutes finance", 45 * 60, false},
 		{"2 hours programming", 2 * 3600, false},
 	}

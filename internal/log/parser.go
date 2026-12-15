@@ -25,10 +25,13 @@ var timePattern = `\d{1,2}(?::\d{2})?\s*(?:am|pm)?`
 // Standalone time: matches a single time expression (for "30m math 1pm" style)
 var standaloneTimeRe = regexp.MustCompile(`(?i)\b(\d{1,2}(?::\d{2})?)\s*(am|pm)\b`)
 
-// Duration pattern: "30m", "2h", "1h30m", "1.5h", "45 minutes", "2 hours"
-// Word boundary \b after unit prevents matching "25 m" from "25 march"
+// Duration pattern: "30m", "2h", "1h30m", "1h30", "1h 30m", "1.5h", "45 minutes", "2 hours"
+// The trailing \b prevents matching "25 m" from "25 march". The minutes part
+// after an hour unit is either glued to it ("1h30", group 3) or carries its
+// own unit ("1h30m", "1h 30 min", group 4). A bare "1h 30" is not read as
+// minutes, so "2h 15 march" stays two hours on 15 March.
 var durationRe = regexp.MustCompile(
-	`(?i)(\d+(?:\.\d+)?)\s*(m|min|mins|minutes?|h|hrs?|hours?)\b(?:\s*(\d+)\s*(m|min|mins|minutes?)\b)?`)
+	`(?i)(\d+(?:\.\d+)?)\s*(m|min|mins|minutes?|h|hrs?|hours?)(?:(\d{1,2})|\s*(\d+)\s*(?:m|min|mins|minutes?))?\b`)
 
 // Time range: extracts two time expressions separated by -, –, to, til, till, until
 var timeRangeRe = regexp.MustCompile(
@@ -252,10 +255,15 @@ func parseDurationMatch(m []string) int {
 		secs = int(amount * 60)
 	}
 
-	// Handle compound like "1h30m"
-	if m[3] != "" {
-		extra, _ := strconv.Atoi(m[3])
-		secs += extra * 60
+	// Handle compound like "1h30m" or "1h30". Only after an hour unit: "30m15"
+	// is not a duration anyone means.
+	if unit == "h" {
+		for _, extra := range []string{m[3], m[4]} {
+			if extra != "" {
+				mins, _ := strconv.Atoi(extra)
+				secs += mins * 60
+			}
+		}
 	}
 
 	return secs
