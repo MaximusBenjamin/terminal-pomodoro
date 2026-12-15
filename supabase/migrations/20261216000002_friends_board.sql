@@ -9,7 +9,10 @@
 -- Who can see it:
 --   * members of a group you are in;
 --   * anyone with the link, for a group its creator made public
---     (groups.public_slug), without logging in.
+--     (groups.public_slug), without logging in, but only members who opted
+--     in themselves (group_members.share_public, off by default). Visitors
+--     get no user ids or time zones, and the live status only through
+--     public_board (polled); Realtime on live_status is for signed-in friends.
 --
 -- Room for later: a per-user public profile (e.g. a portfolio showcase) can
 -- build on user_settings.is_public / public_handle and the stats endpoint,
@@ -31,8 +34,11 @@ create table public.groups (
 create table public.group_members (
   group_id   uuid not null references public.groups(id) on delete cascade,
   user_id    uuid not null references auth.users(id) on delete cascade default auth.uid(),
-  -- Show "studying now" to this group (and its public board, if any).
+  -- Show "studying now" to this group (and its public board, if shown there).
   share_live boolean not null default true,
+  -- Appear on this group's public board, if the creator publishes one. Each
+  -- member opts in themselves; publishing alone shows nobody.
+  share_public boolean not null default false,
   joined_at  timestamptz not null default now(),
   primary key (group_id, user_id)
 );
@@ -69,10 +75,10 @@ create policy "Members set their own sharing" on public.group_members
   with check (user_id = (select auth.uid()));
 
 -- Writes go through the functions below; direct inserts are not allowed, and
--- a member may only change their own share_live.
+-- a member may only change their own share_live and share_public.
 revoke insert, update, delete on public.groups from anon, authenticated;
 revoke insert, update on public.group_members from anon, authenticated;
-grant update (share_live) on public.group_members to authenticated;
+grant update (share_live, share_public) on public.group_members to authenticated;
 revoke all on public.group_members, public.groups from anon;
 
 create or replace function public.create_group(group_name text)
@@ -140,9 +146,9 @@ create table public.live_status (
 alter table public.live_status enable row level security;
 revoke insert, update, delete on public.live_status from anon, authenticated;
 
--- Whether the caller may see uid's live status: themselves, a fellow member
--- of a group where uid shares live status, or anyone for a member of a public
--- group who shares it.
+-- Whether the signed-in caller may see uid's live status: themselves, or a
+-- fellow member of a group where uid shares live status. Visitors read the
+-- status only through public_board.
 create or replace function public.can_see_live(uid uuid)
 returns boolean
 language sql stable security definer set search_path = ''
@@ -151,16 +157,16 @@ as $$
       or exists (
            select 1
            from public.group_members theirs
-           join public.groups g on g.id = theirs.group_id
            where theirs.user_id = uid
              and theirs.share_live
-             and (g.public_slug is not null or public.is_member(g.id))
+             and public.is_member(theirs.group_id)
          );
 $$;
 
-create policy "Live status for friends and public boards" on public.live_status
-  for select to anon, authenticated
+create policy "Live status for friends" on public.live_status
+  for select to authenticated
   using (public.can_see_live(user_id));
+revoke all on public.live_status from anon;
 
 create or replace function public.live_state_to_status()
 returns trigger
@@ -198,6 +204,7 @@ alter publication supabase_realtime add table public.live_status;
 -- below PostgREST's max_rows (1000) however long the group runs.
 --   days:        {"2026-12-15": 2.5, ...} hours per day for the last 400 days
 --   streak_days: the same, counting only habits with counts_for_streak
+--                (archived habits always count), for the streak rule
 --   total_hours: all time
 -- The page derives today, this week, streak and heatmap from these, using
 -- the member's own today_key, streak_min_minutes and leeway_days_per_week.
@@ -208,6 +215,7 @@ returns table (
   display_name         text,
   is_me                boolean,
   joined_at            timestamptz,
+  share_public         boolean,
   timezone             text,
   today_key            date,
   daily_goal_minutes   integer,
@@ -222,7 +230,7 @@ returns table (
 language sql stable security definer set search_path = ''
 as $$
   with members as (
-    select m.user_id, m.joined_at, m.share_live,
+    select m.user_id, m.joined_at, m.share_live, m.share_public,
            coalesce(nullif(btrim(s.display_name), ''), 'Someone') as display_name,
            coalesce(s.timezone, 'Europe/Amsterdam') as tz,
            coalesce(s.daily_goal_minutes, 240) as goal,
@@ -236,7 +244,8 @@ as $$
     select mb.user_id,
            ((se.start_time at time zone mb.tz) - interval '4 hours')::date as day,
            sum(se.actual_seconds) as secs,
-           sum(se.actual_seconds) filter (where h.counts_for_streak) as streak_secs
+           -- archived habits always count (their hours were real study)
+           sum(se.actual_seconds) filter (where h.counts_for_streak or h.archived) as streak_secs
     from members mb
     join public.sessions se on se.user_id = mb.user_id
     join public.habits h on h.id = se.habit_id
@@ -256,6 +265,7 @@ as $$
          mb.display_name,
          mb.user_id = (select auth.uid()),
          mb.joined_at,
+         mb.share_public,
          mb.tz,
          ((now() at time zone mb.tz) - interval '4 hours')::date,
          mb.goal,
@@ -278,7 +288,7 @@ revoke execute on function public.board_rows(uuid) from public, anon, authentica
 create or replace function public.group_board(g uuid)
 returns table (
   user_id uuid, display_name text, is_me boolean, joined_at timestamptz,
-  timezone text, today_key date, daily_goal_minutes integer,
+  share_public boolean, timezone text, today_key date, daily_goal_minutes integer,
   streak_min_minutes integer, leeway_days_per_week integer,
   total_hours numeric, days jsonb, streak_days jsonb,
   studying_since timestamptz, last_seen timestamptz
@@ -291,23 +301,31 @@ begin
 end;
 $$;
 
--- Public board by slug, readable without logging in. Returns no rows for an
--- unknown or members-only group.
+-- Public board by slug, readable without logging in: only members who opted
+-- in (share_public), without user ids or time zones, and last_seen only while
+-- studying. member_no is a stable position for the page's keys. Returns no
+-- rows for an unknown or members-only group.
 create or replace function public.public_board(slug text)
 returns table (
-  group_name text,
-  user_id uuid, display_name text, is_me boolean, joined_at timestamptz,
-  timezone text, today_key date, daily_goal_minutes integer,
+  group_name text, member_no bigint, display_name text, joined_at timestamptz,
+  today_key date, daily_goal_minutes integer,
   streak_min_minutes integer, leeway_days_per_week integer,
   total_hours numeric, days jsonb, streak_days jsonb,
   studying_since timestamptz, last_seen timestamptz
 )
 language sql stable security definer set search_path = ''
 as $$
-  select g.name, b.*
+  select g.name,
+         row_number() over (order by b.joined_at),
+         b.display_name, b.joined_at, b.today_key, b.daily_goal_minutes,
+         b.streak_min_minutes, b.leeway_days_per_week,
+         b.total_hours, b.days, b.streak_days,
+         b.studying_since,
+         case when b.studying_since is not null then b.last_seen end
   from public.groups g
   cross join lateral public.board_rows(g.id) b
-  where g.public_slug = slug;
+  where g.public_slug = slug
+    and b.share_public;
 $$;
 
 -- My groups, with their join codes (to invite friends).
@@ -333,5 +351,4 @@ grant execute on function
   public.set_group_public(uuid, text), public.group_board(uuid), public.my_groups(),
   public.can_see_live(uuid)
   to authenticated;
--- can_see_live runs inside the live_status policy, so anon needs it too.
-grant execute on function public.public_board(text), public.can_see_live(uuid) to anon;
+grant execute on function public.public_board(text) to anon, authenticated;
