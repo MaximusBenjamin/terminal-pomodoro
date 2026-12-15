@@ -35,7 +35,7 @@ type Model struct {
 	cursor   int
 	mode     viewMode
 	input    textinput.Model
-	editID   int
+	editing  api.SessionWithHabit // the session being edited, in modeEdit
 	parseErr string
 	width    int
 	height   int
@@ -131,10 +131,8 @@ func (m Model) updateNormal(msg tea.KeyMsg) (Model, tea.Cmd) {
 		if len(m.sessions) > 0 {
 			s := m.sessions[m.cursor]
 			m.mode = modeEdit
-			m.editID = s.ID
-			// Pre-fill with a parseable representation
-			dur := s.ActualSecs / 60
-			m.input.SetValue(fmt.Sprintf("%dm %s", dur, s.HabitName))
+			m.editing = s
+			m.input.SetValue(editPrefill(s))
 			m.input.Focus()
 			m.parseErr = ""
 			return m, textinput.Blink
@@ -158,7 +156,8 @@ func (m Model) updateInput(msg tea.KeyMsg, isEdit bool) (Model, tea.Cmd) {
 
 		var saveErr error
 		if isEdit {
-			saveErr = m.client.UpdateSession(m.editID, parsed.HabitID, parsed.StartTime, parsed.EndTime, parsed.DurationSecs)
+			start, actual, overtime := applyEdit(m.editing, parsed)
+			saveErr = m.client.UpdateSession(m.editing.ID, parsed.HabitID, start, actual, overtime)
 		} else {
 			saveErr = m.client.CreateManualSession(parsed.HabitID, parsed.StartTime, parsed.EndTime, parsed.DurationSecs)
 		}

@@ -302,6 +302,7 @@ type SessionWithHabit struct {
 	StartTime  time.Time
 	EndTime    time.Time
 	ActualSecs int
+	Overtime   int // overtime_seconds
 	Completed  bool
 }
 
@@ -337,14 +338,14 @@ func (c *Client) CreateManualSession(habitID int, startTime, endTime time.Time, 
 	return err
 }
 
-func (c *Client) UpdateSession(id, habitID int, startTime, endTime time.Time, actualSeconds int) error {
-	plannedMinutes := actualSeconds / 60
+// UpdateSession changes a session's habit, start and length. Planned minutes
+// and completed are left as recorded; overtime moves with the length change
+// (see EditedOvertime) so an edit does not wipe it.
+func (c *Client) UpdateSession(id, habitID int, startTime time.Time, actualSeconds, overtimeSeconds int) error {
 	body := map[string]interface{}{
 		"habit_id":         habitID,
-		"planned_minutes":  plannedMinutes,
 		"actual_seconds":   actualSeconds,
-		"overtime_seconds": 0,
-		"completed":        true,
+		"overtime_seconds": overtimeSeconds,
 		"start_time":       startTime.Format(time.RFC3339),
 	}
 	path := fmt.Sprintf("/rest/v1/sessions?id=eq.%d", id)
@@ -387,6 +388,7 @@ func (c *Client) ListSessionsWithHabits(limit int) ([]SessionWithHabit, error) {
 			StartTime:  s.StartTime.Local(),
 			EndTime:    endTime.Local(),
 			ActualSecs: s.ActualSeconds,
+			Overtime:   s.OvertimeSeconds,
 			Completed:  s.Completed,
 		}
 	}
