@@ -162,7 +162,7 @@ func (m Model) updateInput(msg tea.KeyMsg, isEdit bool) (Model, tea.Cmd) {
 			saveErr = m.client.CreateManualSession(parsed.HabitID, parsed.StartTime, parsed.EndTime, parsed.DurationSecs)
 		}
 		if saveErr != nil {
-			m.parseErr = "Failed to save session"
+			m.parseErr = "Could not save session: " + api.Reason(saveErr)
 			return m, nil
 		}
 

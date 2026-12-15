@@ -29,6 +29,15 @@ func (c *Client) rpc(name string, args map[string]interface{}) ([]byte, error) {
 	return c.doRequest("POST", "/rest/v1/rpc/"+name, args, nil)
 }
 
+// Reason returns the database's own message for a refused request (for
+// example "session ends in the future"), or err's text otherwise.
+func Reason(err error) string {
+	if err == nil {
+		return ""
+	}
+	return rpcError(err).Error()
+}
+
 // rpcError turns a PostgREST error reply into the database's message, such
 // as "unknown code".
 func rpcError(err error) error {
