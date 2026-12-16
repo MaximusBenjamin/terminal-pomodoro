@@ -8,7 +8,8 @@
 --   * your display name, daily goal and streak settings,
 --   * your hours per day (4:00 day start in your time zone) and all-time total,
 --   * while a timer runs: since when you are studying (cleared on pause/stop).
--- Never raw sessions, start times of past sessions, habit names or todos.
+-- Never raw sessions, start times of past sessions, habit names, todos,
+-- your time zone, when you joined, or when you last had tpom open.
 -- Only signed-in users can call it; nothing here is readable without an
 -- account.
 --
@@ -69,8 +70,10 @@ as $$
   select mb.user_id,
          mb.display_name,
          mb.user_id = (select auth.uid()),
-         mb.joined_at,
-         mb.tz,
+         -- When others joined and their time zone are not needed by the
+         -- board (today_key carries the day): only your own.
+         case when mb.user_id = (select auth.uid()) then mb.joined_at end,
+         case when mb.user_id = (select auth.uid()) then mb.tz end,
          ((now() at time zone mb.tz) - interval '4 hours')::date,
          mb.goal,
          mb.streak_min,
@@ -79,13 +82,15 @@ as $$
          coalesce(t.days, '{}'::jsonb),
          coalesce(t.streak_days, '{}'::jsonb),
          -- A status older than 3 minutes is a crashed client: not studying.
+         -- last_seen only while studying: when someone last had tpom open
+         -- is not shared.
          case when ls.last_seen > now() - interval '3 minutes' then ls.studying_since end,
-         ls.last_seen
+         case when ls.last_seen > now() - interval '3 minutes' and ls.studying_since is not null then ls.last_seen end
   from members mb
   left join totals t on t.user_id = mb.user_id
   left join public.live_status ls on ls.user_id = mb.user_id
   where (select auth.uid()) is not null
-  order by mb.joined_at;
+  order by mb.joined_at, mb.user_id;
 $$;
 
 revoke execute on function public.everyone_board() from public, anon, authenticated;
