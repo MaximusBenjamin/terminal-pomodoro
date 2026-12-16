@@ -12,6 +12,8 @@ import (
 type Client interface {
 	// Board is every user's row (everyone_board()).
 	Board() ([]api.BoardMember, error)
+	// UserProfile is one person's profile (user_profile()).
+	UserProfile(userID string) (api.UserProfile, error)
 	// Offline reports that tpom is used without an account: no board.
 	Offline() bool
 }
@@ -24,15 +26,40 @@ const pollInterval = 20 * time.Second
 // noticeFor is how long a message stays.
 const noticeFor = 20 * time.Second
 
+// profileFresh is how long a read profile is used before reading it again.
+const profileFresh = 60 * time.Second
+
+// hoverDelay is how long the selection rests on a row before its profile is
+// read for the preview line (so scrolling past rows reads nothing).
+const hoverDelay = 300 * time.Millisecond
+
 type boardLoadedMsg struct {
 	members []api.BoardMember
 	err     error
 }
 
+type profileLoadedMsg struct {
+	userID  string
+	profile api.UserProfile
+	err     error
+}
+
+type hoverMsg struct{ seq int }
+
 type pollMsg struct{}
 type clockMsg struct{}
 
-// Model is the Board tab: everyone using tpom, ranked.
+// cached is a profile as last read.
+type cached struct {
+	profile api.UserProfile
+	at      time.Time
+	ok      bool
+	err     string
+	loading bool
+}
+
+// Model is the Board tab: everyone using tpom, ranked; and, when one is
+// opened, a person's profile.
 type Model struct {
 	client Client
 	width  int
@@ -44,15 +71,22 @@ type Model struct {
 	loadErr  string
 	notice   string
 	noticeAt time.Time // notices fade after noticeFor
-	period   Period
-	offline  bool // no account: the tab offers to sign in
+	period   Period    // the leaderboard in focus
+	offline  bool      // no account: the tab offers to sign in
+
+	selected string // user id of the highlighted row; you, at first
+	hoverSeq int
+
+	profiles map[string]*cached
+	open     bool // the selected person's profile is showing
+	scroll   int
 
 	now func() time.Time
 }
 
 // New creates the Board tab model.
 func New(c Client) Model {
-	return Model{client: c, width: 80, now: time.Now, offline: c.Offline()}
+	return Model{client: c, width: 80, now: time.Now, offline: c.Offline(), profiles: map[string]*cached{}}
 }
 
 // Init reads the board, so the tab is ready, and starts the clocks.
@@ -73,10 +107,13 @@ func (m Model) IsTyping() bool { return false }
 // SetNotice shows a message on the board.
 func (m *Model) SetNotice(text string) { m.notice, m.noticeAt = text, m.now() }
 
-// Refresh reloads the board.
+// Refresh reloads the board, and the open profile.
 func (m Model) Refresh() tea.Cmd {
 	if m.offline {
 		return nil
+	}
+	if m.open {
+		return tea.Batch(m.load(), m.loadProfile(m.selected))
 	}
 	return m.load()
 }
@@ -97,6 +134,73 @@ func (m Model) load() tea.Cmd {
 	}
 }
 
+// loadProfile reads a profile, marking it as on its way.
+func (m Model) loadProfile(id string) tea.Cmd {
+	if id == "" {
+		return nil
+	}
+	c := m.profiles[id]
+	if c == nil {
+		c = &cached{}
+		m.profiles[id] = c
+	}
+	c.loading = true
+	cl := m.client
+	return func() tea.Msg {
+		p, err := cl.UserProfile(id)
+		return profileLoadedMsg{userID: id, profile: p, err: err}
+	}
+}
+
+// stale reports whether a profile should be read (again).
+func (m Model) stale(id string) bool {
+	c := m.profiles[id]
+	return c == nil || (!c.loading && m.now().Sub(c.at) > profileFresh)
+}
+
+// rows is the leaderboard in focus.
+func (m Model) rows() []Row { return BuildRows(m.members, m.period, m.now()) }
+
+// ensureSelection keeps the highlight on someone on the board: you at
+// first, the top row when you are not there.
+func (m *Model) ensureSelection() {
+	rows := m.rows()
+	if len(rows) == 0 || indexOf(rows, m.selected) >= 0 {
+		return
+	}
+	m.selected = rows[0].UserID
+	for _, r := range rows {
+		if r.IsMe {
+			m.selected = r.UserID
+		}
+	}
+}
+
+// moveSelection moves the highlight by delta rows of the focused
+// leaderboard, and reads the new row's profile once it rests there.
+func (m *Model) moveSelection(delta int) tea.Cmd {
+	rows := m.rows()
+	if len(rows) == 0 {
+		return nil
+	}
+	i := indexOf(rows, m.selected)
+	next := min(len(rows)-1, max(0, i+delta))
+	if i < 0 {
+		next = 0
+	}
+	if rows[next].UserID == m.selected {
+		return nil
+	}
+	m.selected = rows[next].UserID
+	return m.hover()
+}
+
+func (m *Model) hover() tea.Cmd {
+	m.hoverSeq++
+	seq := m.hoverSeq
+	return tea.Tick(hoverDelay, func(time.Time) tea.Msg { return hoverMsg{seq: seq} })
+}
+
 // Update handles messages.
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
@@ -109,12 +213,40 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			m.loadErr = api.Reason(msg.err)
 			return m, nil
 		}
+		first := !m.loaded
 		m.loadErr = ""
 		m.members, m.loaded = msg.members, true
+		m.ensureSelection()
+		if first {
+			return m, m.hover()
+		}
+
+	case profileLoadedMsg:
+		c := m.profiles[msg.userID]
+		if c == nil {
+			c = &cached{}
+			m.profiles[msg.userID] = c
+		}
+		c.loading = false
+		c.at = m.now()
+		if msg.err != nil {
+			c.err = api.Reason(msg.err)
+			return m, nil
+		}
+		c.profile, c.ok, c.err = msg.profile, true, ""
+
+	case hoverMsg:
+		if msg.seq == m.hoverSeq && m.stale(m.selected) {
+			return m, m.loadProfile(m.selected)
+		}
 
 	case pollMsg:
 		if m.active {
-			return m, tea.Batch(pollCmd(), m.load())
+			cmds := []tea.Cmd{pollCmd(), m.load()}
+			if m.open && m.stale(m.selected) {
+				cmds = append(cmds, m.loadProfile(m.selected))
+			}
+			return m, tea.Batch(cmds...)
 		}
 		return m, pollCmd()
 
@@ -131,9 +263,29 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if m.open {
+			return m.updateProfile(msg)
+		}
 		switch msg.String() {
-		case "left", "right":
-			m.period = 1 - m.period
+		case "left", "right", "tab":
+			m.period = m.period.Other()
+		case "up", "k":
+			return m, m.moveSelection(-1)
+		case "down", "j":
+			return m, m.moveSelection(1)
+		case "home", "g":
+			return m, m.moveSelection(-len(m.members))
+		case "end", "G":
+			return m, m.moveSelection(len(m.members))
+		case "enter", " ":
+			return m.openProfile()
+		case "p":
+			for _, r := range m.rows() {
+				if r.IsMe {
+					m.selected = r.UserID
+				}
+			}
+			return m.openProfile()
 		case "r":
 			m.notice = ""
 			return m, m.load()
@@ -141,3 +293,71 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	}
 	return m, nil
 }
+
+func (m Model) openProfile() (Model, tea.Cmd) {
+	if m.selected == "" {
+		return m, nil
+	}
+	m.open, m.scroll = true, 0
+	if m.stale(m.selected) {
+		return m, m.loadProfile(m.selected)
+	}
+	return m, nil
+}
+
+// updateProfile handles keys while a profile is showing.
+func (m Model) updateProfile(msg tea.KeyMsg) (Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc", "backspace", "enter":
+		m.open = false
+	case "up", "k":
+		m.scroll = max(0, m.scroll-3)
+	case "down", "j":
+		m.scroll = min(m.maxScroll(), m.scroll+3)
+	case "pgup":
+		m.scroll = max(0, m.scroll-max(3, m.height-6))
+	case "pgdown", " ":
+		m.scroll = min(m.maxScroll(), m.scroll+max(3, m.height-6))
+	case "home", "g":
+		m.scroll = 0
+	case "end", "G":
+		m.scroll = m.maxScroll()
+	case "left", "right":
+		// The previous or next person of the leaderboard in focus.
+		delta := 1
+		if msg.String() == "left" {
+			delta = -1
+		}
+		rows := m.rows()
+		if len(rows) == 0 {
+			return m, nil
+		}
+		i := indexOf(rows, m.selected)
+		m.selected = rows[(max(0, i)+delta+len(rows))%len(rows)].UserID
+		m.scroll = 0
+		if m.stale(m.selected) {
+			return m, m.loadProfile(m.selected)
+		}
+	case "p":
+		for _, r := range m.rows() {
+			if r.IsMe && r.UserID != m.selected {
+				m.selected, m.scroll = r.UserID, 0
+				if m.stale(m.selected) {
+					return m, m.loadProfile(m.selected)
+				}
+			}
+		}
+	case "r":
+		return m, tea.Batch(m.load(), m.loadProfile(m.selected))
+	}
+	return m, nil
+}
+
+// maxScroll is how far the open profile scrolls at the current size.
+func (m Model) maxScroll() int {
+	_, n := m.renderProfile()
+	return n
+}
+
+// ProfileOpen reports whether a profile is showing.
+func (m Model) ProfileOpen() bool { return m.open }

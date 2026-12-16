@@ -17,7 +17,7 @@ A minimalist pomodoro timer for the terminal, built with Go. Lazygit-style TUI w
 - **Timer** - Countdown with adjustable duration, pause/resume, overtime tracking, "Still studying?" check
 - **Todo** - Daily plain-text todo list that resets at the 4 AM day boundary; past days are kept and navigable read-only
 - **Habits** - Track time across your own subjects; archiving a habit keeps its hours
-- **Board** - Everyone using tpom ranked by hours this week or today, with who is studying right now
+- **Board** - Everyone using tpom ranked by hours this week and all time, with who is studying right now; open anyone's profile
 - **Stats** - Year-long heatmap, weekly per-category bar chart, today/week/all-time totals
 - **Log** - View, add, edit, and delete sessions with natural language input
 - **Cloud Sync** - Supabase backend with real-time sync across devices
@@ -59,7 +59,7 @@ The first time, tpom asks whether to sign in, create an account or use it offlin
 
 ### The board
 
-Everyone with a tpom account is on one **Board**: hours per day, streak and whether someone is studying right now, never individual sessions or subject names. (tpom is meant for a few friends; there are no groups.)
+Everyone with a tpom account is on one **Board**, ranked by hours this week and all time, and has a **profile** that every signed-in user can open: hours per day (a heatmap since their first day), hours per subject, streak, when they study, their latest sessions, and what they are studying right now. Daily goals stay private. (tpom is meant for a few friends; there are no groups.)
 
 To sign out, press `o` in Settings, or:
 
@@ -124,10 +124,15 @@ Past days are read-only.
 
 | Key | Action |
 |-----|--------|
-| `←` / `→` | Rank by this week / today |
+| `↑` / `↓` (`k` / `j`) | Choose a person (the line under the board sums them up) |
+| `Enter` | Open their profile |
+| `p` | Open your own profile |
+| `←` / `→` | This week / all time (side by side in a wide window: which one `↑`/`↓` follows) |
 | `r` | Refresh (it also refreshes every 20 seconds) |
 
-A green dot marks who is studying now, with how long their timer has run. Bars compare each person with the leader. In a wide window, `M T W T F S S` shows each day of the week against the person's daily goal (a full green block: goal met). Under the table, a line says what everyone sees of you.
+A green dot marks who is studying now. Bars compare each person with the leader.
+
+In a profile: `Esc` goes back, `←` / `→` open the previous / next person, `↑` / `↓` scroll, `p` opens yours. A profile shows a level (from total hours), total, today, this week (per day), streak and longest streak, best day, hours per subject, a heatmap since the first day studied, badges, the hours of the day they usually study, and their latest sessions on their own clock. A running or paused timer shows at the top.
 
 ### Habits
 

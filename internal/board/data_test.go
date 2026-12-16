@@ -15,7 +15,11 @@ func tp(t time.Time) *time.Time { return &t }
 var now = time.Date(2026, 12, 16, 17, 0, 0, 0, time.UTC)
 
 func member(name, today string, days map[string]float64) api.BoardMember {
-	return api.BoardMember{DisplayName: name, TodayKey: today, Days: days, DailyGoalMinutes: 240}
+	total := 0.0
+	for _, h := range days {
+		total += h
+	}
+	return api.BoardMember{UserID: "id-" + name, DisplayName: name, TodayKey: today, Days: days, TotalHours: total}
 }
 
 func TestWeekCountsMondayToTheMembersToday(t *testing.T) {
@@ -30,8 +34,8 @@ func TestWeekCountsMondayToTheMembersToday(t *testing.T) {
 	if got := rows[0].Week; got != 4 {
 		t.Errorf("week = %v, want 4", got)
 	}
-	if got := rows[0].Today; got != 0.5 {
-		t.Errorf("today = %v, want 0.5", got)
+	if got := rows[0].Total; got != 20 {
+		t.Errorf("total = %v, want 20 (total_hours)", got)
 	}
 }
 
@@ -48,18 +52,19 @@ func TestWeekOnMondayAndSunday(t *testing.T) {
 }
 
 func TestEachMemberUsesTheirOwnDay(t *testing.T) {
-	// Mei is in Singapore and already on Thursday; Sam is still on Wednesday.
-	days := map[string]float64{"2026-12-16": 2, "2026-12-17": 1}
+	// Mei is in Singapore and already on Monday of the next week; Sam is
+	// still on Sunday.
+	days := map[string]float64{"2026-12-20": 2, "2026-12-21": 1}
 	rows := BuildRows([]api.BoardMember{
-		member("Sam", "2026-12-16", days),
-		member("Mei", "2026-12-17", days),
-	}, Today, now)
+		member("Sam", "2026-12-20", days),
+		member("Mei", "2026-12-21", days),
+	}, Week, now)
 	got := map[string]float64{}
 	for _, r := range rows {
-		got[r.Name] = r.Today
+		got[r.Name] = r.Week
 	}
 	if got["Sam"] != 2 || got["Mei"] != 1 {
-		t.Errorf("today = %v, want Sam 2 and Mei 1", got)
+		t.Errorf("week = %v, want Sam 2 and Mei 1", got)
 	}
 }
 
@@ -71,7 +76,7 @@ func TestRankingTiesAndOrder(t *testing.T) {
 		member("Ava", "2026-12-16", nil),
 	}
 	ms[0].StudyingSince = tp(now.Add(-10 * time.Minute)) // dana studies now
-	rows := BuildRows(ms, Today, now)
+	rows := BuildRows(ms, Week, now)
 	var names []string
 	var ranks []int
 	for _, r := range rows {
@@ -86,12 +91,23 @@ func TestRankingTiesAndOrder(t *testing.T) {
 	}
 }
 
-func TestTiesOnTodayGoByTheWeek(t *testing.T) {
-	ms := []api.BoardMember{
-		member("Lea", "2026-12-16", nil),
-		member("Robin", "2026-12-16", map[string]float64{"2026-12-15": 2.7}),
+func TestAllTimeRanksByTotal(t *testing.T) {
+	a := member("Old", "2026-12-16", nil)
+	a.TotalHours = 500
+	b := member("New", "2026-12-16", map[string]float64{"2026-12-16": 5})
+	rows := BuildRows([]api.BoardMember{b, a}, AllTime, now)
+	if rows[0].Name != "Old" || rows[1].Name != "New" {
+		t.Errorf("all time: got %s, %s; want Old first", rows[0].Name, rows[1].Name)
 	}
-	rows := BuildRows(ms, Today, now)
+	if rows = BuildRows([]api.BoardMember{a, b}, Week, now); rows[0].Name != "New" {
+		t.Errorf("week: got %s first, want New", rows[0].Name)
+	}
+}
+
+func TestTiesGoByTheOtherBoard(t *testing.T) {
+	a, b := member("Lea", "2026-12-16", nil), member("Robin", "2026-12-16", nil)
+	b.TotalHours = 3
+	rows := BuildRows([]api.BoardMember{a, b}, Week, now)
 	if rows[0].Name != "Robin" || rows[0].Rank != 1 || rows[1].Rank != 1 {
 		t.Errorf("got %s %d, %s %d; want Robin first, both rank 1", rows[0].Name, rows[0].Rank, rows[1].Name, rows[1].Rank)
 	}
@@ -103,18 +119,22 @@ func TestRanksCompareShownMinutes(t *testing.T) {
 		member("A", "2026-12-16", map[string]float64{"2026-12-16": 1.001}),
 		member("B", "2026-12-16", map[string]float64{"2026-12-16": 1.0}),
 	}
-	rows := BuildRows(ms, Today, now)
+	rows := BuildRows(ms, Week, now)
 	if rows[0].Rank != 1 || rows[1].Rank != 1 {
 		t.Errorf("ranks = %d, %d; want 1, 1", rows[0].Rank, rows[1].Rank)
 	}
 }
 
-func TestStudyingNow(t *testing.T) {
+func TestStudyingNowCountsInBothBoards(t *testing.T) {
 	m := member("Mei", "2026-12-16", nil)
-	m.StudyingSince = tp(now.Add(-80 * time.Minute))
+	m.TotalHours = 10
+	m.StudyingSince = tp(now.Add(-90 * time.Minute))
 	r := BuildRows([]api.BoardMember{m, member("Sam", "2026-12-16", nil)}, Week, now)
-	if !r[0].Studying || r[0].For != 80*time.Minute || FormatFor(r[0].For) != "1h 20m" {
-		t.Errorf("Mei = %+v, want studying for 1h 20m", r[0])
+	if !r[0].Studying || r[0].For != 90*time.Minute || FormatFor(r[0].For) != "1h 30m" {
+		t.Errorf("Mei = %+v, want studying for 1h 30m", r[0])
+	}
+	if r[0].Week != 1.5 || r[0].Total != 11.5 {
+		t.Errorf("Mei week %v total %v, want 1.5 and 11.5", r[0].Week, r[0].Total)
 	}
 	if r[1].Studying {
 		t.Errorf("Sam studying, want not")
@@ -126,21 +146,8 @@ func TestStudyingNow(t *testing.T) {
 	}
 }
 
-func TestStreakUsesTheMembersRule(t *testing.T) {
-	m := member("A", "2026-12-16", nil)
-	m.StreakDays = map[string]float64{"2026-12-16": 0.5, "2026-12-15": 0.5, "2026-12-14": 0.2, "2026-12-13": 1}
-	m.StreakMinMinutes = 20 // 0.2h = 12 minutes does not count
-	if got := BuildRows([]api.BoardMember{m}, Week, now)[0].Streak; got != 2 {
-		t.Errorf("streak = %d, want 2", got)
-	}
-	m.LeewayDaysPerWeek = 1 // Monday becomes a leeway day; Sunday counts
-	if got := BuildRows([]api.BoardMember{m}, Week, now)[0].Streak; got != 3 {
-		t.Errorf("streak with leeway = %d, want 3", got)
-	}
-}
-
 func TestFormat(t *testing.T) {
-	for h, want := range map[float64]string{0: "0m", 0.004: "0m", 0.25: "15m", 0.99: "59m", 1: "1.0h", 2.54: "2.5h"} {
+	for h, want := range map[float64]string{0: "0m", 0.004: "0m", 0.25: "15m", 0.99: "59m", 1: "1.0h", 2.54: "2.5h", 99.9: "99.9h", 417.95: "418h"} {
 		if got := FormatHours(h); got != want {
 			t.Errorf("FormatHours(%v) = %q, want %q", h, got, want)
 		}
@@ -169,15 +176,14 @@ func TestTableFitsEveryWidth(t *testing.T) {
 	ms[1].StudyingSince = tp(now.Add(-11 * time.Hour))
 	ms[0].IsMe = true
 	rows := BuildRows(ms, Week, now)
-	for w := 34; w <= 200; w++ {
-		for _, line := range strings.Split(renderTable(rows, Week, w, 0), "\n") {
-			if lipgloss.Width(line) > w {
-				t.Fatalf("width %d: line %q is %d wide", w, line, lipgloss.Width(line))
+	for w := 30; w <= 200; w++ {
+		for _, single := range []bool{true, false} {
+			for _, line := range strings.Split(renderTable(rows, Week, true, "id-Mei", w, 0, single), "\n") {
+				if lipgloss.Width(line) > w {
+					t.Fatalf("width %d single %v: line %q is %d wide", w, single, line, lipgloss.Width(line))
+				}
 			}
 		}
-	}
-	if got := liveLabel(20*time.Second, true); got != "studying <1m" {
-		t.Errorf("liveLabel = %q", got)
 	}
 	if got := fitName(Row{Name: "Alex", IsMe: true}, 10); got != "Alex (you)" {
 		t.Errorf("fitName = %q, want Alex (you)", got)
@@ -185,54 +191,47 @@ func TestTableFitsEveryWidth(t *testing.T) {
 	if got := fitName(Row{Name: "Alex", IsMe: true}, 9); got != "Alex" {
 		t.Errorf("fitName = %q, want the name alone", got)
 	}
-	// Wide: every column is there.
-	wide := renderTable(rows, Week, 160, 0)
-	for _, s := range []string{"Streak", "studying 11h 0m", "━", "Bartholomew Lon… (you)", "M T W T F S S"} {
+	if got := fitName(Row{Name: "Bartholomew", IsMe: true}, 11); got != "Bart… (you)" {
+		t.Errorf("fitName = %q, want a shortened name with (you)", got)
+	}
+	wide := renderTable(rows, Week, true, "", 100, 0, true)
+	for _, s := range []string{"▾ This week", "studying 11h 0m", "━", "(you)", "hours"} {
 		if !strings.Contains(wide, s) {
 			t.Errorf("wide table lacks %q:\n%s", s, wide)
 		}
 	}
-	if got := fitName(Row{Name: "Bartholomew", IsMe: true}, 11); got != "Bart… (you)" {
-		t.Errorf("fitName = %q, want a shortened name with (you)", got)
-	}
-}
-
-func TestNarrowTableKeepsYouAndBothPeriods(t *testing.T) {
-	ms := []api.BoardMember{
-		member("Alex", "2026-12-16", map[string]float64{"2026-12-16": 3}),
-		member("Priya", "2026-12-16", map[string]float64{"2026-12-15": 7}),
-		member("Mei", "2026-12-16", map[string]float64{"2026-12-14": 6}),
-	}
-	ms[0].IsMe = true
-	ms[2].StudyingSince = tp(now.Add(-80 * time.Minute))
-	// 50 columns: the panel leaves 42 for the board.
-	out := renderTable(BuildRows(ms, Week, now), Week, 42, 0)
-	for _, s := range []string{"Alex (you)", "Week", "Today", "1h 20m"} {
-		if !strings.Contains(out, s) {
-			t.Errorf("42 columns: table lacks %q:\n%s", s, out)
+	// What the captain asked to remove stays out.
+	for _, s := range []string{"Streak", "M T W T F S S", "Today"} {
+		if strings.Contains(wide, s) {
+			t.Errorf("table still shows %q:\n%s", s, wide)
 		}
 	}
 }
 
-func TestWeekDays(t *testing.T) {
-	// now is Wednesday 2026-12-16: Monday and Tuesday are past, Thursday on
-	// still to come.
-	m := member("A", "2026-12-16", map[string]float64{"2026-12-14": 2, "2026-12-16": 5})
-	r := BuildRows([]api.BoardMember{m}, Week, now)[0]
-	want := [7]float64{2, 0, 5, -1, -1, -1, -1}
-	if r.WeekDays != want {
-		t.Errorf("WeekDays = %v, want %v", r.WeekDays, want)
-	}
-}
-
-func TestTableShowsHowManyAreHidden(t *testing.T) {
-	var ms []api.BoardMember
-	for _, n := range []string{"a", "b", "c", "d", "e"} {
-		ms = append(ms, member(n, "2026-12-16", nil))
-	}
-	out := renderTable(BuildRows(ms, Week, now), Week, 100, 4)
-	if lines := strings.Split(out, "\n"); len(lines) != 4 || !strings.Contains(out, "3 more") {
-		t.Errorf("got %d lines, want header, 2 rows and \"3 more\":\n%s", len(lines), out)
+func TestWindowKeepsTheSelectionInView(t *testing.T) {
+	for _, c := range []struct{ n, sel, lines, start, end int }{
+		{5, 0, 10, 0, 5}, // all fit
+		{20, 0, 6, 0, 4}, // top: rows 0-3 and "↓ more"
+		{20, 19, 6, 16, 20},
+		{20, 10, 6, 9, 12}, // middle: "↑", 3 rows, "↓"
+	} {
+		start, end, above, below := window(c.n, c.sel, c.lines)
+		if start != c.start || end != c.end {
+			t.Errorf("window(%d, %d, %d) = %d-%d, want %d-%d", c.n, c.sel, c.lines, start, end, c.start, c.end)
+		}
+		lines := 1 + (end - start)
+		if above > 0 {
+			lines++
+		}
+		if below > 0 {
+			lines++
+		}
+		if c.n+1 > c.lines && lines > c.lines {
+			t.Errorf("window(%d, %d, %d) uses %d lines", c.n, c.sel, c.lines, lines)
+		}
+		if c.sel < start || c.sel >= end {
+			t.Errorf("window(%d, %d, %d): selection out of view", c.n, c.sel, c.lines)
+		}
 	}
 }
 

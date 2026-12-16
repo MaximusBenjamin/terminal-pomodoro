@@ -1,5 +1,6 @@
-// Package board is the Board tab: everyone using tpom ranked by hours today
-// and this week, with who is studying right now.
+// Package board is the Board tab: two leaderboards of everyone using tpom,
+// hours this week and hours all time, with who is studying right now. A
+// row opens that person's profile.
 package board
 
 import (
@@ -8,47 +9,45 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
-	"github.com/MaximusBenjamin/terminal-pomodoro/internal/stats"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/profile"
 )
 
-// Period is what the board ranks by.
+// Period is what a leaderboard ranks by.
 type Period int
 
 const (
-	Week Period = iota // Monday to today, each in the member's own time zone
-	Today
+	Week    Period = iota // Monday to today, each in the member's own time zone
+	AllTime               // every hour ever logged
 )
 
 func (p Period) String() string {
-	if p == Today {
-		return "Today"
+	if p == AllTime {
+		return "All time"
 	}
 	return "This week"
 }
 
+// Other is the other leaderboard.
+func (p Period) Other() Period { return 1 - p }
+
 // Row is one member as the board shows them.
 type Row struct {
+	UserID   string
 	Name     string
 	IsMe     bool
 	Rank     int // 1-based; members with equal hours share a rank
-	Today    float64
 	Week     float64
-	GoalH    float64 // daily goal in hours
-	Streak   int
+	Total    float64
 	Studying bool
 	For      time.Duration // how long the running timer has gone, when Studying
-	// WeekDays holds Monday to Sunday of the member's week; -1 for days
-	// still to come.
-	WeekDays [7]float64
 }
 
 // Hours returns the row's hours for p.
 func (r Row) Hours(p Period) float64 {
-	if p == Today {
-		return r.Today
+	if p == AllTime {
+		return r.Total
 	}
 	return r.Week
 }
@@ -81,47 +80,27 @@ func weekHours(m api.BoardMember, today time.Time) float64 {
 	return sum
 }
 
-// streakOf applies the shared streak rule to the member's streak days.
-func streakOf(m api.BoardMember, today time.Time) int {
-	daily := make(map[string]int, len(m.StreakDays))
-	for k, h := range m.StreakDays {
-		daily[k] = int(math.Round(h * 3600))
-	}
-	return stats.StreakAt(daily, m.StreakMinMinutes, m.LeewayDaysPerWeek, today).CurrentStreak
-}
-
 // BuildRows turns board members into rows ranked by p: most hours first; on
-// equal hours, whoever is studying now, then more hours in the other period,
-// then by name. Equal hours share a rank.
+// equal hours, whoever is studying now, then more hours in the other
+// leaderboard, then by name. Equal hours share a rank. A running timer
+// counts in both.
 func BuildRows(members []api.BoardMember, p Period, now time.Time) []Row {
 	rows := make([]Row, 0, len(members))
 	for _, m := range members {
 		today := memberToday(m, now)
 		r := Row{
+			UserID: m.UserID,
 			Name:   CleanName(m.DisplayName),
 			IsMe:   m.IsMe,
-			Today:  m.Days[today.Format(dayKey)],
 			Week:   weekHours(m, today),
-			GoalH:  float64(m.DailyGoalMinutes) / 60,
-			Streak: streakOf(m, today),
-		}
-		for i, d := 0, mondayOf(today); i < 7; i, d = i+1, d.AddDate(0, 0, 1) {
-			r.WeekDays[i] = -1
-			if !d.After(today) {
-				r.WeekDays[i] = m.Days[d.Format(dayKey)]
-			}
+			Total:  m.TotalHours,
 		}
 		if m.StudyingSince != nil {
 			r.Studying = true
 			r.For = max(0, now.Sub(*m.StudyingSince))
-			// The running session counts already, so "studying 1h 20m"
-			// never sits next to "0m" today.
 			h := r.For.Hours()
-			r.Today += h
 			r.Week += h
-			if r.WeekDays[(int(today.Weekday())+6)%7] >= 0 {
-				r.WeekDays[(int(today.Weekday())+6)%7] += h
-			}
+			r.Total += h
 		}
 		rows = append(rows, r)
 	}
@@ -133,7 +112,7 @@ func BuildRows(members []api.BoardMember, p Period, now time.Time) []Row {
 		if a.Studying != b.Studying {
 			return a.Studying
 		}
-		if oa, ob := roundH(a.Hours(1-p)), roundH(b.Hours(1-p)); oa != ob {
+		if oa, ob := roundH(a.Hours(p.Other())), roundH(b.Hours(p.Other())); oa != ob {
 			return oa > ob
 		}
 		return strings.ToLower(a.Name) < strings.ToLower(b.Name)
@@ -152,18 +131,19 @@ func BuildRows(members []api.BoardMember, p Period, now time.Time) []Row {
 // rows that look equal share a rank.
 func roundH(h float64) int { return int(math.Round(h * 60)) }
 
-// FormatHours shows hours like the Stats tab: "45m" under an hour, "2.5h"
-// from an hour on, "0m" for none.
-func FormatHours(h float64) string {
-	min := int(math.Round(h * 60))
-	if min <= 0 {
-		return "0m"
+// indexOf is the position of the user in rows, or -1.
+func indexOf(rows []Row, userID string) int {
+	for i, r := range rows {
+		if r.UserID == userID {
+			return i
+		}
 	}
-	if min < 60 {
-		return fmt.Sprintf("%dm", min)
-	}
-	return fmt.Sprintf("%.1fh", h)
+	return -1
 }
+
+// FormatHours shows hours like the Stats tab: "45m" under an hour, "2.5h"
+// from an hour on, "0m" for none; whole hours from 100 on.
+func FormatHours(h float64) string { return profile.FormatHours(h) }
 
 // FormatFor shows a running timer's length: "1h 20m", "12m", "<1m".
 func FormatFor(d time.Duration) string {
@@ -180,16 +160,4 @@ func FormatFor(d time.Duration) string {
 
 // CleanName drops control characters (such as terminal escape sequences)
 // from a name another person chose, and trims it.
-func CleanName(s string) string {
-	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, s)
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return "Someone"
-	}
-	return s
-}
+func CleanName(s string) string { return profile.CleanName(s) }

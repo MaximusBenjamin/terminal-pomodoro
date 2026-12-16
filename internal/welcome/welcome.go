@@ -776,7 +776,7 @@ func (m Model) viewChoose(w, compact int) string {
 	}
 	options := []struct{ label, key, desc string }{
 		{"Sign in", "s", "I already have an account."},
-		{"Create an account", "c", "Free. Your hours on your phone too. Everyone with an account sees your hours on the board."},
+		{"Create an account", "c", "Free. Your hours on your phone too. Everyone with an account sees your profile: hours, subjects, sessions."},
 		{"Use offline", "o", "No account. Hours stay on this computer; sign in any time."},
 	}
 	if m.fromOffline {

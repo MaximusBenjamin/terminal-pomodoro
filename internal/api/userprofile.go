@@ -1,0 +1,88 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"time"
+)
+
+// UserProfile is one person's profile (user_profile()): what everyone with
+// an account can see of them. Never their daily goal or streak settings.
+// Day keys ("2026-12-15") are effective days (4:00 start) in the person's
+// own time zone.
+type UserProfile struct {
+	UserID        string             `json:"user_id"`
+	DisplayName   string             `json:"display_name"`
+	IsMe          bool               `json:"is_me"`
+	JoinedAt      time.Time          `json:"joined_at"`
+	TodayKey      string             `json:"today_key"`
+	TotalHours    float64            `json:"total_hours"`
+	SessionCount  int                `json:"session_count"`
+	DaysStudied   int                `json:"days_studied"`
+	FirstDay      string             `json:"first_day"`
+	CurrentStreak int                `json:"current_streak"`
+	BestStreak    int                `json:"best_streak"`
+	BestDay       *ProfileDay        `json:"best_day"`
+	Days          map[string]float64 `json:"days"` // since their first session
+	Subjects      []ProfileSubject   `json:"subjects"`
+	// ByHour holds all-time hours by the hour sessions started, 0-23, on
+	// the person's own clock.
+	ByHour []float64        `json:"by_hour"`
+	Recent []ProfileSession `json:"recent"`
+	// Set while their timer runs.
+	StudyingSince   *time.Time `json:"studying_since"`
+	StudyingSubject string     `json:"studying_subject"`
+	StudyingColor   string     `json:"studying_color"`
+	// Set while their timer is paused: how long it ran.
+	PausedSeconds *int   `json:"paused_seconds"`
+	PausedSubject string `json:"paused_subject"`
+	PausedColor   string `json:"paused_color"`
+}
+
+// ProfileDay is one day and its hours.
+type ProfileDay struct {
+	Day   string  `json:"day"`
+	Hours float64 `json:"hours"`
+}
+
+// ProfileSubject is one subject's hours: all time, the last 7 days and the
+// last 30 days (today included).
+type ProfileSubject struct {
+	Name       string  `json:"name"`
+	Color      string  `json:"color"`
+	Archived   bool    `json:"archived"`
+	Hours      float64 `json:"hours"`
+	WeekHours  float64 `json:"week_hours"`
+	MonthHours float64 `json:"month_hours"`
+	Sessions   int     `json:"sessions"`
+	LastDay    string  `json:"last_day"`
+}
+
+// ProfileSession is one of the latest sessions. Start is the person's own
+// wall clock ("2026-12-16T09:12"); Day its effective day.
+type ProfileSession struct {
+	Subject string `json:"subject"`
+	Color   string `json:"color"`
+	Start   string `json:"start"`
+	Day     string `json:"day"`
+	Seconds int    `json:"seconds"`
+}
+
+// ErrNoProfile means the person is not listed (gone, or never set up).
+var ErrNoProfile = fmt.Errorf("this person is no longer on tpom")
+
+// UserProfile reads one person's profile.
+func (c *Client) UserProfile(userID string) (UserProfile, error) {
+	data, err := c.rpc("user_profile", map[string]interface{}{"p_user": userID})
+	if err != nil {
+		return UserProfile{}, rpcError(err)
+	}
+	if string(data) == "null" || len(data) == 0 {
+		return UserProfile{}, ErrNoProfile
+	}
+	var p UserProfile
+	if err := json.Unmarshal(data, &p); err != nil {
+		return UserProfile{}, fmt.Errorf("decoding profile: %w", err)
+	}
+	return p, nil
+}

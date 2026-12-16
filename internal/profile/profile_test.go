@@ -1,0 +1,169 @@
+package profile
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
+	"github.com/charmbracelet/lipgloss"
+)
+
+// 2026-12-16 is a Wednesday.
+var now = time.Date(2026, 12, 16, 17, 0, 0, 0, time.UTC)
+
+func tp(t time.Time) *time.Time { return &t }
+
+func sample() api.UserProfile {
+	days := map[string]float64{}
+	d := time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC)
+	for i := 0; d.Before(time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)); i, d = i+1, d.AddDate(0, 0, 1) {
+		if i%3 != 0 {
+			days[d.Format(DayKey)] = float64(i%5) * 0.7
+		}
+	}
+	byHour := make([]float64, 24)
+	byHour[21], byHour[22], byHour[23] = 40, 50, 30
+	byHour[9] = 5
+	return api.UserProfile{
+		UserID: "u1", DisplayName: "Mei", TodayKey: "2026-12-16", JoinedAt: time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC),
+		TotalHours: 125, SessionCount: 210, DaysStudied: 180, FirstDay: "2026-03-03",
+		CurrentStreak: 5, BestStreak: 31, BestDay: &api.ProfileDay{Day: "2026-09-10", Hours: 5.8},
+		Days: days, ByHour: byHour,
+		Subjects: []api.ProfileSubject{
+			{Name: "algorithms", Color: "#ff9e64", Hours: 60, WeekHours: 3, MonthHours: 9},
+			{Name: "linear algebra", Color: "#bb9af7", Hours: 40, MonthHours: 12},
+			{Name: "a really long subject name for testing", Color: "nonsense", Hours: 20},
+			{Name: "latin", Color: "#f7768e", Hours: 5, Archived: true},
+		},
+		Recent: []api.ProfileSession{
+			{Subject: "algorithms", Color: "#ff9e64", Start: "2026-12-16T21:16", Day: "2026-12-16", Seconds: 3902},
+			{Subject: "linear algebra", Color: "#bb9af7", Start: "2026-12-16T01:48", Day: "2026-12-15", Seconds: 6161},
+			{Subject: "algorithms", Color: "#ff9e64", Start: "2026-12-01T09:00", Day: "2026-12-01", Seconds: 60},
+		},
+		StudyingSince: tp(now.Add(-80 * time.Minute)), StudyingSubject: "algorithms",
+	}
+}
+
+func TestLevels(t *testing.T) {
+	for _, c := range []struct {
+		h     float64
+		n     int
+		title string
+	}{{0, 1, "Novice"}, {4.9, 1, "Novice"}, {5, 2, "Novice"}, {50, 5, "Apprentice"}, {225, 10, "Scholar"}, {950, 20, "Master"}, {2175, 30, "Legend"}} {
+		l := LevelFor(c.h)
+		if l.N != c.n || l.Title != c.title {
+			t.Errorf("LevelFor(%v) = %d %s, want %d %s", c.h, l.N, l.Title, c.n, c.title)
+		}
+		if c.h < l.From || c.h >= l.Next {
+			t.Errorf("LevelFor(%v): %v not in [%v, %v)", c.h, c.h, l.From, l.Next)
+		}
+	}
+	if p := LevelFor(10).Progress(10); p != 0.5 {
+		t.Errorf("progress at 10h = %v, want 0.5 (level 2 is 5h to 15h)", p)
+	}
+}
+
+func TestLiveTimeCountsInTotalAndToday(t *testing.T) {
+	p := WithLive(sample(), now)
+	if p.TotalHours < 126.33 || p.TotalHours > 126.34 {
+		t.Errorf("total = %v, want 125 + 1h20m", p.TotalHours)
+	}
+	if s := sample(); p.Days["2026-12-16"]-s.Days["2026-12-16"] < 1.33 {
+		t.Errorf("today did not get the running time")
+	}
+	if s := sample(); s.Days["2026-12-16"] == p.Days["2026-12-16"] {
+		t.Errorf("WithLive changed the original map")
+	}
+}
+
+func TestPeakAndBadges(t *testing.T) {
+	p := sample()
+	start, share, ok := Peak(p.ByHour)
+	if !ok || start != 21 || share < 0.9 {
+		t.Errorf("peak = %d %.2f %v, want 21:00, over 90%%", start, share, ok)
+	}
+	var names []string
+	for _, b := range Badges(p, Today(p, now)) {
+		names = append(names, b.Name)
+	}
+	got := strings.Join(names, ",")
+	for _, want := range []string{"100h club", "30 days in a row", "5-hour day", "Night owl", "Polymath"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("badges %q lack %q", got, want)
+		}
+	}
+	if s, ok := TopSubject(p); !ok || s.Name != "linear algebra" {
+		t.Errorf("top subject = %q, want linear algebra (most this month)", s.Name)
+	}
+}
+
+func TestProfileFitsEverySize(t *testing.T) {
+	for _, p := range []api.UserProfile{sample(), {DisplayName: "Lea", TodayKey: "2026-12-16"}} {
+		for w := 30; w <= 200; w += 7 {
+			for _, h := range []int{8, 18, 28, 39} {
+				out, maxScroll := Render(Screen{Profile: p, Now: now, Width: w, Height: h, Hint: "esc back", Scroll: 1000})
+				lines := strings.Split(out, "\n")
+				if len(lines) != h {
+					t.Fatalf("%dx%d: %d lines", w, h, len(lines))
+				}
+				for _, l := range lines {
+					if lipgloss.Width(l) > w {
+						t.Fatalf("%dx%d: line %q is %d wide", w, h, l, lipgloss.Width(l))
+					}
+				}
+				if maxScroll < 0 {
+					t.Fatalf("negative scroll")
+				}
+			}
+		}
+	}
+}
+
+func TestProfileShowsWhatTheWidgetShows(t *testing.T) {
+	for _, w := range []int{72, 112, 162} {
+		out, _ := Render(Screen{Profile: sample(), Now: now, Width: w, Height: 200, Hint: "esc back"})
+		for _, s := range []string{"Mei", "Lv ", "all time", "today", "this week", "streak",
+			"● studying algorithms · 1h 20m", "This week", "Mon", "Wed",
+			"Subjects", "algorithms", "linear algebra", "Activity", "since 3 Mar 2026", "180 days studied",
+			"When", "mostly 21:00–00:00", "Recent sessions", "their time", "1h 05m"} {
+			if !strings.Contains(out, s) {
+				t.Errorf("width %d: profile lacks %q:\n%s", w, s, out)
+			}
+		}
+		if strings.Contains(strings.ToLower(out), "goal") {
+			t.Errorf("width %d: a profile never shows a goal:\n%s", w, out)
+		}
+	}
+}
+
+func TestPausedAndEmptyProfiles(t *testing.T) {
+	p := sample()
+	p.StudyingSince = nil
+	secs := 1500
+	p.PausedSeconds, p.PausedSubject = &secs, "law"
+	out, _ := Render(Screen{Profile: p, Now: now, Width: 100, Height: 60})
+	if !strings.Contains(out, "paused law · 25m") {
+		t.Errorf("paused row missing:\n%s", out)
+	}
+	empty, _ := Render(Screen{Profile: api.UserProfile{DisplayName: "Lea", TodayKey: "2026-12-16"}, Now: now, Width: 100, Height: 60})
+	for _, s := range []string{"Lea", "Lv 1 Novice", "No study days yet.", "No sessions yet."} {
+		if !strings.Contains(empty, s) {
+			t.Errorf("empty profile lacks %q:\n%s", s, empty)
+		}
+	}
+}
+
+func TestHeatmapStartsAtTheFirstDay(t *testing.T) {
+	p := sample()
+	today := Today(p, now)
+	lines := heatmap(p, today, 53)
+	// 3 March 2026 is in the week of Monday 2 March: 42 weeks to this one.
+	if got, want := lipgloss.Width(lines[2]), heatW(42)-1; got != want {
+		t.Errorf("heatmap row is %d wide, want %d (42 weeks)", got, want)
+	}
+	short := heatmap(p, today, 10)
+	if !strings.Contains(short[0], "last 10 weeks shown") {
+		t.Errorf("clipped heatmap should say so: %q", short[0])
+	}
+}
