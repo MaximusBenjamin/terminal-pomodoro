@@ -209,6 +209,14 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	case noticeMsg:
 		m.busy = false
 		m.notice, m.noticeAt = msg.text, m.now()
+		if msg.retry != noInput {
+			// Let them fix what they typed instead of typing it again.
+			m = m.startInput(msg.retry)
+			m.notice, m.noticeAt = msg.text, m.now()
+			m.input.SetValue(msg.typed)
+			m.input.CursorEnd()
+			return m, textinput.Blink
+		}
 
 	case clockMsg:
 		if m.notice != "" && m.now().Sub(m.noticeAt) > noticeFor {
@@ -299,7 +307,7 @@ func (m Model) answerLeave(msg tea.KeyMsg) (Model, tea.Cmd) {
 	}
 	return m, func() tea.Msg {
 		if err := c.LeaveGroup(g.ID); err != nil {
-			return noticeMsg{"Could not leave " + CleanName(g.Name) + ": " + api.Reason(err)}
+			return noticeMsg{text: "Could not leave " + CleanName(g.Name) + ": " + api.Reason(err)}
 		}
 		gs, err := c.MyGroups()
 		return groupsLoadedMsg{groups: gs, err: err, selectID: next,
@@ -313,7 +321,7 @@ func (m Model) toggleLive(g api.Group) tea.Cmd {
 	on := !g.ShareLive
 	return func() tea.Msg {
 		if err := c.SetMySharing(g.ID, map[string]bool{"share_live": on}); err != nil {
-			return noticeMsg{"Could not change what you share: " + api.Reason(err)}
+			return noticeMsg{text: "Could not change what you share: " + api.Reason(err)}
 		}
 		gs, err := c.MyGroups()
 		notice := CleanName(g.Name) + " no longer sees when you are studying. It still sees your hours."
@@ -375,7 +383,7 @@ func (m Model) submit(mode inputMode, text string) tea.Cmd {
 		if mode == createInput {
 			g, err := c.CreateGroup(text)
 			if err != nil {
-				return noticeMsg{"Could not create the group: " + api.Reason(err)}
+				return noticeMsg{text: "Could not create the group: " + api.Reason(err) + ".", retry: createInput, typed: text}
 			}
 			gs, err := c.MyGroups()
 			return groupsLoadedMsg{groups: gs, err: err, selectID: g.ID,
@@ -386,7 +394,7 @@ func (m Model) submit(mode inputMode, text string) tea.Cmd {
 			if reason == "unknown code" {
 				reason = "no group has this code. Codes look like ab12-cd34-ef56; ask the friend who made the group"
 			}
-			return noticeMsg{fmt.Sprintf("Could not join with %q: %s", text, reason)}
+			return noticeMsg{text: fmt.Sprintf("Could not join with %q: %s.", text, reason), retry: joinInput, typed: text}
 		}
 		gs, err := c.MyGroups()
 		sel, name := "", ""
@@ -397,11 +405,18 @@ func (m Model) submit(mode inputMode, text string) tea.Cmd {
 		}
 		notice := "You are already in that group."
 		if sel != "" {
-			notice = "Joined " + name + "."
+			// A new membership shares "studying now": say so, so someone who
+			// hid it before leaving is not shown again unawares.
+			notice = "Joined " + name + ". It sees your hours and when you are studying now; press s to hide that."
 		}
 		return groupsLoadedMsg{groups: gs, err: err, selectID: sel, notice: notice}
 	}
 }
 
-// noticeMsg reports a failed create or join without touching the groups.
-type noticeMsg struct{ text string }
+// noticeMsg reports a failed request without touching the groups. retry
+// reopens the text field with what was typed.
+type noticeMsg struct {
+	text  string
+	retry inputMode
+	typed string
+}

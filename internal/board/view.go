@@ -91,10 +91,14 @@ func (m Model) footer(w int) []string {
 		if m.mode == joinInput {
 			label, action = "Join code: ", "join"
 		}
-		return []string{
-			common.AccentStyle.Render(label) + m.inputView(w-lipgloss.Width(label)),
-			strings.Join(flow([]string{help("enter", action), help("esc", "cancel")}, "   ", w), "\n"),
+		var lines []string
+		if m.notice != "" {
+			lines = flow(wordsStyled(m.notice, errStyle), " ", w)
 		}
+		return append(lines,
+			common.AccentStyle.Render(label)+m.inputView(w-lipgloss.Width(label)),
+			strings.Join(flow([]string{help("enter", action), help("esc", "cancel")}, "   ", w), "\n"),
+		)
 	case m.busy:
 		return []string{muted.Render("Working...")}
 	case m.notice != "":
@@ -241,10 +245,10 @@ func (m Model) viewBoard(w int) string {
 func (m Model) sharing(g api.Group, w int) []string {
 	var words []string
 	if g.ShareLive {
-		words = append(wordsStyled("This group sees your hours and when you are", muted), liveStyle.Render("studying"), liveStyle.Render("now."))
-		words = append(words, help("s", "hide that"))
+		words = append(wordsStyled("This group sees your hours per day and when you are", muted), liveStyle.Render("studying"), liveStyle.Render("now."))
+		words = append(words, help("s", "hide studying now"))
 	} else {
-		words = append(wordsStyled("This group sees your hours, not when you are studying now.", muted), help("s", "show it"))
+		words = append(wordsStyled("This group sees your hours per day, not when you are studying now.", muted), help("s", "show studying now"))
 	}
 	lines := flow(words, " ", w)
 	if g.PublicSlug != nil && g.SharePublic {
@@ -269,7 +273,7 @@ func (m Model) leaveQuestion(g api.Group, w int) []string {
 func legendFor(l layout, w int) []string {
 	items := []string{common.AccentStyle.Render("▾") + muted.Render(" ranked column")}
 	if l.live {
-		items = append(items, liveStyle.Render("●")+muted.Render(" studying now"))
+		items = append(items, liveStyle.Render("●")+muted.Render(" studying now (counted in the hours)"))
 	}
 	if l.barW > 0 {
 		items = append(items, muted.Render("bars: hours next to the top"))
@@ -370,6 +374,7 @@ func planLayout(rows []Row, w int) layout {
 		}
 	}
 	for _, step := range []func(*layout){
+		shortenNames(16),
 		func(l *layout) { l.streak = false },
 		shortenNames(12),
 		func(l *layout) { l.hoursW = 7 },
@@ -457,6 +462,10 @@ func renderTable(rows []Row, p Period, w, maxLines int) string {
 	}
 	if l.days {
 		h += "  " + headStyle.Render("M T W T F S S")
+	}
+	if l.live && !l.liveLong {
+		// The times alone ("1h 20m") need a heading.
+		h += "  " + headStyle.Render("Now")
 	}
 	lines := []string{h}
 
@@ -555,10 +564,6 @@ func weekCells(r Row) string {
 // or just "1h 20m" when narrow.
 func liveLabel(d time.Duration, long bool) string {
 	switch {
-	case d < time.Minute && long:
-		return "started studying"
-	case d < time.Minute:
-		return "now"
 	case long:
 		return "studying " + FormatFor(d)
 	}

@@ -114,6 +114,14 @@ func BuildRows(members []api.BoardMember, p Period, now time.Time) []Row {
 		if m.StudyingSince != nil {
 			r.Studying = true
 			r.For = max(0, now.Sub(*m.StudyingSince))
+			// The running session counts already, so "studying 1h 20m"
+			// never sits next to "0m" today.
+			h := r.For.Hours()
+			r.Today += h
+			r.Week += h
+			if r.WeekDays[(int(today.Weekday())+6)%7] >= 0 {
+				r.WeekDays[(int(today.Weekday())+6)%7] += h
+			}
 		}
 		rows = append(rows, r)
 	}

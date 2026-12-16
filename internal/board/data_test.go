@@ -79,9 +79,9 @@ func TestRankingTiesAndOrder(t *testing.T) {
 		ranks = append(ranks, r.Rank)
 	}
 	if strings.Join(names, ",") != "Ben,dana,Cleo,Ava" {
-		t.Errorf("order = %v, want Ben, then the tie with the one studying first, then Ava", names)
+		t.Errorf("order = %v, want Ben, then dana (her running 10 minutes count), Cleo, Ava", names)
 	}
-	if want := []int{1, 2, 2, 4}; !equalInts(ranks, want) {
+	if want := []int{1, 2, 3, 4}; !equalInts(ranks, want) {
 		t.Errorf("ranks = %v, want %v", ranks, want)
 	}
 }
@@ -176,7 +176,7 @@ func TestTableFitsEveryWidth(t *testing.T) {
 			}
 		}
 	}
-	if got := liveLabel(20*time.Second, true); got != "started studying" {
+	if got := liveLabel(20*time.Second, true); got != "studying <1m" {
 		t.Errorf("liveLabel = %q", got)
 	}
 	if got := fitName(Row{Name: "Alex", IsMe: true}, 10); got != "Alex (you)" {

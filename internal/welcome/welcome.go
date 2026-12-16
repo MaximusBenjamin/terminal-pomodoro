@@ -95,6 +95,7 @@ type Model struct {
 	questions []question
 	q         int
 	input     textinput.Model
+	def       string // the current question's default: enter on an empty field takes it
 	answers   setup.Answers
 
 	err     string
@@ -113,6 +114,14 @@ func New(d Deps, fromOffline bool) Model {
 	return m
 }
 
+// NewSetup returns only the setup questions, for an account that is signed
+// in (with tpom login or register) but not set up yet.
+func NewSetup(d Deps, c Client) Model {
+	m := New(d, false)
+	m.client, m.screen, m.busy = c, loadingScreen, true
+	return m
+}
+
 // Outcome reports how the screen ended, once the program has quit.
 func (m Model) Outcome() Outcome { return m.outcome }
 
@@ -123,7 +132,12 @@ func (m Model) Client() Client { return m.client }
 // the account.
 func (m Model) Notice() string { return m.notice }
 
-func (m Model) Init() tea.Cmd { return nil }
+func (m Model) Init() tea.Cmd {
+	if m.screen == loadingScreen && m.client != nil {
+		return loadProfile(m.client)
+	}
+	return nil
+}
 
 // --- messages from the work done in the background ---
 
@@ -261,7 +275,14 @@ func (m Model) updateChoose(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.choose(offline)
 	case "enter":
 		return m.choose(m.cursor)
-	case "q", "esc":
+	case "esc":
+		// Back to the app when signing in from offline; on a first run
+		// there is nothing to go back to, and esc must not quit by surprise.
+		if m.fromOffline {
+			m.outcome = KeepOffline
+			return m, tea.Quit
+		}
+	case "q":
 		m.outcome = Quit
 		if m.fromOffline {
 			m.outcome = KeepOffline
@@ -291,10 +312,8 @@ func (m Model) choose(c choice) (tea.Model, tea.Cmd) {
 		m.fields = append(m.fields, newField("", true))
 	}
 	m.fields[0].SetValue(email)
+	m.fields[0].CursorEnd()
 	m.focus = 0
-	if email != "" {
-		m.focus = 1
-	}
 	return m, m.focusField()
 }
 
@@ -336,6 +355,10 @@ func (m Model) updateCreds(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.focus = (m.focus + len(m.fields) - 1) % len(m.fields)
 		return m, m.focusField()
 	case "enter":
+		if m.focus == 0 && !looksLikeEmail(strings.TrimSpace(m.fields[0].Value())) {
+			m.err = "Enter your email address, like name@example.com."
+			return m, nil
+		}
 		if m.focus < len(m.fields)-1 && strings.TrimSpace(m.fields[m.focus].Value()) != "" {
 			m.focus++
 			return m, m.focusField()
@@ -467,25 +490,30 @@ func (m *Model) ask() tea.Cmd {
 	in := textinput.New()
 	in.Prompt = "› "
 	in.CharLimit = 200
+	// A known answer shows as the grey placeholder, so typing replaces it
+	// and enter keeps it.
+	m.def = ""
 	switch m.questions[m.q] {
 	case askName:
-		in.SetValue(m.answers.Name)
+		m.def = m.answers.Name
 		in.Placeholder = "your name"
 		in.CharLimit = 24
 	case askSubjects:
 		in.SetValue(strings.Join(m.answers.Subjects, ", "))
 		in.Placeholder = "maths, biology"
 	case askGoal:
-		in.SetValue(strings.TrimSuffix(fmt.Sprintf("%g", float64(m.answers.GoalMinutes)/60), ".0"))
-		in.Placeholder = "4"
+		m.def = strings.TrimSuffix(fmt.Sprintf("%g", float64(m.answers.GoalMinutes)/60), ".0")
 		in.CharLimit = 5
 	case askTimezone:
-		in.SetValue(m.answers.Timezone)
+		m.def = m.answers.Timezone
 		in.Placeholder = "Europe/Amsterdam"
 		in.CharLimit = 60
 	case askCode:
 		in.Placeholder = "xxxx-xxxx-xxxx (optional)"
 		in.CharLimit = 20
+	}
+	if m.def != "" {
+		in.Placeholder = m.def
 	}
 	in.CursorEnd()
 	in.Focus()
@@ -518,6 +546,9 @@ func (m Model) updateSetup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // answer checks the current answer and moves on.
 func (m Model) answer() (tea.Model, tea.Cmd) {
 	v := strings.TrimSpace(m.input.Value())
+	if v == "" {
+		v = m.def
+	}
 	switch m.questions[m.q] {
 	case askName:
 		if n := len([]rune(v)); n < 1 || n > 24 {
@@ -599,7 +630,7 @@ func (m Model) View() string {
 	var body string
 	switch m.screen {
 	case chooseScreen:
-		body = m.viewChoose(w)
+		body = m.viewChoose(w, 0)
 	case credsScreen:
 		body = m.viewCreds(w)
 	case loadingScreen:
@@ -614,7 +645,13 @@ func (m Model) View() string {
 	case setupScreen:
 		body = m.viewSetup(w)
 	}
-	body = lipgloss.NewStyle().Width(w).Render(body)
+	avail := max(1, m.height-4)
+	// A short window: first the gaps between the options go, then the
+	// introduction.
+	for level := 1; m.screen == chooseScreen && level <= 2 && lipgloss.Height(body) > avail; level++ {
+		body = m.viewChoose(w, level)
+	}
+	body = lipgloss.NewStyle().Width(w).MaxHeight(avail).Render(body)
 	inner := lipgloss.Place(max(0, m.width-6), max(0, m.height-4), lipgloss.Center, lipgloss.Center, body)
 	return common.PanelStyle.Width(max(0, m.width-2)).Height(max(0, m.height-2)).Render(inner)
 }
@@ -624,18 +661,40 @@ func wrap(text string, w int, st lipgloss.Style) string {
 	return st.Width(w).Render(text)
 }
 
-func (m Model) viewChoose(w int) string {
+// keyHelp lays out key hints on as few lines as fit in w, never splitting one.
+func keyHelp(items []string, w int) string {
+	var lines []string
+	cur := ""
+	for _, it := range items {
+		switch {
+		case cur == "":
+			cur = it
+		case lipgloss.Width(cur+"   "+it) <= w:
+			cur += "   " + it
+		default:
+			lines = append(lines, cur)
+			cur = it
+		}
+	}
+	return strings.Join(append(lines, cur), "\n")
+}
+
+// viewChoose is the first screen; compact 1 drops the gaps between the
+// options, 2 also the introduction.
+func (m Model) viewChoose(w, compact int) string {
 	var b strings.Builder
 	b.WriteString(titleStyle.Render("tpom") + "\n\n")
-	if m.fromOffline {
-		b.WriteString(wrap("Sign in to study with friends and use tpom on your phone too. What you studied offline on this computer moves to your account.", w, lipgloss.NewStyle()) + "\n\n")
-	} else {
-		b.WriteString(wrap("A focus timer for studying: it tracks your hours per subject, and you can see your friends' hours too.", w, lipgloss.NewStyle()) + "\n\n")
+	if compact < 2 {
+		if m.fromOffline {
+			b.WriteString(wrap("Sign in to study with friends and use tpom on your phone too. What you studied offline on this computer moves to your account.", w, lipgloss.NewStyle()) + "\n\n")
+		} else {
+			b.WriteString(wrap("A focus timer for studying: it tracks your hours per subject, and you can see your friends' hours too.", w, lipgloss.NewStyle()) + "\n\n")
+		}
 	}
 	options := []struct{ label, key, desc string }{
 		{"Sign in", "s", "I already have an account."},
-		{"Create an account", "c", "Free. Keeps your hours safe, on your phone too, and lets you study with friends."},
-		{"Use offline", "o", "No account. Your hours stay on this computer; you can sign in later."},
+		{"Create an account", "c", "Free. Your hours on your phone too, and study with friends."},
+		{"Use offline", "o", "No account. Hours stay on this computer; sign in any time."},
 	}
 	if m.fromOffline {
 		options[2] = struct{ label, key, desc string }{"Keep using offline", "o", "Back to the timer."}
@@ -647,7 +706,7 @@ func (m Model) viewChoose(w int) string {
 		}
 		b.WriteString(marker + label + "  " + common.HelpKeyStyle.Render(o.key) + "\n")
 		b.WriteString(lipgloss.NewStyle().PaddingLeft(2).Render(wrap(o.desc, w-2, muted)) + "\n")
-		if i < len(options)-1 {
+		if i < len(options)-1 && compact == 0 {
 			b.WriteString("\n")
 		}
 	}
@@ -655,7 +714,7 @@ func (m Model) viewChoose(w int) string {
 	if m.fromOffline {
 		quit = "back"
 	}
-	b.WriteString("\n" + strings.Join([]string{help("↑/↓", "choose"), help("enter", "select"), help("q", quit)}, "   "))
+	b.WriteString("\n" + keyHelp([]string{help("↑/↓", "choose"), help("enter", "select"), help("q", quit)}, w))
 	return b.String()
 }
 
@@ -689,7 +748,7 @@ func (m Model) viewCreds(w int) string {
 	if m.mode == register {
 		action = "create account"
 	}
-	b.WriteString("\n" + strings.Join([]string{help("enter", "next / "+action), help("tab", "next field"), help("esc", "back")}, "   "))
+	b.WriteString("\n" + keyHelp([]string{help("enter", "next / "+action), help("tab", "next field"), help("esc", "back")}, w))
 	return b.String()
 }
 
@@ -719,6 +778,9 @@ func (m Model) viewSetup(w int) string {
 		q, hint = "Friends group code", "If a friend gave you a code, enter it to join their group. Otherwise leave it empty: you can create or join one later in the Board tab."
 	}
 	b.WriteString(lipgloss.NewStyle().Bold(true).Render(q) + "\n")
+	if m.def != "" {
+		hint += " Enter keeps " + m.def + "."
+	}
 	b.WriteString(wrap(hint, w, muted) + "\n\n")
 	in := m.input
 	in.Width = max(10, w-4)
@@ -740,6 +802,7 @@ func (m Model) viewSetup(w int) string {
 	if m.q > 0 || m.offline {
 		keys = append(keys, help("esc", "back"))
 	}
-	b.WriteString("\n" + strings.Join(keys, "   "))
+	keys = append(keys, help("ctrl+c", "quit"))
+	b.WriteString("\n" + keyHelp(keys, w))
 	return b.String()
 }

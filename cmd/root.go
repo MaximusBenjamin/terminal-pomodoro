@@ -3,9 +3,11 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/app"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/board"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/setup"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/welcome"
 	tea "github.com/charmbracelet/bubbletea"
@@ -48,13 +50,20 @@ func runApp() error {
 					notice = n
 				}
 			}
-			// Set up with `tpom register` or on another device: ask the
-			// setup questions before the app. Skipped when the settings
-			// cannot be read.
+			// Signed up with `tpom register`, or set up nowhere yet: the
+			// setup questions first. Skipped when the settings cannot be
+			// read.
 			if setup.Needed(c) {
-				if err := setup.Run(c, os.Stdin, os.Stdout); err != nil {
-					return fmt.Errorf("setup: %w", err)
+				p := tea.NewProgram(welcome.NewSetup(welcomeDeps(), c), tea.WithAltScreen())
+				final, err := p.Run()
+				if err != nil {
+					return err
 				}
+				w := final.(welcome.Model)
+				if w.Outcome() != welcome.Ready {
+					return nil
+				}
+				notice = strings.TrimSpace(notice + " " + w.Notice())
 			}
 		case api.HasOfflineData() && !wantSignIn:
 			if c, err = api.NewOfflineClient(); err != nil {
@@ -100,7 +109,17 @@ func runApp() error {
 // runWelcome shows the welcome screen: sign in, create an account or use
 // tpom offline, then the setup questions.
 func runWelcome(fromOffline bool) (welcome.Model, error) {
-	deps := welcome.Deps{
+	p := tea.NewProgram(welcome.New(welcomeDeps(), fromOffline), tea.WithAltScreen())
+	final, err := p.Run()
+	if err != nil {
+		return welcome.Model{}, err
+	}
+	return final.(welcome.Model), nil
+}
+
+// welcomeDeps connects the welcome screen to the account and the offline file.
+func welcomeDeps() welcome.Deps {
+	return welcome.Deps{
 		Login:    api.Login,
 		Register: api.Register,
 		SignedIn: func(tok api.AuthToken) (welcome.Client, string, error) {
@@ -124,12 +143,6 @@ func runWelcome(fromOffline bool) (welcome.Model, error) {
 		},
 		Offline: func() (welcome.Client, error) { return api.NewOfflineClient() },
 	}
-	p := tea.NewProgram(welcome.New(deps, fromOffline), tea.WithAltScreen())
-	final, err := p.Run()
-	if err != nil {
-		return welcome.Model{}, err
-	}
-	return final.(welcome.Model), nil
 }
 
 // moveOfflineData adds what was studied offline on this computer to the
@@ -142,7 +155,10 @@ func moveOfflineData(c *api.Client) (string, error) {
 	if sum.Sessions == 0 {
 		return "", nil
 	}
-	return fmt.Sprintf("Your %d offline %s (%.1fh) are now in your account.", sum.Sessions, plural(sum.Sessions, "session", "sessions"), sum.Hours), nil
+	if sum.Sessions == 1 {
+		return fmt.Sprintf("Your offline session (%s) is now in your account.", board.FormatHours(sum.Hours)), nil
+	}
+	return fmt.Sprintf("Your %d offline sessions (%s) are now in your account.", sum.Sessions, board.FormatHours(sum.Hours)), nil
 }
 
 // reportOfflineMove moves offline data to the account just signed in to,

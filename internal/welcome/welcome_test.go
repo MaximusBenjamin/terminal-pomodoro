@@ -150,15 +150,14 @@ func TestRegisterChecksBeforeAsking(t *testing.T) {
 	m := keys(New(w.deps(), false), "c")
 	m = typeText(m, "not-an-email")
 	m = keys(m, "enter")
+	if !strings.Contains(m.View(), "email address") || m.focus != 0 {
+		t.Fatalf("bad email not caught at once:\n%s", m.View())
+	}
+	m.fields[0].SetValue("new@tpom.test")
+	m = keys(m, "enter")
 	m = typeText(m, "rightpass")
 	m = keys(m, "tab")
 	m = typeText(m, "rightpasz")
-	m = keys(m, "enter")
-	if !strings.Contains(m.View(), "email address") || w.logins != 0 {
-		t.Fatalf("bad email not caught:\n%s", m.View())
-	}
-	m.fields[0].SetValue("new@tpom.test")
-	m.focus = 2
 	m = keys(m, "enter")
 	if !strings.Contains(m.View(), "do not match") || w.logins != 0 {
 		t.Fatalf("mismatch not caught:\n%s", m.View())
@@ -246,6 +245,33 @@ func TestOfflineAsksOnlySubjectsAndGoal(t *testing.T) {
 	}
 }
 
+func TestEscOnTheFirstScreenDoesNotQuit(t *testing.T) {
+	m := keys(New(newWorld().deps(), false), "esc")
+	if m.outcome != Quit || m.screen != chooseScreen {
+		t.Fatalf("screen %d", m.screen)
+	}
+	m = keys(m, "c", "esc")
+	if m.screen != chooseScreen {
+		t.Fatalf("esc from the form should go back, screen %d", m.screen)
+	}
+}
+
+func TestDefaultsAreKeptWithEnterAndReplacedByTyping(t *testing.T) {
+	w := newWorld()
+	w.account.habits = nil
+	m := keys(New(w.deps(), false), "o")
+	m = typeText(m, "art")
+	m = keys(m, "enter")
+	if m.input.Value() != "" || !strings.Contains(m.View(), "keeps 4.") {
+		t.Fatalf("goal should start empty with 4 as default:\n%s", m.View())
+	}
+	m = typeText(m, "3")
+	m = keys(m, "enter")
+	if w.local.saved["daily_goal_minutes"] != 180 {
+		t.Errorf("goal saved %v, want 180", w.local.saved["daily_goal_minutes"])
+	}
+}
+
 func TestFromOfflineCanGoBack(t *testing.T) {
 	w := newWorld()
 	m := New(w.deps(), true)
@@ -264,7 +290,7 @@ func TestFriendlyAuthErrors(t *testing.T) {
 		"login failed: Email not confirmed":                        "Confirm your email",
 		"login request failed: dial tcp 1.2.3.4:443: no route":     "Could not reach",
 		"signup failed: Password should be at least 6 characters.": "at least 6",
-		"something odd":                                            "Could not sign in: something odd",
+		"something odd": "Could not sign in: something odd",
 	} {
 		if got := friendlyAuthError(errors.New(in), false); !strings.Contains(got, want) {
 			t.Errorf("%q -> %q, want %q", in, got, want)

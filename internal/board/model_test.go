@@ -142,7 +142,7 @@ func crew() *fakeClient {
 	return &fakeClient{
 		groups: []api.Group{{ID: "g1", Name: "Study Crew", JoinCode: "a1b2c3d4e5f6", Members: 2}},
 		boards: map[string][]api.BoardMember{"g1": {
-			{DisplayName: "Alex", IsMe: true, TodayKey: "2026-12-16", Days: map[string]float64{"2026-12-16": 1}},
+			{DisplayName: "Alex", IsMe: true, TodayKey: "2026-12-16", Days: map[string]float64{"2026-12-16": 2}},
 			{DisplayName: "Mei", TodayKey: "2026-12-16", Days: map[string]float64{"2026-12-15": 3},
 				StudyingSince: tp(now.Add(-80 * time.Minute))},
 		}},
@@ -168,7 +168,8 @@ func TestBoardShowsRankingAndWhoIsStudying(t *testing.T) {
 			t.Errorf("board lacks %q:\n%s", s, v)
 		}
 	}
-	// This week: Mei (3h) ranks above Alex (1h); today it is the other way.
+	// This week: Mei (3h and 1h20m running) ranks above Alex (2h); today
+	// it is the other way.
 	if strings.Index(v, "Mei") > strings.Index(v, "Alex (you)") {
 		t.Errorf("week: Mei should rank first:\n%s", v)
 	}
@@ -204,6 +205,10 @@ func TestJoinSelectsTheNewGroupAndReportsErrors(t *testing.T) {
 	if !strings.Contains(m.View(), `Could not join with "nope": no group has this code`) || m.selectedID() != "g1" {
 		t.Errorf("bad code: selected %q\n%s", m.selectedID(), m.View())
 	}
+	if !m.IsTyping() || m.input.Value() != "nope" {
+		t.Errorf("a bad code should stay in the field to fix: typing %v, %q", m.IsTyping(), m.input.Value())
+	}
+	m = run(m, key("esc"))
 	m = run(m, key("j"))
 	m = typeText(m, "x")
 	m = run(m, key("enter"))
@@ -241,7 +246,7 @@ func TestLoadErrorKeepsTheLastBoard(t *testing.T) {
 
 func TestNoticeFades(t *testing.T) {
 	m := newModel(crew())
-	m = run(m, noticeMsg{"Could not join: unknown code"})
+	m = run(m, noticeMsg{text: "Could not join: unknown code"})
 	m.now = func() time.Time { return now.Add(noticeFor + time.Second) }
 	m, _ = m.Update(clockMsg{})
 	if m.notice != "" {
@@ -275,7 +280,7 @@ func TestSharingIsShownAndToggles(t *testing.T) {
 	f := crew()
 	f.groups[0].ShareLive = true
 	m := newModel(f)
-	if !strings.Contains(m.View(), "sees your hours and when you are") {
+	if !strings.Contains(m.View(), "sees your hours per day and when you are") {
 		t.Fatalf("sharing not explained:\n%s", m.View())
 	}
 	m = run(m, key("s"))
