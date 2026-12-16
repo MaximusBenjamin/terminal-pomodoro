@@ -72,9 +72,28 @@ type Model struct {
 	// ..."); the next key press clears it.
 	notice string
 	// signIn is set when the app quit to show the sign-in screen; signOut
-	// when it quit to sign out.
-	signIn  bool
-	signOut bool
+	// when it quit to sign out; editProfile to change name, goal and time
+	// zone.
+	signIn      bool
+	signOut     bool
+	editProfile bool
+	// dropSession is set when the person chose to quit and lose the session
+	// in progress; any other way out (the window closed) saves it.
+	dropSession bool
+}
+
+// EditProfileRequested reports that the app quit to change name, goal and
+// time zone.
+func (m Model) EditProfileRequested() bool { return m.editProfile }
+
+// SessionToSave returns a session in progress or not yet saved that the
+// person did not choose to lose: the app ended some other way (the
+// terminal window was closed). The caller saves it.
+func (m Model) SessionToSave() (habitID, plannedMinutes, seconds int, start time.Time, ok bool) {
+	if m.dropSession {
+		return 0, 0, 0, time.Time{}, false
+	}
+	return m.timer.Unsaved()
 }
 
 // SetNotice shows a one-time message under the tab.
@@ -177,6 +196,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		return m, tea.Batch(cmds...)
 
+	case common.EditProfileRequestMsg:
+		if m.timer.IsActive() || m.timer.IsConfirming() {
+			m.settings.SetNotice("Stop the timer first: this restarts tpom.")
+			return m, nil
+		}
+		m.editProfile = true
+		return m, tea.Quit
+
 	case common.SignOutRequestMsg:
 		if m.timer.IsActive() || m.timer.IsConfirming() {
 			m.settings.SetNotice("Stop the timer first: signing out restarts tpom.")
@@ -200,6 +227,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.quitConfirm {
 			m.quitConfirm = false
 			if msg.String() == "y" || msg.String() == "ctrl+c" {
+				m.dropSession = true
 				return m, tea.Quit
 			}
 			return m, nil // any other key keeps the timer going
@@ -480,6 +508,21 @@ func (m Model) View() string {
 	}
 	if m.activeTab != common.TimerTab && m.timer.NeedsAnswer() {
 		tabParts = append(tabParts, common.OvertimeStyle.Render("   Still studying? See Timer"))
+	} else if m.activeTab != common.TimerTab && (m.timer.IsActive() || m.timer.IsConfirming()) {
+		// The timer keeps going on other tabs: show it, so it is not
+		// forgotten (or closed with the window).
+		label := "  ● studying " + m.timer.Clock()
+		if m.timer.IsConfirming() {
+			label = "  ● " + m.timer.Clock() + " not saved"
+		}
+		// It takes the place of the "← h  l →" hint, and closer tabs, if
+		// needed.
+		for _, parts := range [][]string{tabParts, render(2, false), render(1, false), render(0, false)} {
+			if lipgloss.Width(strings.Join(parts, "")+label) <= innerWidth {
+				tabParts = append(append([]string{}, parts...), common.SuccessStyle.Render(label))
+				break
+			}
+		}
 	}
 	tabBar := lipgloss.JoinHorizontal(lipgloss.Top, tabParts...)
 

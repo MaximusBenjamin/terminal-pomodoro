@@ -118,5 +118,9 @@ const (
 // SignInRequestMsg asks the app to open sign-in (tpom is used offline).
 type SignInRequestMsg struct{}
 
+// EditProfileRequestMsg asks the app to show the name, goal and time zone
+// questions again.
+type EditProfileRequestMsg struct{}
+
 // SignOutRequestMsg asks the app to sign out and show the first screen.
 type SignOutRequestMsg struct{}

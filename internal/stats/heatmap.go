@@ -152,7 +152,8 @@ func renderHalfYear(hoursMap map[string]float64, start, end, today time.Time) st
 		}
 	}
 
-	dayLabels := []string{" ", "M", " ", "W", " ", "F", " "}
+	// Rows run Monday (0) to Sunday (6).
+	dayLabels := []string{"M", " ", "W", " ", "F", " ", "S"}
 
 	var sb strings.Builder
 	sb.WriteString(common.MutedStyle.Render(monthRow))

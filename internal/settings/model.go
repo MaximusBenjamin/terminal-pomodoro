@@ -36,6 +36,7 @@ type Model struct {
 	notice    string
 	// confirmSignOut asks "Sign out?" after o.
 	confirmSignOut bool
+	profile        api.Profile
 }
 
 // IsConfirming reports whether Settings waits for an answer (sign out?).
@@ -89,6 +90,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		_ = Save(m.settings)
 
 	case ProfileLoadedMsg:
+		m.profile = msg.Profile
 		m.streakMin = msg.Profile.StreakMinMinutes
 		m.profileOK = true
 
@@ -116,6 +118,8 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			if !m.client.Offline() {
 				m.confirmSignOut = true
 			}
+		case "p":
+			return m, func() tea.Msg { return common.EditProfileRequestMsg{} }
 		case "+", "=":
 			if m.settings.LeewayDaysPerWeek < 7 {
 				m.settings.LeewayDaysPerWeek++
@@ -215,10 +219,28 @@ func (m Model) View() string {
 		add(0, indent.Render(accent.Render("Account  ")+m.client.Email()+"  "+helpEntry("o", "sign out")))
 	}
 	if m.confirmSignOut {
-		add(0, indent.Render(common.WarningStyle.Render("Sign out of "+m.client.Email()+"? Your hours stay in the account.")+"  "+helpEntry("y", "sign out")+" "+helpEntry("other key", "stay")))
+		add(0, indent.Render(common.WarningStyle.Render("Sign out of "+m.client.Email()+"? Your hours stay in the account.")))
+		add(0, indent.Render(helpEntry("y", "sign out")+"  "+helpEntry("other key", "stay")))
 	}
 	if m.notice != "" {
 		add(0, common.WarningStyle.Render("  "+m.notice))
+	}
+	goal := ""
+	if m.profileOK {
+		goal = strings.TrimSuffix(fmt.Sprintf("%.2f", float64(m.profile.DailyGoalMinutes)/60), "0")
+		goal = strings.TrimSuffix(strings.TrimSuffix(goal, "0"), ".") + "h a day"
+	}
+	if m.client.Offline() {
+		add(0, indent.Render(accent.Render("Daily goal  ")+goal+"  "+helpEntry("p", "change")))
+	} else {
+		var bits []string
+		if m.profile.DisplayName != nil {
+			bits = append(bits, *m.profile.DisplayName)
+		}
+		if goal != "" {
+			bits = append(bits, goal, m.profile.Timezone)
+		}
+		add(0, indent.Render(accent.Render("You  ")+strings.Join(bits, muted.Render(" · "))+"  "+helpEntry("p", "change")))
 	}
 	add(1, "")
 
@@ -248,7 +270,7 @@ func (m Model) View() string {
 	add(0, accent.Render("  Counts toward streak"))
 	explain("Only time on checked subjects counts toward the day's minimum.")
 
-	hints := helpEntry("-/+", "leeway") + "  " + helpEntry("[/]", "day minimum") + "  " +
+	hints := helpEntry("-/+", "leeway") + "  " + key.Render("[")+"/"+key.Render("]") + " " + common.HelpDescStyle.Render("day minimum") + "  " +
 		helpEntry("j/k", "select subject") + "  " + helpEntry("space", "toggle")
 	bottom := []string{"", indent.Render(hints)}
 	if m.lastErr != "" {

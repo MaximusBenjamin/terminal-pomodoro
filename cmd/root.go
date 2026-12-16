@@ -3,7 +3,10 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/app"
@@ -94,15 +97,43 @@ func runApp() error {
 		m.StartOn(tab)
 		notice, tab = "", common.TimerTab
 		p := tea.NewProgram(m, tea.WithAltScreen())
-		finalModel, err := p.Run()
-		if err != nil {
-			return err
-		}
+		// Closing the terminal window sends SIGHUP, which would end tpom at
+		// once. End the program instead, so a session in progress is saved
+		// below.
+		hup := make(chan os.Signal, 1)
+		signal.Notify(hup, syscall.SIGHUP)
+		go func() {
+			if _, ok := <-hup; ok {
+				p.Quit()
+			}
+		}()
+		finalModel, runErr := p.Run()
+		signal.Stop(hup)
+		close(hup)
 		am, _ := finalModel.(app.Model)
+		// A session the person did not choose to lose (the window closed,
+		// the program was killed) is saved, up to now.
+		if habit, planned, secs, start, ok := am.SessionToSave(); ok && secs >= 60 {
+			if start.IsZero() {
+				start = time.Now().Add(-time.Duration(secs) * time.Second)
+			}
+			_ = c.CreateSession(habit, planned, secs, max(0, secs-planned*60), secs >= planned*60, start)
+		}
 		// Bubble Tea does not flush pending commands after tea.Quit, so if the
 		// user quit mid-run, best-effort clear the published live_state here.
 		if am.TimerWasActive() {
 			_ = c.ClearLiveState()
+		}
+		if runErr != nil {
+			return runErr
+		}
+		if am.EditProfileRequested() {
+			p := tea.NewProgram(welcome.NewEdit(welcomeDeps(), c), tea.WithAltScreen())
+			if _, err := p.Run(); err != nil {
+				return err
+			}
+			tab = common.SettingsTab
+			continue
 		}
 		if am.SignOutRequested() {
 			if err := api.Logout(); err != nil {

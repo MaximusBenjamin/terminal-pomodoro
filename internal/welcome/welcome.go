@@ -107,6 +107,7 @@ type Model struct {
 	err      string
 	notice   string // shown on the setup screen, then handed to the app
 	greeting string // shown on the first screen
+	editing  bool   // changing name, goal and time zone (NewEdit)
 	busy     bool
 	outcome  Outcome
 }
@@ -131,6 +132,15 @@ func NewSetup(d Deps, c Client) Model {
 
 // SetNotice shows a message on the first screen, such as "Signed out".
 func (m *Model) SetNotice(text string) { m.greeting = text }
+
+// NewEdit returns the questions again (name, daily goal, time zone; the
+// goal alone offline), with the current answers as defaults, to change them
+// from Settings. Esc on the first one changes nothing.
+func NewEdit(d Deps, c Client) Model {
+	m := NewSetup(d, c)
+	m.editing = true
+	return m
+}
 
 // Outcome reports how the screen ended, once the program has quit.
 func (m Model) Outcome() Outcome { return m.outcome }
@@ -199,6 +209,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case profileLoadedMsg:
 		m.busy = false
+		if m.editing && msg.err == nil {
+			m.profile, m.habits = msg.profile, msg.habits
+			m.offline = m.client.Offline()
+			return m.startSetup(m.offline)
+		}
 		if msg.err != nil || msg.profile.SetupDone {
 			// Set up before (or the settings cannot be read): straight in.
 			m.outcome = Ready
@@ -484,12 +499,23 @@ func (m Model) startSetup(offline bool) (tea.Model, tea.Cmd) {
 	if !offline {
 		m.questions = append(m.questions, askTimezone, askCode)
 	}
+	if m.editing {
+		// Only what Settings cannot change itself; subjects are in Habits,
+		// groups on the Board.
+		var qs []question
+		for _, q := range m.questions {
+			if q != askSubjects && q != askCode {
+				qs = append(qs, q)
+			}
+		}
+		m.questions = qs
+	}
 	goal := m.profile.DailyGoalMinutes
 	if goal == 0 {
 		goal = 240
 	}
 	tz := setup.DetectTimezone()
-	if tz == "" {
+	if tz == "" || (m.editing && m.profile.Timezone != "") {
 		tz = m.profile.Timezone
 	}
 	name := ""
@@ -544,6 +570,10 @@ func (m Model) updateSetup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.q > 0 {
 			m.q--
 			return m, m.ask()
+		}
+		if m.editing {
+			m.outcome = Ready // back to the app, nothing changed
+			return m, tea.Quit
 		}
 		if m.offline {
 			// Offline: nothing is saved yet, so go back to the choice.
@@ -843,6 +873,8 @@ func (m Model) viewSetup(w int) string {
 	var b strings.Builder
 	head := "Set up tpom"
 	switch {
+	case m.editing:
+		head = "Your settings"
 	case m.offline:
 		head = "Set up tpom (offline)"
 	case m.client != nil && m.client.Email() != "":
@@ -882,7 +914,9 @@ func (m Model) viewSetup(w int) string {
 		b.WriteString("\n" + muted.Render("Saving...") + "\n")
 	}
 	next := "next"
-	if m.q == len(m.questions)-1 {
+	if m.q == len(m.questions)-1 && m.editing {
+		next = "save"
+	} else if m.q == len(m.questions)-1 {
 		next = "start tpom"
 		if m.questions[m.q] == askCode && strings.TrimSpace(m.input.Value()) == "" {
 			next = "skip and start tpom"
@@ -890,6 +924,8 @@ func (m Model) viewSetup(w int) string {
 	}
 	keys := []string{help("enter", next)}
 	switch {
+	case m.editing && m.q == 0:
+		keys = append(keys, help("esc", "cancel"))
 	case m.q > 0 || m.offline:
 		keys = append(keys, help("esc", "back"))
 	case m.deps.SignOut != nil:

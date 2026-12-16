@@ -469,6 +469,18 @@ func (m Model) IsActive() bool {
 	return m.state == Running || m.state == Overtime || m.state == Paused
 }
 
+// Unsaved returns the session in progress or waiting at "save this
+// session?": what would be lost if tpom closed now.
+func (m Model) Unsaved() (habitID, plannedMinutes, seconds int, start time.Time, ok bool) {
+	if (m.IsActive() || m.state == Confirming) && m.elapsed > 0 && m.habit.ID != 0 {
+		return m.habit.ID, m.plannedMinutes, m.elapsed, m.startedAt, true
+	}
+	return 0, 0, 0, time.Time{}, false
+}
+
+// Clock is the session's time so far, as on the timer ("12:05").
+func (m Model) Clock() string { return clock(m.elapsed) }
+
 // IsEntering reports whether the study time is being typed at "save this
 // session?".
 func (m Model) IsEntering() bool { return m.entering }
