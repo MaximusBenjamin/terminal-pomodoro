@@ -23,6 +23,9 @@ type Client interface {
 // locally every second from studying_since.
 const pollInterval = 20 * time.Second
 
+// noticeFor is how long a message such as "Joined Study Crew." stays.
+const noticeFor = 20 * time.Second
+
 type groupsLoadedMsg struct {
 	groups []api.Group
 	err    error
@@ -64,6 +67,7 @@ type Model struct {
 	boardFor     string // group id the members belong to
 	loadErr      string
 	notice       string
+	noticeAt     time.Time // notices fade after noticeFor
 	period       Period
 
 	mode  inputMode
@@ -145,7 +149,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		}
 		m.loadErr = ""
 		if msg.notice != "" {
-			m.notice = msg.notice
+			m.notice, m.noticeAt = msg.notice, m.now()
 		}
 		prev := m.selectedID()
 		m.groups = msg.groups
@@ -183,9 +187,12 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 
 	case noticeMsg:
 		m.busy = false
-		m.notice = msg.text
+		m.notice, m.noticeAt = msg.text, m.now()
 
 	case clockMsg:
+		if m.notice != "" && m.now().Sub(m.noticeAt) > noticeFor {
+			m.notice = ""
+		}
 		return m, clockCmd() // re-render: the "studying now" clocks move
 
 	case tea.KeyMsg:
