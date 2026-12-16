@@ -110,7 +110,7 @@ func (m Model) viewEmpty(w int) string {
 	lines = append(lines, "")
 	lines = append(lines, flow([]string{help("c", "create a group"), help("j", "join with a code")}, "      ", w)...)
 	lines = append(lines, "")
-	lines = append(lines, flow(wordsStyled("A friend who made a group can give you its code.", muted), " ", w)...)
+	lines = append(lines, flow(wordsStyled("A friend who made a group can give you its code.", muted), " ", min(w, 30))...)
 	if f := m.footer(w); f != nil {
 		lines = append(append(lines, ""), f...)
 	}
