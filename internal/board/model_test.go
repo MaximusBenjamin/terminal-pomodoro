@@ -53,7 +53,7 @@ func TestBoardShowsEveryoneRankedAndWhoIsStudying(t *testing.T) {
 	m := loaded(everyone())
 	v := m.View()
 	for _, s := range []string{"Everyone", "2 people", "Mei", "Alex (you)", "studying 1h 20m",
-		"Everyone with an account sees your hours per day, your streak and when you are"} {
+		"Everyone with an account sees your hours per day, whether you met your daily goal"} {
 		if !strings.Contains(v, s) {
 			t.Errorf("board lacks %q:\n%s", s, v)
 		}

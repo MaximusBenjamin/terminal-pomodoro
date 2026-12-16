@@ -407,6 +407,9 @@ type OfflineSummary struct {
 	Hours    float64
 	Habits   int
 	Todos    int
+	// KeptGoal is the account's own daily goal in minutes, when it differs
+	// from the one set offline and was kept (the account was set up).
+	KeptGoal int
 }
 
 // Empty reports whether there is nothing worth uploading.
@@ -530,6 +533,8 @@ func (c *Client) UploadOffline() (OfflineSummary, error) {
 			fields["timezone"] = d.Profile.Timezone
 		}
 		_ = c.SaveProfile(fields)
+	} else if err == nil && prof.SetupDone && d.Profile.SetupDone && prof.DailyGoalMinutes != d.Profile.DailyGoalMinutes {
+		sum.KeptGoal = prof.DailyGoalMinutes
 	}
 
 	backup := strings.TrimSuffix(p, ".json") + "-uploaded-" + time.Now().Format("20060102-150405") + ".json"

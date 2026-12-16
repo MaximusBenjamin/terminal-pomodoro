@@ -80,6 +80,8 @@ type Model struct {
 	// dropSession is set when the person chose to quit and lose the session
 	// in progress; any other way out (the window closed) saves it.
 	dropSession bool
+	// saveOnQuit is set when the person chose to save and quit.
+	saveOnQuit bool
 }
 
 // EditProfileRequested reports that the app quit to change name, goal and
@@ -95,6 +97,10 @@ func (m Model) SessionToSave() (habitID, plannedMinutes, seconds int, start time
 	}
 	return m.timer.Unsaved()
 }
+
+// SaveRequested reports that the person chose "save and quit": the session
+// is saved however short it is.
+func (m Model) SaveRequested() bool { return m.saveOnQuit }
 
 // SetNotice shows a one-time message under the tab.
 func (m *Model) SetNotice(text string) { m.notice = text }
@@ -226,8 +232,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.notice = ""
 		if m.quitConfirm {
 			m.quitConfirm = false
-			if msg.String() == "y" || msg.String() == "ctrl+c" {
+			switch msg.String() {
+			case "y", "ctrl+c":
 				m.dropSession = true
+				return m, tea.Quit
+			case "s":
+				m.saveOnQuit = true
 				return m, tea.Quit
 			}
 			return m, nil // any other key keeps the timer going
@@ -558,7 +568,7 @@ func (m Model) View() string {
 	}
 	if m.quitConfirm {
 		extra += "\n\n" + common.WarningStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(
-			"Quit and lose this unsaved session? [y] quit  [other key] stay")
+			"Quit with a session not saved?  [s] save and quit  [y] quit without saving  [other key] stay")
 	}
 
 	// Never taller than the panel: the tab bar must stay in view. (Border,

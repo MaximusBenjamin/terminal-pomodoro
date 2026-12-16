@@ -113,11 +113,25 @@ func runApp() error {
 		am, _ := finalModel.(app.Model)
 		// A session the person did not choose to lose (the window closed,
 		// the program was killed) is saved, up to now.
-		if habit, planned, secs, start, ok := am.SessionToSave(); ok && secs >= 60 {
+		// A session not saved is kept unless the person chose to lose it
+		// (the window was closed, or "save and quit"). Under a minute it is
+		// only kept when asked for.
+		if habit, planned, secs, start, ok := am.SessionToSave(); ok && secs > 0 && (secs >= 60 || am.SaveRequested()) {
 			if start.IsZero() {
 				start = time.Now().Add(-time.Duration(secs) * time.Second)
 			}
-			_ = c.CreateSession(habit, planned, secs, max(0, secs-planned*60), secs >= planned*60, start)
+			err := c.CreateSession(habit, planned, secs, max(0, secs-planned*60), secs >= planned*60, start)
+			if am.SaveRequested() {
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "Could not save the session: %s\n", api.Reason(err))
+				} else {
+					length := board.FormatHours(float64(secs) / 3600)
+					if secs < 60 {
+						length = "under a minute"
+					}
+					fmt.Printf("Saved your session (%s).\n", length)
+				}
+			}
 		}
 		// Bubble Tea does not flush pending commands after tea.Quit, so if the
 		// user quit mid-run, best-effort clear the published live_state here.
@@ -198,13 +212,19 @@ func moveOfflineData(c *api.Client) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if sum.Sessions == 0 {
-		return "", nil
+	var msg string
+	switch sum.Sessions {
+	case 0:
+	case 1:
+		msg = fmt.Sprintf("Your offline session (%s) is now in your account.", board.FormatHours(sum.Hours))
+	default:
+		msg = fmt.Sprintf("Your %d offline sessions (%s) are now in your account.", sum.Sessions, board.FormatHours(sum.Hours))
 	}
-	if sum.Sessions == 1 {
-		return fmt.Sprintf("Your offline session (%s) is now in your account.", board.FormatHours(sum.Hours)), nil
+	if sum.KeptGoal > 0 {
+		msg = strings.TrimSpace(msg + " The account keeps its daily goal of " +
+			board.FormatHours(float64(sum.KeptGoal)/60) + "; change it in Settings (p).")
 	}
-	return fmt.Sprintf("Your %d offline sessions (%s) are now in your account.", sum.Sessions, board.FormatHours(sum.Hours)), nil
+	return msg, nil
 }
 
 // reportOfflineMove moves offline data to the account just signed in to,

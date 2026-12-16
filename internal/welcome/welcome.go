@@ -769,7 +769,7 @@ func (m Model) viewChoose(w, compact int) string {
 	}
 	if compact < 2 {
 		if m.fromOffline {
-			b.WriteString(wrap("Sign in to see the board with your friends and use tpom on your phone too. What you studied offline on this computer moves to your account.", w, lipgloss.NewStyle()) + "\n\n")
+			b.WriteString(wrap("Sign in to be on the board with everyone else and use tpom on your phone too. What you studied offline on this computer moves to your account.", w, lipgloss.NewStyle()) + "\n\n")
 		} else {
 			b.WriteString(wrap("A focus timer for studying: it tracks your hours per subject, and ranks everyone who uses it on one board.", w, lipgloss.NewStyle()) + "\n\n")
 		}

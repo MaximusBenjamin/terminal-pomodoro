@@ -116,7 +116,7 @@ func (m Model) viewBoard(w int) string {
 	if len(m.members) <= 1 {
 		alone = flow(wordsStyled("Nobody else yet: friends show up here once they have a tpom account.", muted), " ", w)
 	}
-	share := flow(append(wordsStyled("Everyone with an account sees your hours per day, your streak and when you are", muted),
+	share := flow(append(wordsStyled("Everyone with an account sees your hours per day, whether you met your daily goal, your streak and when you are", muted),
 		liveStyle.Render("studying"), liveStyle.Render("now.")), " ", w)
 	tail := append([]string{""}, flow([]string{help("←/→", "rank by today/week"), help("r", "refresh")}, "   ", w)...)
 	if m.loadErr != "" {
@@ -138,7 +138,7 @@ func (m Model) viewBoard(w int) string {
 			legend = nil
 			continue
 		}
-		if short := flow(wordsStyled("Everyone sees your hours, streak and studying now.", muted), " ", w); len(share) > len(short) {
+		if short := flow(wordsStyled("Everyone sees your hours, goal, streak and studying now.", muted), " ", w); len(share) > len(short) {
 			share = short
 			continue
 		}

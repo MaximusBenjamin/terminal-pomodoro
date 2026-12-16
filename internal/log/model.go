@@ -353,19 +353,19 @@ func helpEntry(key, desc string) string {
 	return common.HelpKeyStyle.Render("["+key+"]") + " " + common.HelpDescStyle.Render(desc)
 }
 
+// formatDateGroup names the day a session counts for: days start at 4:00,
+// as in Stats and on the Board, so 01:30 belongs to the evening before.
 func formatDateGroup(t time.Time) string {
-	now := time.Now().Local()
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	yesterday := today.AddDate(0, 0, -1)
-	d := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
+	today := api.EffectiveDate(time.Now().Local())
+	d := api.EffectiveDate(t.Local())
 
 	if d.Equal(today) {
 		return "Today"
 	}
-	if d.Equal(yesterday) {
+	if d.Equal(today.AddDate(0, 0, -1)) {
 		return "Yesterday"
 	}
-	return t.Format("Mon, Jan 2")
+	return d.Format("Mon, Jan 2")
 }
 
 func formatDuration(secs int) string {
