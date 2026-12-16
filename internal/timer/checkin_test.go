@@ -287,3 +287,19 @@ func TestARunTpomWasClosedDuringIsOfferedForSaving(t *testing.T) {
 		t.Errorf("session ends %v, want at the last heartbeat %v", end, ls.UpdatedAt)
 	}
 }
+
+func TestUnsavedIsTheSessionInProgressOrAwaitingSave(t *testing.T) {
+	m, _ := started(25)
+	m = run(m, 3*time.Minute)
+	if _, _, s, _, ok := m.Unsaved(); !ok || s != 180 {
+		t.Fatalf("running: %d %v", s, ok)
+	}
+	m = press(m, "s")
+	if _, _, s, _, ok := m.Unsaved(); !ok || s != 180 {
+		t.Fatalf("at the save prompt: %d %v", s, ok)
+	}
+	m = press(m, "x")
+	if _, _, _, _, ok := m.Unsaved(); ok {
+		t.Fatal("discarded, still unsaved")
+	}
+}
