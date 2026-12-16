@@ -78,6 +78,10 @@ type Model struct {
 // SetNotice shows a one-time message under the tab.
 func (m *Model) SetNotice(text string) { m.notice = text }
 
+// Tab is the tab showing; StartOn opens the app on t.
+func (m Model) Tab() common.Tab       { return m.activeTab }
+func (m *Model) StartOn(t common.Tab) { m.setTab(t) }
+
 // SignInRequested reports that the app quit so the person can sign in
 // (tpom was used offline).
 func (m Model) SignInRequested() bool { return m.signIn }
@@ -160,7 +164,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, cmd)
 		m.log, cmd = m.log.Update(inner)
 		cmds = append(cmds, cmd)
-		m.settings, cmd = m.settings.Update(inner)
+		// Settings fits itself to the panel too.
+		m.settings, cmd = m.settings.Update(tea.WindowSizeMsg{Width: inner.Width, Height: max(0, msg.Height-6)})
 		cmds = append(cmds, cmd)
 		m.todo, cmd = m.todo.Update(inner)
 		cmds = append(cmds, cmd)

@@ -8,6 +8,7 @@ import (
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/app"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/board"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/setup"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/welcome"
 	tea "github.com/charmbracelet/bubbletea"
@@ -36,6 +37,7 @@ var rootCmd = &cobra.Command{
 func runApp() error {
 	notice := ""
 	wantSignIn := false
+	tab := common.TimerTab // back from sign-in: the tab it was asked from
 	for {
 		var c *api.Client
 		var err error
@@ -87,7 +89,8 @@ func runApp() error {
 
 		m := app.New(c)
 		m.SetNotice(notice)
-		notice = ""
+		m.StartOn(tab)
+		notice, tab = "", common.TimerTab
 		p := tea.NewProgram(m, tea.WithAltScreen())
 		finalModel, err := p.Run()
 		if err != nil {
@@ -102,7 +105,7 @@ func runApp() error {
 		if !am.SignInRequested() {
 			return nil
 		}
-		wantSignIn = true
+		wantSignIn, tab = true, am.Tab()
 	}
 }
 
@@ -142,6 +145,7 @@ func welcomeDeps() welcome.Deps {
 			return c, notice, nil
 		},
 		Offline: func() (welcome.Client, error) { return api.NewOfflineClient() },
+		SignOut: api.Logout,
 	}
 }
 

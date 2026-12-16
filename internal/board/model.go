@@ -369,6 +369,7 @@ func (m Model) updateInput(msg tea.KeyMsg) (Model, tea.Cmd) {
 	}
 	var cmd tea.Cmd
 	m.input, cmd = m.input.Update(msg)
+	m.notice = "" // an error about what was typed goes once it is edited
 	return m, cmd
 }
 

@@ -719,7 +719,7 @@ func (m Model) helpKeys() []keyHelp {
 		return []keyHelp{{"enter", "save"}, {"esc", "back"}}
 	case m.state == Confirming:
 		if !m.stoppedLate() {
-			return []keyHelp{{"y", "save"}, {"x", "discard"}, {"esc", "discard"}}
+			return []keyHelp{{"y", "save"}, {"x", "discard"}}
 		}
 		keys := []keyHelp{{"y", "save all " + clock(m.elapsed)}}
 		if m.missed && m.lastAnswer > 0 {

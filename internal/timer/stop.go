@@ -38,8 +38,9 @@ func (m Model) handleConfirm(msg tea.KeyMsg) (Model, tea.Cmd) {
 			m.entry = ""
 			m.lastErr = ""
 		}
-	case "x", "esc":
-		// Discard - reset without saving
+	case "x":
+		// Discard - reset without saving. Esc does nothing here: it means
+		// "back" elsewhere, and must not throw a session away.
 		m.reset()
 	}
 	return m, nil

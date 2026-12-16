@@ -88,8 +88,9 @@ func (m Model) footer(w int) []string {
 	switch {
 	case m.mode != noInput:
 		label, action := "New group name: ", "create"
+		limit := "up to 40 characters"
 		if m.mode == joinInput {
-			label, action = "Join code: ", "join"
+			label, action, limit = "Join code: ", "join", ""
 		}
 		var lines []string
 		if m.notice != "" {
@@ -97,7 +98,7 @@ func (m Model) footer(w int) []string {
 		}
 		return append(lines,
 			common.AccentStyle.Render(label)+m.inputView(w-lipgloss.Width(label)),
-			strings.Join(flow([]string{help("enter", action), help("esc", "cancel")}, "   ", w), "\n"),
+			strings.Join(flow(nonEmpty(help("enter", action), help("esc", "cancel"), muted.Render(limit)), "   ", w), "\n"),
 		)
 	case m.busy:
 		return []string{muted.Render("Working...")}
@@ -105,6 +106,17 @@ func (m Model) footer(w int) []string {
 		return flow(wordsStyled(m.notice, noticeStyle), " ", w)
 	}
 	return nil
+}
+
+// nonEmpty drops the pieces that render as nothing.
+func nonEmpty(pieces ...string) []string {
+	var out []string
+	for _, p := range pieces {
+		if lipgloss.Width(p) > 0 {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // inputView draws the text field in at most w columns.
@@ -186,7 +198,11 @@ func (m Model) viewBoard(w int) string {
 	if len(m.groups) > 1 {
 		keys = append(keys, help("g", "next group"))
 	}
-	keys = append(keys, help("c", "new group"), help("j", "join"), help("x", "leave"), help("r", "refresh"))
+	shareKey := help("s", "hide studying now")
+	if !g.ShareLive {
+		shareKey = help("s", "show studying now")
+	}
+	keys = append(keys, shareKey, help("c", "new group"), help("j", "join"), help("x", "leave"), help("r", "refresh"))
 	tail := append([]string{""}, flow(keys, "   ", w)...)
 	if m.confirmLeave {
 		tail = append([]string{""}, m.leaveQuestion(g, w)...)
@@ -246,9 +262,8 @@ func (m Model) sharing(g api.Group, w int) []string {
 	var words []string
 	if g.ShareLive {
 		words = append(wordsStyled("This group sees your hours per day and when you are", muted), liveStyle.Render("studying"), liveStyle.Render("now."))
-		words = append(words, help("s", "hide studying now"))
 	} else {
-		words = append(wordsStyled("This group sees your hours per day, not when you are studying now.", muted), help("s", "show studying now"))
+		words = wordsStyled("This group sees your hours per day, not when you are studying now.", muted)
 	}
 	lines := flow(words, " ", w)
 	if g.PublicSlug != nil && g.SharePublic {
@@ -261,9 +276,14 @@ func (m Model) sharing(g api.Group, w int) []string {
 func (m Model) leaveQuestion(g api.Group, w int) []string {
 	head := common.WarningStyle.Render("Leave " + CleanName(g.Name) + "?")
 	var q []string
-	q = append(q, wordsStyled("Its members stop seeing your hours. To come back you need the code "+api.FormatJoinCode(g.JoinCode)+".", muted)...)
 	if g.Members <= 1 {
-		q = append(q, wordsStyled("You are its only member.", muted)...)
+		q = append(q, wordsStyled("You are its only member: after you leave, nobody sees it.", muted)...)
+	} else {
+		q = append(q, wordsStyled("Its members stop seeing your hours.", muted)...)
+	}
+	q = append(q, wordsStyled("To come back you need the code "+api.FormatJoinCode(g.JoinCode)+".", muted)...)
+	if !g.ShareLive {
+		q = append(q, wordsStyled("If you rejoin, it sees when you are studying again until you hide it.", muted)...)
 	}
 	lines := append([]string{head}, flow(q, " ", w)...)
 	return append(lines, strings.Join(flow([]string{help("y", "leave"), help("any other key", "stay")}, "   ", w), "\n"))
@@ -282,7 +302,7 @@ func legendFor(l layout, w int) []string {
 		items = append(items, muted.Render("streak: days in a row"))
 	}
 	if l.days {
-		items = append(items, muted.Render("M–S: each day,")+" "+liveStyle.Render("█")+muted.Render(" = daily goal met"))
+		items = append(items, muted.Render("M–S: their own days,")+" "+liveStyle.Render("█")+muted.Render(" = daily goal met"))
 	}
 	return append([]string{""}, flow(items, muted.Render("   "), w)...)
 }

@@ -7,6 +7,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // LeewayLoadedMsg is sent after leeway is fetched from Supabase.
@@ -172,49 +173,49 @@ func (m Model) Leeway() int {
 	return m.settings.LeewayDaysPerWeek
 }
 
-// View renders the settings page.
+// View renders the settings page. When the window is short, the
+// explanations and blank lines go first, then the subject list scrolls
+// around the selected one; the key hints always show.
 func (m Model) View() string {
-	var b strings.Builder
+	muted, accent, key := common.MutedStyle, common.AccentStyle, common.HelpKeyStyle
+	w := max(20, m.width)
+	// item is one line; level says when it goes: 2 explanations, 1 blank lines.
+	type item struct {
+		text  string
+		level int
+	}
+	var top []item
+	add := func(level int, text string) { top = append(top, item{text, level}) }
+	explain := func(text string) {
+		add(2, lipgloss.NewStyle().Width(w).PaddingLeft(2).Render(muted.Render(text)))
+	}
 
-	b.WriteString(common.TitleStyle.Render("Settings"))
-	b.WriteString("\n\n")
-
-	b.WriteString(common.AccentStyle.Render("  Account  "))
+	add(0, common.TitleStyle.Render("Settings"))
+	add(1, "")
+	indent := lipgloss.NewStyle().Width(w).PaddingLeft(2)
 	if m.client.Offline() {
-		b.WriteString(common.MutedStyle.Render("offline, hours on this computer only") + "  " + helpEntry("s", "sign in"))
+		add(0, indent.Render(accent.Render("Account  ")+muted.Render("offline, hours on this computer only")+"  "+helpEntry("s", "sign in")))
 	} else {
-		b.WriteString(m.client.Email() + common.MutedStyle.Render("  (sign out: tpom logout)"))
+		add(0, indent.Render(accent.Render("Account  ")+m.client.Email()+muted.Render("  (sign out: tpom logout)")))
 	}
-	b.WriteString("\n")
 	if m.notice != "" {
-		b.WriteString(common.WarningStyle.Render("  "+m.notice) + "\n")
+		add(0, common.WarningStyle.Render("  "+m.notice))
 	}
-	b.WriteString("\n")
-
-	b.WriteString(common.AccentStyle.Render("  Streak leeway days per week"))
-	b.WriteString("\n")
-	b.WriteString(common.MutedStyle.Render("  Days you can miss each week without breaking your streak. They keep it alive but do not add to it."))
-	b.WriteString("\n\n")
+	add(1, "")
 
 	leeway := m.settings.LeewayDaysPerWeek
-	b.WriteString(fmt.Sprintf("  %s  %s  %s",
-		common.HelpKeyStyle.Render("[-]"),
-		common.AccentStyle.Render(fmt.Sprintf("%d", leeway)),
-		common.HelpKeyStyle.Render("[+]"),
-	))
-	b.WriteString("\n\n")
-
-	if leeway == 0 {
-		b.WriteString(common.MutedStyle.Render("  Study every day to keep your streak."))
-	} else if leeway == 7 {
-		b.WriteString(common.MutedStyle.Render("  Your streak never breaks; it counts the days you study."))
-	} else {
-		b.WriteString(common.MutedStyle.Render(fmt.Sprintf("  Target: study %d of 7 days per week.", 7-leeway)))
+	add(0, accent.Render("  Streak leeway days per week")+"  "+key.Render("[-]")+" "+accent.Render(fmt.Sprintf("%d", leeway))+" "+key.Render("[+]"))
+	explain("Days you can miss each week without breaking your streak. They keep it alive but do not add to it.")
+	switch {
+	case leeway == 0:
+		add(2, muted.Render("  Study every day to keep your streak."))
+	case leeway == 7:
+		add(2, muted.Render("  Your streak never breaks; it counts the days you study."))
+	default:
+		add(2, muted.Render(fmt.Sprintf("  Target: study %d of 7 days per week.", 7-leeway)))
 	}
-	b.WriteString("\n\n")
+	add(1, "")
 
-	b.WriteString(common.AccentStyle.Render("  A day counts from"))
-	b.WriteString("\n")
 	minLabel := "any session"
 	if m.streakMin > 0 {
 		minLabel = fmt.Sprintf("%d min", m.streakMin)
@@ -222,48 +223,74 @@ func (m Model) View() string {
 	if !m.profileOK {
 		minLabel = "…"
 	}
-	b.WriteString(fmt.Sprintf("  %s  %s  %s",
-		common.HelpKeyStyle.Render("[[]"),
-		common.AccentStyle.Render(minLabel),
-		common.HelpKeyStyle.Render("[]]"),
-	))
-	b.WriteString("\n\n")
+	add(0, accent.Render("  A day counts from")+"  "+key.Render("[")+" "+accent.Render(minLabel)+" "+key.Render("]"))
+	add(1, "")
 
-	b.WriteString(common.AccentStyle.Render("  Counts toward streak"))
-	b.WriteString("\n")
-	b.WriteString(common.MutedStyle.Render("  Only time on checked habits counts toward the day's minimum."))
-	b.WriteString("\n\n")
+	add(0, accent.Render("  Counts toward streak"))
+	explain("Only time on checked subjects counts toward the day's minimum.")
 
+	hints := helpEntry("-/+", "leeway") + "  " + helpEntry("[/]", "day minimum") + "  " +
+		helpEntry("j/k", "select subject") + "  " + helpEntry("space", "toggle")
+	bottom := []string{"", indent.Render(hints)}
+	if m.lastErr != "" {
+		bottom = append([]string{"", common.OvertimeStyle.Render("  ⚠ " + m.lastErr)}, bottom...)
+	}
+
+	// The habit list needs at least 3 lines (or all of it) when short.
+	need := min(3, max(1, len(m.habits)))
+	height := func(level int) int {
+		n := 0
+		for _, it := range top {
+			if it.level <= level {
+				n += lipgloss.Height(it.text)
+			}
+		}
+		return n
+	}
+	budget := m.height
+	if budget <= 0 {
+		budget = 1000
+	}
+	level := 2
+	for level > 0 && height(level)+need+lipgloss.Height(strings.Join(bottom, "\n")) > budget {
+		level--
+	}
+	var lines []string
+	for _, it := range top {
+		if it.level <= level {
+			lines = append(lines, it.text)
+		}
+	}
+
+	room := max(need, budget-lipgloss.Height(strings.Join(lines, "\n"))-lipgloss.Height(strings.Join(bottom, "\n")))
 	if len(m.habits) == 0 {
-		b.WriteString(common.MutedStyle.Render("  No habits."))
-		b.WriteString("\n\n")
+		lines = append(lines, muted.Render("  No subjects."))
 	} else {
-		for i, h := range m.habits {
+		first, last := 0, len(m.habits)
+		if last > room {
+			// Scroll so the selected subject shows, with a line saying
+			// how many more there are.
+			show := max(1, room-1)
+			first = min(max(0, m.cursor-show/2), len(m.habits)-show)
+			last = first + show
+		}
+		for i := first; i < last; i++ {
+			h := m.habits[i]
 			cursor := "  "
 			if i == m.cursor {
-				cursor = common.AccentStyle.Render("▸ ")
+				cursor = accent.Render("▸ ")
 			}
 			box := "[ ]"
 			if h.CountsForStreak {
 				box = "[✓]"
 			}
-			b.WriteString(fmt.Sprintf("%s%s %s\n", cursor, box, h.Name))
+			lines = append(lines, fmt.Sprintf("%s%s %s", cursor, box, h.Name))
 		}
-		b.WriteString("\n")
+		if hidden := len(m.habits) - (last - first); hidden > 0 {
+			lines = append(lines, muted.Render(fmt.Sprintf("  … %d more (j/k)", hidden)))
+		}
 	}
-
-	if m.lastErr != "" {
-		b.WriteString(common.OvertimeStyle.Render("  ⚠ " + m.lastErr))
-		b.WriteString("\n\n")
-	}
-
-	b.WriteString("  " +
-		helpEntry("-/+", "leeway") + "  " +
-		helpEntry("[/]", "day minimum") + "  " +
-		helpEntry("j/k", "select habit") + "  " +
-		helpEntry("space", "toggle"))
-
-	return b.String()
+	return strings.Join(append(lines, bottom...), "\n")
 }
 
 func helpEntry(key, desc string) string {

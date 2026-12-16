@@ -22,6 +22,7 @@ type fakeClient struct {
 }
 
 func (f *fakeClient) Offline() bool                    { return f.offline }
+func (f *fakeClient) Email() string                    { return "" }
 func (f *fakeClient) GetProfile() (api.Profile, error) { return f.profile, nil }
 func (f *fakeClient) ListHabits() ([]common.Habit, error) {
 	return f.habits, nil

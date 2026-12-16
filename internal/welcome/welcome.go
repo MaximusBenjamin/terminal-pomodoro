@@ -21,6 +21,7 @@ import (
 type Client interface {
 	setup.Client
 	Offline() bool
+	Email() string
 }
 
 // Deps are the outside world: the sign-in calls and how to get a client.
@@ -32,6 +33,8 @@ type Deps struct {
 	SignedIn func(api.AuthToken) (c Client, notice string, err error)
 	// Offline returns the client for using tpom without an account.
 	Offline func() (Client, error)
+	// SignOut forgets the sign-in, to use another account.
+	SignOut func() error
 }
 
 // Outcome is how the welcome screen ended.
@@ -334,8 +337,10 @@ func (m *Model) focusField() tea.Cmd {
 	for i := range m.fields {
 		if i == m.focus {
 			m.fields[i].Focus()
+			m.fields[i].Prompt = accent.Render("› ")
 		} else {
 			m.fields[i].Blur()
+			m.fields[i].Prompt = "  "
 		}
 	}
 	return textinput.Blink
@@ -357,6 +362,10 @@ func (m Model) updateCreds(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		if m.focus == 0 && !looksLikeEmail(strings.TrimSpace(m.fields[0].Value())) {
 			m.err = "Enter your email address, like name@example.com."
+			return m, nil
+		}
+		if m.focus == 1 && m.mode == register && len(m.fields[1].Value()) < 6 {
+			m.err = "Use a password of at least 6 characters."
 			return m, nil
 		}
 		if m.focus < len(m.fields)-1 && strings.TrimSpace(m.fields[m.focus].Value()) != "" {
@@ -500,7 +509,7 @@ func (m *Model) ask() tea.Cmd {
 		in.CharLimit = 24
 	case askSubjects:
 		in.SetValue(strings.Join(m.answers.Subjects, ", "))
-		in.Placeholder = "maths, biology"
+		in.Placeholder = "for example: maths, biology"
 	case askGoal:
 		m.def = strings.TrimSuffix(fmt.Sprintf("%g", float64(m.answers.GoalMinutes)/60), ".0")
 		in.CharLimit = 5
@@ -532,6 +541,15 @@ func (m Model) updateSetup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.offline {
 			// Offline: nothing is saved yet, so go back to the choice.
 			m.screen, m.offline = chooseScreen, false
+			return m, nil
+		}
+		// Signed in but not set up: another account (a typo in the email).
+		if m.deps.SignOut != nil {
+			if err := m.deps.SignOut(); err != nil {
+				m.err = "Could not sign out: " + err.Error()
+				return m, nil
+			}
+			m.client, m.notice, m.screen = nil, "", chooseScreen
 		}
 		return m, nil
 	case "enter":
@@ -755,8 +773,11 @@ func (m Model) viewCreds(w int) string {
 func (m Model) viewSetup(w int) string {
 	var b strings.Builder
 	head := "Set up tpom"
-	if m.offline {
+	switch {
+	case m.offline:
 		head = "Set up tpom (offline)"
+	case m.client != nil && m.client.Email() != "":
+		head = "Set up " + m.client.Email()
 	}
 	step := muted.Render(fmt.Sprintf("%d of %d", m.q+1, len(m.questions)))
 	gap := max(2, w-lipgloss.Width(head)-lipgloss.Width(step))
@@ -799,8 +820,11 @@ func (m Model) viewSetup(w int) string {
 		}
 	}
 	keys := []string{help("enter", next)}
-	if m.q > 0 || m.offline {
+	switch {
+	case m.q > 0 || m.offline:
 		keys = append(keys, help("esc", "back"))
+	case m.deps.SignOut != nil:
+		keys = append(keys, help("esc", "use another account"))
 	}
 	keys = append(keys, help("ctrl+c", "quit"))
 	b.WriteString("\n" + keyHelp(keys, w))
