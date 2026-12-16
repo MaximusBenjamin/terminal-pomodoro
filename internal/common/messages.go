@@ -109,6 +109,7 @@ const (
 	TimerTab Tab = iota
 	TodoTab
 	StatsTab
+	BoardTab
 	HabitsTab
 	LogTab
 	SettingsTab

@@ -40,7 +40,7 @@ func outboxPath(userID string) (string, error) {
 	if outboxDirOverride != "" {
 		return filepath.Join(outboxDirOverride, "pending_sessions_"+userID+".json"), nil
 	}
-	dir, err := authDir()
+	dir, err := DataDir()
 	if err != nil {
 		return "", err
 	}

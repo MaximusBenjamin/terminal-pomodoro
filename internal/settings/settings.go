@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 )
 
 // Settings holds user preferences cached locally.
@@ -13,12 +15,8 @@ type Settings struct {
 }
 
 func filePath() (string, error) {
-	home, err := os.UserHomeDir()
+	dir, err := api.DataDir()
 	if err != nil {
-		return "", err
-	}
-	dir := filepath.Join(home, ".pomo")
-	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
 	return filepath.Join(dir, "settings.json"), nil

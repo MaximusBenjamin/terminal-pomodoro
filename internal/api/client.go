@@ -34,6 +34,10 @@ type Client struct {
 // NewClient creates a new Supabase API client with the stored auth token.
 // It automatically refreshes an expired token using the refresh token.
 func NewClient() (*Client, error) {
+	base, key, err := backend()
+	if err != nil {
+		return nil, err
+	}
 	auth, err := LoadAuth()
 	if err != nil {
 		return nil, fmt.Errorf("not logged in: %w", err)
@@ -48,8 +52,8 @@ func NewClient() (*Client, error) {
 	}
 
 	return &Client{
-		baseURL:      supabaseURL,
-		anonKey:      supabaseAnonKey,
+		baseURL:      base,
+		anonKey:      key,
 		authToken:    auth.AccessToken,
 		refreshToken: auth.RefreshToken,
 		userID:       userIDFromJWT(auth.AccessToken),
@@ -59,9 +63,10 @@ func NewClient() (*Client, error) {
 
 // NewClientWithToken creates a client with a specific auth token (used during login/register).
 func NewClientWithToken(token string) *Client {
+	base, key, _ := backend() // a bad override leaves base empty: requests fail
 	return &Client{
-		baseURL:    supabaseURL,
-		anonKey:    supabaseAnonKey,
+		baseURL:    base,
+		anonKey:    key,
 		authToken:  token,
 		userID:     userIDFromJWT(token),
 		httpClient: &http.Client{Timeout: 15 * time.Second},

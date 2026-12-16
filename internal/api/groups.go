@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // Group is one friends group the signed-in user belongs to (my_groups()).
@@ -127,4 +128,40 @@ func (c *Client) LeaveGroup(groupID string) error {
 	path := "/rest/v1/group_members?group_id=eq." + url.QueryEscape(groupID) + "&user_id=eq." + url.QueryEscape(c.userID)
 	_, err := c.doRequest("DELETE", path, nil, nil)
 	return rpcError(err)
+}
+
+// BoardMember is one row of a group's board (group_board()): what a member
+// shares with the group. Days and StreakDays hold hours per effective day
+// ("2026-12-15"), for the last 400 days, in the member's own time zone.
+type BoardMember struct {
+	UserID            string             `json:"user_id"`
+	DisplayName       string             `json:"display_name"`
+	IsMe              bool               `json:"is_me"`
+	JoinedAt          time.Time          `json:"joined_at"`
+	SharePublic       bool               `json:"share_public"`
+	Timezone          string             `json:"timezone"`
+	TodayKey          string             `json:"today_key"`
+	DailyGoalMinutes  int                `json:"daily_goal_minutes"`
+	StreakMinMinutes  int                `json:"streak_min_minutes"`
+	LeewayDaysPerWeek int                `json:"leeway_days_per_week"`
+	TotalHours        float64            `json:"total_hours"`
+	Days              map[string]float64 `json:"days"`
+	StreakDays        map[string]float64 `json:"streak_days"`
+	// StudyingSince is set while the member's timer runs (and they share
+	// it): now minus StudyingSince is the timer's elapsed time.
+	StudyingSince *time.Time `json:"studying_since"`
+	LastSeen      *time.Time `json:"last_seen"`
+}
+
+// GroupBoard reads the board of one of the caller's groups.
+func (c *Client) GroupBoard(groupID string) ([]BoardMember, error) {
+	data, err := c.rpc("group_board", map[string]interface{}{"g": groupID})
+	if err != nil {
+		return nil, rpcError(err)
+	}
+	var rows []BoardMember
+	if err := json.Unmarshal(data, &rows); err != nil {
+		return nil, fmt.Errorf("decoding board: %w", err)
+	}
+	return rows, nil
 }

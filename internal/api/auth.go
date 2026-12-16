@@ -18,22 +18,9 @@ type AuthToken struct {
 	Email        string `json:"email"`
 }
 
-// authDir returns the path to ~/.pomo, creating it if needed.
-func authDir() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("getting home dir: %w", err)
-	}
-	dir := filepath.Join(home, ".pomo")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return "", fmt.Errorf("creating .pomo dir: %w", err)
-	}
-	return dir, nil
-}
-
-// authFilePath returns the path to ~/.pomo/auth.json.
+// authFilePath returns the path to auth.json in DataDir (~/.pomo).
 func authFilePath() (string, error) {
-	dir, err := authDir()
+	dir, err := DataDir()
 	if err != nil {
 		return "", err
 	}
@@ -123,12 +110,16 @@ func Login(email, password string) (AuthToken, error) {
 		return AuthToken{}, fmt.Errorf("marshaling login body: %w", err)
 	}
 
-	url := supabaseURL + "/auth/v1/token?grant_type=password"
+	base, key, err := backend()
+	if err != nil {
+		return AuthToken{}, err
+	}
+	url := base + "/auth/v1/token?grant_type=password"
 	req, err := http.NewRequest("POST", url, bytes.NewReader(jsonBody))
 	if err != nil {
 		return AuthToken{}, fmt.Errorf("creating login request: %w", err)
 	}
-	req.Header.Set("apikey", supabaseAnonKey)
+	req.Header.Set("apikey", key)
 	req.Header.Set("Content-Type", "application/json")
 
 	client := &http.Client{Timeout: 15 * time.Second}
@@ -189,12 +180,16 @@ func refreshWithToken(refreshToken string) (AuthToken, error) {
 		return AuthToken{}, fmt.Errorf("marshaling refresh body: %w", err)
 	}
 
-	url := supabaseURL + "/auth/v1/token?grant_type=refresh_token"
+	base, key, err := backend()
+	if err != nil {
+		return AuthToken{}, err
+	}
+	url := base + "/auth/v1/token?grant_type=refresh_token"
 	req, err := http.NewRequest("POST", url, bytes.NewReader(jsonBody))
 	if err != nil {
 		return AuthToken{}, fmt.Errorf("creating refresh request: %w", err)
 	}
-	req.Header.Set("apikey", supabaseAnonKey)
+	req.Header.Set("apikey", key)
 	req.Header.Set("Content-Type", "application/json")
 
 	client := &http.Client{Timeout: 15 * time.Second}
@@ -242,12 +237,16 @@ func Register(email, password string) (AuthToken, error) {
 		return AuthToken{}, fmt.Errorf("marshaling signup body: %w", err)
 	}
 
-	url := supabaseURL + "/auth/v1/signup"
+	base, key, err := backend()
+	if err != nil {
+		return AuthToken{}, err
+	}
+	url := base + "/auth/v1/signup"
 	req, err := http.NewRequest("POST", url, bytes.NewReader(jsonBody))
 	if err != nil {
 		return AuthToken{}, fmt.Errorf("creating signup request: %w", err)
 	}
-	req.Header.Set("apikey", supabaseAnonKey)
+	req.Header.Set("apikey", key)
 	req.Header.Set("Content-Type", "application/json")
 
 	client := &http.Client{Timeout: 15 * time.Second}

@@ -67,3 +67,9 @@ func calculateStreakAt(daily map[string]int, minMinutes, leewayPerWeek int, toda
 		LeewayPerWeek:   leewayPerWeek,
 	}
 }
+
+// StreakAt applies the streak rule with today given (another person's
+// effective day, for the friends board).
+func StreakAt(daily map[string]int, minMinutes, leewayPerWeek int, today time.Time) StreakResult {
+	return calculateStreakAt(daily, minMinutes, leewayPerWeek, today)
+}

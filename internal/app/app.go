@@ -7,6 +7,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/board"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/habits"
 	logview "github.com/MaximusBenjamin/terminal-pomodoro/internal/log"
@@ -16,7 +17,7 @@ import (
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/todo"
 )
 
-const numTabs = 6
+const numTabs = 7
 
 // statsPollInterval is how often the terminal re-reads sessions/log/todos in the
 // background, so data created on another device (phone/web) surfaces without a
@@ -53,6 +54,7 @@ type Model struct {
 	activeTab common.Tab
 	timer     timer.Model
 	stats     stats.Model
+	board     board.Model
 	habits    habits.Model
 	log       logview.Model
 	settings  settings.Model
@@ -73,6 +75,7 @@ func New(c *api.Client) Model {
 	t := timer.New(c)
 	se := settings.New(c)
 	st := stats.New(c, se.Leeway())
+	bd := board.New(c)
 	l := logview.New(c)
 	td := todo.New(c)
 
@@ -86,6 +89,7 @@ func New(c *api.Client) Model {
 		activeTab: common.TimerTab,
 		timer:     t,
 		stats:     st,
+		board:     bd,
 		habits:    h,
 		log:       l,
 		settings:  se,
@@ -105,6 +109,7 @@ func (m Model) Init() tea.Cmd {
 	return tea.Batch(
 		m.timer.Init(),
 		m.stats.Init(),
+		m.board.Init(),
 		m.habits.Init(),
 		m.log.Init(),
 		m.settings.Init(),
@@ -134,6 +139,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, cmd)
 		m.stats, cmd = m.stats.Update(inner)
 		cmds = append(cmds, cmd)
+		m.board, cmd = m.board.Update(inner)
+		cmds = append(cmds, cmd)
 		m.habits, cmd = m.habits.Update(inner)
 		cmds = append(cmds, cmd)
 		m.log, cmd = m.log.Update(inner)
@@ -153,8 +160,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil // any other key keeps the timer going
 		}
-		if m.activeTab == common.HabitsTab && m.habits.IsBusy() {
-			// Typing a habit name: h, l and q are letters, not shortcuts.
+		if (m.activeTab == common.HabitsTab && m.habits.IsBusy()) ||
+			(m.activeTab == common.BoardTab && m.board.IsTyping()) {
+			// Typing a habit or group name: h, l and q are letters, not shortcuts.
 			if msg.String() == "ctrl+c" {
 				return m, tea.Quit
 			}
@@ -193,7 +201,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.activeTab == common.TodoTab && (m.todo.IsEditing() || m.todo.IsConfirming()) {
 				break
 			}
-			m.activeTab = (m.activeTab + 1) % numTabs
+			m.setTab((m.activeTab + 1) % numTabs)
 			return m, m.refreshTab()
 
 		case "h":
@@ -206,7 +214,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.activeTab == common.TodoTab && (m.todo.IsEditing() || m.todo.IsConfirming()) {
 				break
 			}
-			m.activeTab = (m.activeTab + numTabs - 1) % numTabs
+			m.setTab((m.activeTab + numTabs - 1) % numTabs)
 			return m, m.refreshTab()
 		}
 
@@ -227,7 +235,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Color: msg.Color,
 		}
 		m.timer.SetHabit(h)
-		m.activeTab = common.TimerTab
+		m.setTab(common.TimerTab)
 		return m, nil
 
 	case common.SessionEndMsg:
@@ -278,6 +286,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m.updateAll(msg)
 }
 
+// setTab switches tabs and tells the board whether it is showing (it polls
+// only then).
+func (m *Model) setTab(t common.Tab) {
+	m.activeTab = t
+	m.board.SetActive(t == common.BoardTab)
+}
+
 // refreshTab sends a refresh message to the newly active tab so it picks up changes.
 func (m Model) refreshTab() tea.Cmd {
 	switch m.activeTab {
@@ -287,6 +302,8 @@ func (m Model) refreshTab() tea.Cmd {
 		return func() tea.Msg { return common.StatsRefreshMsg{} }
 	case common.TodoTab:
 		return func() tea.Msg { return common.TodoRefreshMsg{} }
+	case common.BoardTab:
+		return m.board.Refresh()
 	}
 	return nil
 }
@@ -300,6 +317,8 @@ func (m Model) updateActiveTab(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.todo, cmd = m.todo.Update(msg)
 	case common.StatsTab:
 		m.stats, cmd = m.stats.Update(msg)
+	case common.BoardTab:
+		m.board, cmd = m.board.Update(msg)
 	case common.HabitsTab:
 		m.habits, cmd = m.habits.Update(msg)
 	case common.LogTab:
@@ -327,6 +346,8 @@ func (m Model) updateAll(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmds = append(cmds, cmd)
 	m.stats, cmd = m.stats.Update(msg)
 	cmds = append(cmds, cmd)
+	m.board, cmd = m.board.Update(msg)
+	cmds = append(cmds, cmd)
 	m.habits, cmd = m.habits.Update(msg)
 	cmds = append(cmds, cmd)
 	m.log, cmd = m.log.Update(msg)
@@ -339,7 +360,7 @@ func (m Model) updateAll(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// Bring a new "Still studying?" question into view, unless that would
 	// interrupt typing on another tab.
 	if !wasAsking && m.timer.NeedsAnswer() && !m.isTyping() {
-		m.activeTab = common.TimerTab
+		m.setTab(common.TimerTab)
 	}
 
 	return m, tea.Batch(cmds...)
@@ -354,6 +375,8 @@ func (m Model) isTyping() bool {
 		return m.todo.IsEditing() || m.todo.IsConfirming()
 	case common.HabitsTab:
 		return m.habits.IsBusy()
+	case common.BoardTab:
+		return m.board.IsTyping()
 	}
 	return false
 }
@@ -372,28 +395,42 @@ func (m Model) View() string {
 		{"Timer", common.TimerTab},
 		{"Todo", common.TodoTab},
 		{"Stats", common.StatsTab},
+		{"Board", common.BoardTab},
 		{"Habits", common.HabitsTab},
 		{"Log", common.LogTab},
 		{"Settings", common.SettingsTab},
 	}
 
-	var tabParts []string
-	for _, t := range tabs {
-		if t.tab == m.activeTab {
-			tabParts = append(tabParts, common.ActiveTabStyle.Render(t.label))
-		} else {
-			tabParts = append(tabParts, common.InactiveTabStyle.Render(t.label))
+	// Innermost width of the panel. When the tabs at their usual spacing do
+	// not fit (an 80-column terminal), they move closer together.
+	innerWidth := max(0, m.width-6)
+	render := func(padding int, nav bool) []string {
+		var parts []string
+		for _, t := range tabs {
+			st := common.InactiveTabStyle
+			if t.tab == m.activeTab {
+				st = common.ActiveTabStyle
+			}
+			parts = append(parts, st.Padding(0, padding).Render(t.label))
 		}
+		if nav {
+			parts = append(parts, common.MutedStyle.Render("  ← h  l →"))
+		}
+		return parts
 	}
-	nav := common.MutedStyle.Render("  ← h  l →")
-	tabParts = append(tabParts, nav)
+	tabParts := render(2, true)
+	for _, alt := range [][]string{render(1, true), render(1, false)} {
+		if lipgloss.Width(strings.Join(tabParts, "")) <= innerWidth {
+			break
+		}
+		tabParts = alt
+	}
 	if m.activeTab != common.TimerTab && m.timer.NeedsAnswer() {
 		tabParts = append(tabParts, common.OvertimeStyle.Render("   Still studying? See Timer"))
 	}
 	tabBar := lipgloss.JoinHorizontal(lipgloss.Top, tabParts...)
 
 	// Separator line.
-	innerWidth := max(0, m.width-6)
 	separator := common.MutedStyle.Render(strings.Repeat("─", innerWidth))
 
 	// Active tab content.
@@ -405,6 +442,8 @@ func (m Model) View() string {
 		content = m.todo.View()
 	case common.StatsTab:
 		content = m.stats.View()
+	case common.BoardTab:
+		content = m.board.View()
 	case common.HabitsTab:
 		content = m.habits.View()
 	case common.LogTab:
