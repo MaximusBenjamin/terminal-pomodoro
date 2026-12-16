@@ -195,9 +195,10 @@ func (m Model) viewBoard(w int) string {
 
 	// Short windows: the blank lines go first, then the live line, then the
 	// preview; the table and the keys stay.
+	gapUnder := true
 	under := func() []string {
 		var u []string
-		if len(live)+len(preview) > 0 {
+		if gapUnder && len(live)+len(preview) > 0 {
 			u = append(u, "")
 		}
 		return append(append(u, live...), preview...)
@@ -209,6 +210,10 @@ func (m Model) viewBoard(w int) string {
 			continue
 		}
 		if tail, ok = dropBlank(tail); ok {
+			continue
+		}
+		if gapUnder && len(live)+len(preview) > 0 {
+			gapUnder = false
 			continue
 		}
 		if len(live) > 0 {
@@ -345,7 +350,7 @@ type layout struct {
 
 const (
 	rankW   = 3 // "10."
-	markW   = 2 // "▸ " or "● "
+	markW   = 3 // "▸● ": the cursor, then the studying dot
 	hoursW  = 7 // "1363h", "12.5h"
 	maxBarW = 40
 )
@@ -457,15 +462,39 @@ func renderTable(rows []Row, p Period, focused bool, selected string, w, maxLine
 	lines := []string{head}
 
 	sel := indexOf(rows, selected)
+	me := -1
+	for i, r := range rows {
+		if r.IsMe {
+			me = i
+		}
+	}
 	start, end, above, below := window(len(rows), max(0, sel), maxLines)
+	// Your own row stays in view: it takes a line of its own, at its side.
+	pinned := me >= 0 && (me < start || me >= end) && maxLines > 3
+	if pinned {
+		start, end, above, below = window(len(rows), max(0, sel), maxLines-1)
+		if me >= start && me < end {
+			pinned = false
+		}
+	}
+	if pinned && me < start {
+		lines = append(lines, renderRow(rows[me], p, l, maxH, me == sel, focused))
+		above--
+	}
 	if above > 0 {
 		lines = append(lines, muted.Render(fmt.Sprintf("    ↑ %d more", above)))
 	}
 	for i := start; i < end; i++ {
 		lines = append(lines, renderRow(rows[i], p, l, maxH, i == sel, focused))
 	}
+	if pinned && me >= end {
+		below--
+	}
 	if below > 0 {
 		lines = append(lines, muted.Render(fmt.Sprintf("    ↓ %d more", below)))
+	}
+	if pinned && me >= end {
+		lines = append(lines, renderRow(rows[me], p, l, maxH, me == sel, focused))
 	}
 	// One width for every line so the centred block keeps its columns.
 	width := l.width()
@@ -492,12 +521,14 @@ func renderRow(r Row, p Period, l layout, maxH float64, selected, focused bool) 
 	}
 	sp := func(n int) string { return on(lipgloss.NewStyle()).Render(strings.Repeat(" ", max(0, n))) }
 
-	mark := sp(markW)
-	switch {
-	case r.Studying:
-		mark = on(liveStyle).Render("●") + sp(1)
-	case selected && focused:
-		mark = on(common.AccentStyle).Render("▸") + sp(1)
+	mark := sp(1)
+	if selected && focused {
+		mark = on(common.AccentStyle).Render("▸")
+	}
+	if r.Studying {
+		mark += on(liveStyle).Render("●") + sp(1)
+	} else {
+		mark += sp(2)
 	}
 	nameS := friendStyle
 	if r.IsMe {

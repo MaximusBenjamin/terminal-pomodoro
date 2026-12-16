@@ -26,8 +26,12 @@ const pollInterval = 20 * time.Second
 // noticeFor is how long a message stays.
 const noticeFor = 20 * time.Second
 
-// profileFresh is how long a read profile is used before reading it again.
-const profileFresh = 60 * time.Second
+// profileFresh is how long a read profile is used before reading it again;
+// opening one reads it again sooner.
+const (
+	profileFresh = 60 * time.Second
+	openFresh    = 10 * time.Second
+)
 
 // hoverDelay is how long the selection rests on a row before its profile is
 // read for the preview line (so scrolling past rows reads nothing).
@@ -112,6 +116,26 @@ func (m Model) IsTyping() bool { return false }
 
 // SetNotice shows a message on the board.
 func (m *Model) SetNotice(text string) { m.notice, m.noticeAt = text, m.now() }
+
+// SessionChanged forgets your own profile (a session was just saved or
+// dropped) and reloads the board, and your profile when it is open.
+func (m Model) SessionChanged() tea.Cmd {
+	if m.offline {
+		return nil
+	}
+	cmds := []tea.Cmd{m.load()}
+	for _, mb := range m.members {
+		if mb.IsMe {
+			if c := m.profiles[mb.UserID]; c != nil {
+				c.at = time.Time{}
+			}
+			if m.open && m.selected == mb.UserID {
+				cmds = append(cmds, m.loadProfile(mb.UserID))
+			}
+		}
+	}
+	return tea.Batch(cmds...)
+}
 
 // Refresh reloads the board, and the open profile.
 func (m Model) Refresh() tea.Cmd {
@@ -305,7 +329,8 @@ func (m Model) openProfile() (Model, tea.Cmd) {
 		return m, nil
 	}
 	m.open, m.scroll = true, 0
-	if m.stale(m.selected) {
+	// Opening reads it again when it is more than a few seconds old.
+	if c := m.profiles[m.selected]; c == nil || (!c.loading && m.now().Sub(c.at) > openFresh) {
 		return m, m.loadProfile(m.selected)
 	}
 	return m, nil

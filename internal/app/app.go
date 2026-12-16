@@ -325,9 +325,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case common.SessionEndMsg:
-		// Session ended; refresh stats and log.
+		// Session ended; refresh stats, log and the board (your hours and
+		// your profile changed).
 		var cmds []tea.Cmd
 		var cmd tea.Cmd
+		cmds = append(cmds, m.board.SessionChanged())
 		m.stats, cmd = m.stats.Update(common.StatsRefreshMsg{})
 		cmds = append(cmds, cmd)
 		m.log, cmd = m.log.Update(common.LogRefreshMsg{})

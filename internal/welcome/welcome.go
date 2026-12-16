@@ -855,11 +855,11 @@ func (m Model) viewSetup(w int) string {
 	var q, hint string
 	switch m.questions[m.q] {
 	case askName:
-		q, hint = "Your name", "As everyone sees it on the board, with your hours. 1 to 24 characters."
+		q, hint = "Your name", "As everyone with an account sees it on the board and on your profile (hours, subjects, sessions). 1 to 24 characters."
 	case askSubjects:
 		q, hint = "What do you study?", "Your subjects, separated by commas. You choose one when you start the timer."
 	case askGoal:
-		q, hint = "Daily goal, in hours", "How long you want to study each day, for example 3 or 2.5."
+		q, hint = "Daily goal, in hours", "How long you want to study each day, for example 3 or 2.5. Only you see it."
 	case askTimezone:
 		q, hint = "Time zone", "Your days start at 4:00 here, so a late night still counts for that day."
 	}

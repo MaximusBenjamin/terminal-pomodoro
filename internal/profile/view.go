@@ -135,11 +135,13 @@ func Render(s Screen) (string, int) {
 // when they use tpom.
 func header(p api.UserProfile, now time.Time, w int, since bool) []string {
 	lvl := LevelFor(p.TotalHours)
-	name := CleanName(p.DisplayName)
+	room := max(6, w-24)
+	name := truncate(CleanName(p.DisplayName), room)
 	if p.IsMe {
-		name += " (you)"
+		// "(you)" stays: the name shortens for it.
+		name = truncate(CleanName(p.DisplayName), max(4, room-6)) + " (you)"
 	}
-	first := nameStyle.Render(truncate(name, max(6, w-24))) + "  " +
+	first := nameStyle.Render(name) + "  " +
 		levelStyle.Render(fmt.Sprintf("Lv %d", lvl.N)) + " " + xpStyle.Render(lvl.Title)
 	live, liveSt := "", liveStyle
 	switch {
@@ -552,8 +554,9 @@ func subjectRows(subs []api.ProfileSubject, total float64, w int, weekCol bool) 
 	for _, s := range subs {
 		nameW = max(nameW, lipgloss.Width(clean(s.Name)))
 	}
-	nameW = min(nameW, 16, max(6, w/3))
 	const hoursW, shareW = 6, 5
+	// Names take what a bar of 6 leaves, up to 16.
+	nameW = min(nameW, 16, max(6, w-(2+1+hoursW+shareW+1+6)))
 	weekW := 0
 	if weekCol && w >= 2+nameW+1+12+hoursW+shareW+10 {
 		weekW = 10

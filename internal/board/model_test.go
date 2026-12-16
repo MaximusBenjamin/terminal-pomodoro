@@ -2,6 +2,7 @@ package board
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -296,5 +297,37 @@ func TestBoardsKeepTheirPlacesAndLeavingClosesTheProfile(t *testing.T) {
 	m.SetActive(true)
 	if m.ProfileOpen() {
 		t.Error("coming back to the tab should show the board")
+	}
+}
+
+func TestSavingASessionRereadsYourProfile(t *testing.T) {
+	f := everyone()
+	m := loaded(f)
+	m, cmd := m.Update(key("p"))
+	m = run(m, cmd)
+	before := len(f.opened)
+	m = run(m, m.SessionChanged())
+	if len(f.opened) != before+1 || f.opened[len(f.opened)-1] != "id-Alex" {
+		t.Errorf("your open profile was not read again: %v", f.opened)
+	}
+	m, _ = m.Update(key("esc"))
+	m.SessionChanged()
+	if !m.stale("id-Alex") {
+		t.Error("after a save your profile should count as stale")
+	}
+}
+
+func TestNarrowBoardKeepsYourRow(t *testing.T) {
+	f := everyone()
+	for i := 0; i < 12; i++ {
+		mb := member(fmt.Sprintf("P%02d", i), "2026-12-16", map[string]float64{"2026-12-16": float64(20 - i)})
+		f.members = append(f.members, mb)
+	}
+	f.members[0].Days = nil // Alex: last on this week's board
+	m := loaded(f)
+	m.width, m.height = 42, 14
+	m.selected = "id-P00"
+	if v := m.View(); !strings.Contains(v, "Alex") {
+		t.Errorf("your row is not in view:\n%s", v)
 	}
 }
