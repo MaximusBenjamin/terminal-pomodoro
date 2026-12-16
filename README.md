@@ -17,7 +17,7 @@ A minimalist pomodoro timer for the terminal, built with Go. Lazygit-style TUI w
 - **Timer** - Countdown with adjustable duration, pause/resume, overtime tracking, "Still studying?" check
 - **Todo** - Daily plain-text todo list that resets at the 4 AM day boundary; past days are kept and navigable read-only
 - **Habits** - Track time across your own subjects; archiving a habit keeps its hours
-- **Friends** - Join a group with a code to compare daily hours and see who is studying now
+- **Board** - Your friends group ranked by hours this week or today, with who is studying right now; create or join a group from the tab
 - **Stats** - Year-long heatmap, weekly per-category bar chart, today/week/all-time totals
 - **Log** - View, add, edit, and delete sessions with natural language input
 - **Cloud Sync** - Supabase backend with real-time sync across devices
@@ -67,6 +67,8 @@ tpom group share --public        # appear on the group's public board, if any
 tpom group publish club          # creator: publish the board for anyone (off: members only)
 tpom group leave
 ```
+
+The **Board** tab shows the group in the app, and can create or join one too (`c`, `j`).
 
 Members see each other's hours per day and whether someone is studying right now, never individual sessions or subject names. Use `tpom group share --live=false` to hide "studying now".
 
@@ -129,6 +131,18 @@ Past days are read-only.
 | `←` / `→` | Previous / next week |
 | `0` | This week |
 
+### Board
+
+| Key | Action |
+|-----|--------|
+| `←` / `→` | Rank by this week / today |
+| `g` | Next group (when you are in several) |
+| `c` | Create a group |
+| `j` | Join a group with its code |
+| `r` | Refresh (it also refreshes every 20 seconds) |
+
+A green dot marks who is studying now, with how long their timer has run. Bars compare each person with the leader.
+
 ### Habits
 
 | Key | Action |
@@ -178,6 +192,19 @@ This uploads your local sessions and habits to the cloud. Safe to run multiple t
 ## Data
 
 All data is synced via Supabase. Local auth credentials are stored at `~/.pomo/auth.json`.
+
+### Developing against a local Supabase
+
+To try changes without touching real accounts, run the migrations in a local stack and point tpom at it:
+
+```bash
+supabase start
+export TPOM_SUPABASE_URL=http://127.0.0.1:54321
+export TPOM_SUPABASE_ANON_KEY=<anon key from `supabase status`>
+tpom register
+```
+
+With these set, tpom keeps its sign-in, offline sessions and settings in `~/.pomo/backends/<host>/`, apart from your real `~/.pomo/auth.json`.
 
 ## License
 
