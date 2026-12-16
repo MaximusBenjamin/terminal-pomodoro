@@ -200,6 +200,14 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			return m.updateInput(msg)
 		}
 		return m.updateKeys(msg)
+
+	default:
+		// The text field's cursor blink.
+		if m.mode != noInput {
+			var cmd tea.Cmd
+			m.input, cmd = m.input.Update(msg)
+			return m, cmd
+		}
 	}
 	return m, nil
 }
