@@ -143,11 +143,10 @@ func (m Model) viewBoard(w int) string {
 	}
 	top = append(top, "")
 
-	// Below: how to invite, the keys, then the text field while typing.
-	// hint is the first thing to go when the window is short.
-	legend := flow([]string{common.AccentStyle.Render("▾") + muted.Render(" ranked by"),
-		liveStyle.Render("●") + muted.Render(" studying now"),
-		muted.Render("bars: hours next to the top"), muted.Render("streak: days in a row")}, muted.Render("   "), w)
+	// Below: a legend for what the table shows, how to invite, the keys,
+	// then the text field while typing. The legend and the invite hint are
+	// the first to go when the window is short.
+	var legend []string
 	var invite, hint []string
 	if g.Members <= 1 {
 		invite = append(invite, common.AccentStyle.Render("Only you so far."))
@@ -179,6 +178,7 @@ func (m Model) viewBoard(w int) string {
 		// Rows get what is left of the height. When they do not all fit,
 		// blank lines go first, then the invite hint.
 		rows := BuildRows(m.members, m.period, m.now())
+		legend = legendFor(planLayout(rows, w), w)
 		used := func() int { return len(top) + len(legend) + 1 + len(invite) + len(hint) + len(tail) }
 		for need := len(rows) + 1; m.height-used() < need; {
 			var ok bool
@@ -208,6 +208,21 @@ func (m Model) viewBoard(w int) string {
 	parts = append(parts, hint...)
 	parts = append(parts, tail...)
 	return lipgloss.NewStyle().Align(lipgloss.Center).Render(strings.Join(parts, "\n"))
+}
+
+// legendFor explains the marks of the table, only those it shows.
+func legendFor(l layout, w int) []string {
+	items := []string{common.AccentStyle.Render("▾") + muted.Render(" ranked column")}
+	if l.live {
+		items = append(items, liveStyle.Render("●")+muted.Render(" studying now"))
+	}
+	if l.barW > 0 {
+		items = append(items, muted.Render("bars: hours next to the top"))
+	}
+	if l.streak {
+		items = append(items, muted.Render("streak: days in a row"))
+	}
+	return append([]string{""}, flow(items, muted.Render("   "), w)...)
 }
 
 // dropBlank removes the first blank line, reporting whether there was one.
