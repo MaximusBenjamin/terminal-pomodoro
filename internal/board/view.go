@@ -431,8 +431,11 @@ func renderTable(rows []Row, p Period, w, maxLines int) string {
 	if hidden > 0 && !meApart {
 		lines = append(lines, more(hidden))
 	}
-	// Pad every line to one width so the centred block keeps its columns.
-	width := 0
+	// Pad every line to one width so the centred block keeps its columns,
+	// with room for "studying …" so it does not shift when someone starts.
+	reserve := l
+	reserve.live = true
+	width := min(w, reserve.width())
 	for _, ln := range lines {
 		width = max(width, lipgloss.Width(ln))
 	}
