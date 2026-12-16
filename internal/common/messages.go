@@ -114,3 +114,6 @@ const (
 	LogTab
 	SettingsTab
 )
+
+// SignInRequestMsg asks the app to open sign-in (tpom is used offline).
+type SignInRequestMsg struct{}

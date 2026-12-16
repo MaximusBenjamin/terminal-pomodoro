@@ -24,6 +24,9 @@ const profileColumns = "display_name,timezone,daily_goal_minutes,streak_min_minu
 
 // GetProfile reads the signed-in user's settings row.
 func (c *Client) GetProfile() (Profile, error) {
+	if c.local != nil {
+		return c.local.profile()
+	}
 	data, err := c.doRequest("GET", "/rest/v1/user_settings?select="+profileColumns, nil, map[string]string{
 		"Accept": "application/vnd.pgrst.object+json",
 	})
@@ -41,6 +44,9 @@ func (c *Client) GetProfile() (Profile, error) {
 // The row filter is required: the project rejects unfiltered UPDATEs
 // (pg_safeupdate).
 func (c *Client) SaveProfile(fields map[string]interface{}) error {
+	if c.local != nil {
+		return c.local.saveProfile(fields)
+	}
 	if c.userID == "" {
 		return fmt.Errorf("not signed in")
 	}

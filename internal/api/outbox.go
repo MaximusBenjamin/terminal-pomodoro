@@ -124,6 +124,9 @@ func (c *Client) insertSession(body map[string]interface{}) error {
 
 // PendingSessions returns how many of this user's sessions wait in the outbox.
 func (c *Client) PendingSessions() int {
+	if c.local != nil {
+		return 0
+	}
 	outboxMu.Lock()
 	defer outboxMu.Unlock()
 	rows, _ := readOutbox(c.userID)
@@ -136,6 +139,9 @@ func (c *Client) PendingSessions() int {
 // row with the same habit and start time, so a save whose reply was lost is
 // not stored twice. Returns how many rows were saved.
 func (c *Client) FlushPendingSessions() (int, error) {
+	if c.local != nil {
+		return 0, nil
+	}
 	outboxMu.Lock()
 	defer outboxMu.Unlock()
 	rows, err := readOutbox(c.userID)

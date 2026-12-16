@@ -16,6 +16,10 @@ type Group struct {
 	PublicSlug *string `json:"public_slug"`
 	IsCreator  bool    `json:"is_creator"`
 	Members    int     `json:"members"`
+	// What the caller shares with this group: "studying now" (ShareLive)
+	// and appearing on its public board (SharePublic).
+	ShareLive   bool `json:"-"`
+	SharePublic bool `json:"-"`
 }
 
 // FormatJoinCode shows a 12-character code as xxxx-xxxx-xxxx.
@@ -27,6 +31,9 @@ func FormatJoinCode(code string) string {
 }
 
 func (c *Client) rpc(name string, args map[string]interface{}) ([]byte, error) {
+	if c.local != nil {
+		return nil, ErrOffline
+	}
 	return c.doRequest("POST", "/rest/v1/rpc/"+name, args, nil)
 }
 
@@ -64,7 +71,7 @@ func (c *Client) CreateGroup(name string) (Group, error) {
 		return Group{}, fmt.Errorf("unexpected reply from create_group")
 	}
 	g := rows[0]
-	g.Name, g.IsCreator, g.Members = name, true, 1
+	g.Name, g.IsCreator, g.Members, g.ShareLive = name, true, 1, true
 	return g, nil
 }
 
@@ -84,6 +91,29 @@ func (c *Client) MyGroups() ([]Group, error) {
 	if err := json.Unmarshal(data, &gs); err != nil {
 		return nil, fmt.Errorf("decoding groups: %w", err)
 	}
+	if len(gs) == 0 || c.userID == "" {
+		return gs, nil
+	}
+	// The caller's own sharing choices, from their membership rows.
+	data, err = c.doRequest("GET", "/rest/v1/group_members?select=group_id,share_live,share_public&user_id=eq."+url.QueryEscape(c.userID), nil, nil)
+	if err != nil {
+		return nil, rpcError(err)
+	}
+	var mine []struct {
+		GroupID     string `json:"group_id"`
+		ShareLive   bool   `json:"share_live"`
+		SharePublic bool   `json:"share_public"`
+	}
+	if err := json.Unmarshal(data, &mine); err != nil {
+		return nil, fmt.Errorf("decoding memberships: %w", err)
+	}
+	for i := range gs {
+		for _, m := range mine {
+			if m.GroupID == gs[i].ID {
+				gs[i].ShareLive, gs[i].SharePublic = m.ShareLive, m.SharePublic
+			}
+		}
+	}
 	return gs, nil
 }
 
@@ -102,6 +132,9 @@ func (c *Client) SetGroupPublic(groupID, slug string) error {
 // "share_public" (appear on the group's public board) and/or "share_live"
 // (show "studying now" to the group).
 func (c *Client) SetMySharing(groupID string, fields map[string]bool) error {
+	if c.local != nil {
+		return ErrOffline
+	}
 	if c.userID == "" {
 		return fmt.Errorf("not signed in")
 	}
@@ -122,6 +155,9 @@ func (c *Client) SetMySharing(groupID string, fields map[string]bool) error {
 
 // LeaveGroup removes the caller from the group.
 func (c *Client) LeaveGroup(groupID string) error {
+	if c.local != nil {
+		return ErrOffline
+	}
 	if c.userID == "" {
 		return fmt.Errorf("not signed in")
 	}

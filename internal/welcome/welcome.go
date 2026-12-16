@@ -1,0 +1,745 @@
+// Package welcome is tpom's first screen when nobody is signed in: sign in,
+// create an account or use tpom offline, then the setup questions (name,
+// subjects, daily goal, time zone, a friends group code), all inside the
+// full-screen app.
+package welcome
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/setup"
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+)
+
+// Client is what setup needs of the account (or of the offline file).
+type Client interface {
+	setup.Client
+	Offline() bool
+}
+
+// Deps are the outside world: the sign-in calls and how to get a client.
+type Deps struct {
+	Login    func(email, password string) (api.AuthToken, error)
+	Register func(email, password string) (api.AuthToken, error)
+	// SignedIn saves the sign-in and returns the account's client. When this
+	// computer has offline data it is moved to the account; notice says so.
+	SignedIn func(api.AuthToken) (c Client, notice string, err error)
+	// Offline returns the client for using tpom without an account.
+	Offline func() (Client, error)
+}
+
+// Outcome is how the welcome screen ended.
+type Outcome int
+
+const (
+	Quit        Outcome = iota // the person left (q, ctrl+c)
+	Ready                      // signed in or offline, set up: start the app
+	KeepOffline                // came to sign in from offline use, went back
+)
+
+// screen is what the welcome screen shows.
+type screen int
+
+const (
+	chooseScreen screen = iota
+	credsScreen
+	loadingScreen // signing in, reading the profile
+	setupScreen
+)
+
+// choice is an option of the first screen.
+type choice int
+
+const (
+	signIn choice = iota
+	register
+	offline
+)
+
+// question is one setup question.
+type question int
+
+const (
+	askName question = iota
+	askSubjects
+	askGoal
+	askTimezone
+	askCode
+)
+
+// Model is the welcome screen.
+type Model struct {
+	deps        Deps
+	fromOffline bool // opened from the app while using tpom offline
+	width       int
+	height      int
+
+	screen screen
+	cursor choice
+	mode   choice // signIn or register on the credentials screen
+
+	fields []textinput.Model // email, password (, confirm password)
+	focus  int
+
+	// Setup.
+	client    Client
+	offline   bool // setting up for offline use: the client comes at the end
+	profile   api.Profile
+	habits    []common.Habit
+	questions []question
+	q         int
+	input     textinput.Model
+	answers   setup.Answers
+
+	err     string
+	notice  string // shown on the setup screen, then handed to the app
+	busy    bool
+	outcome Outcome
+}
+
+// New returns the welcome screen. fromOffline: tpom is used offline and the
+// person asked to sign in; the third option then goes back to the app.
+func New(d Deps, fromOffline bool) Model {
+	m := Model{deps: d, fromOffline: fromOffline, width: 80, height: 24}
+	if fromOffline {
+		m.cursor = signIn
+	}
+	return m
+}
+
+// Outcome reports how the screen ended, once the program has quit.
+func (m Model) Outcome() Outcome { return m.outcome }
+
+// Client is the signed-in or offline client, when the outcome is Ready.
+func (m Model) Client() Client { return m.client }
+
+// Notice is a message for the app to show, such as offline hours moved to
+// the account.
+func (m Model) Notice() string { return m.notice }
+
+func (m Model) Init() tea.Cmd { return nil }
+
+// --- messages from the work done in the background ---
+
+type authDoneMsg struct {
+	client Client
+	notice string
+	err    error
+}
+
+type profileLoadedMsg struct {
+	profile api.Profile
+	habits  []common.Habit
+	err     error
+}
+
+type joinedMsg struct{ err error }
+
+type savedMsg struct {
+	client Client
+	err    error
+}
+
+// Update handles messages.
+func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		return m, nil
+
+	case authDoneMsg:
+		m.busy = false
+		if msg.err != nil {
+			m.screen, m.err = credsScreen, friendlyAuthError(msg.err, m.mode == register)
+			// Type the password again; keep the email.
+			for i := 1; i < len(m.fields); i++ {
+				m.fields[i].SetValue("")
+			}
+			m.focus = 1
+			return m, m.focusField()
+		}
+		m.client = msg.client
+		who := "Signed in as " + strings.TrimSpace(m.fields[0].Value()) + "."
+		if m.mode == register {
+			who = "Account created for " + strings.TrimSpace(m.fields[0].Value()) + "."
+		}
+		m.notice = strings.TrimSpace(who + " " + msg.notice)
+		m.screen, m.busy = loadingScreen, true
+		return m, loadProfile(m.client)
+
+	case profileLoadedMsg:
+		m.busy = false
+		if msg.err != nil || msg.profile.SetupDone {
+			// Set up before (or the settings cannot be read): straight in.
+			m.outcome = Ready
+			return m, tea.Quit
+		}
+		m.profile, m.habits = msg.profile, msg.habits
+		return m.startSetup(false)
+
+	case joinedMsg:
+		m.busy = false
+		if msg.err != nil {
+			reason := api.Reason(msg.err)
+			if reason == "unknown code" {
+				reason = "no group has this code"
+			}
+			m.err = "Could not join: " + reason + ". Check the code, or leave it empty to skip."
+			return m, nil
+		}
+		m.notice = joinNotice(m.notice)
+		return m, m.save()
+
+	case savedMsg:
+		m.busy = false
+		if msg.err != nil {
+			m.err = msg.err.Error()
+			return m, nil
+		}
+		m.client = msg.client
+		m.outcome = Ready
+		return m, tea.Quit
+
+	case tea.KeyMsg:
+		if msg.String() == "ctrl+c" {
+			m.outcome = Quit
+			return m, tea.Quit
+		}
+		if m.busy {
+			return m, nil
+		}
+		switch m.screen {
+		case chooseScreen:
+			return m.updateChoose(msg)
+		case credsScreen:
+			return m.updateCreds(msg)
+		case setupScreen:
+			return m.updateSetup(msg)
+		}
+		return m, nil
+	}
+
+	// The cursor blink of whichever field has focus.
+	var cmd tea.Cmd
+	switch m.screen {
+	case credsScreen:
+		if m.focus < len(m.fields) {
+			m.fields[m.focus], cmd = m.fields[m.focus].Update(msg)
+		}
+	case setupScreen:
+		m.input, cmd = m.input.Update(msg)
+	}
+	return m, cmd
+}
+
+func joinNotice(prev string) string {
+	if prev == "" {
+		return "You joined the group: see it in the Board tab."
+	}
+	return prev + " You joined the group: see it in the Board tab."
+}
+
+// --- first screen: sign in, create an account, offline ---
+
+func (m Model) updateChoose(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "up", "k":
+		m.cursor = (m.cursor + 2) % 3
+	case "down", "j", "tab":
+		m.cursor = (m.cursor + 1) % 3
+	case "s":
+		return m.choose(signIn)
+	case "c":
+		return m.choose(register)
+	case "o":
+		return m.choose(offline)
+	case "enter":
+		return m.choose(m.cursor)
+	case "q", "esc":
+		m.outcome = Quit
+		if m.fromOffline {
+			m.outcome = KeepOffline
+		}
+		return m, tea.Quit
+	}
+	return m, nil
+}
+
+func (m Model) choose(c choice) (tea.Model, tea.Cmd) {
+	m.cursor, m.err = c, ""
+	if c == offline {
+		if m.fromOffline {
+			m.outcome = KeepOffline
+			return m, tea.Quit
+		}
+		m.offline = true
+		return m.startSetup(true)
+	}
+	m.mode, m.screen = c, credsScreen
+	email := ""
+	if len(m.fields) > 0 {
+		email = m.fields[0].Value() // keep a typed email when switching
+	}
+	m.fields = []textinput.Model{newField("you@example.com", false), newField("", true)}
+	if c == register {
+		m.fields = append(m.fields, newField("", true))
+	}
+	m.fields[0].SetValue(email)
+	m.focus = 0
+	if email != "" {
+		m.focus = 1
+	}
+	return m, m.focusField()
+}
+
+func newField(placeholder string, secret bool) textinput.Model {
+	f := textinput.New()
+	f.Prompt = ""
+	f.Placeholder = placeholder
+	f.CharLimit = 200
+	if secret {
+		f.EchoMode = textinput.EchoPassword
+		f.EchoCharacter = '•'
+		f.CharLimit = 72 // the most a password can usefully have
+	}
+	return f
+}
+
+func (m *Model) focusField() tea.Cmd {
+	for i := range m.fields {
+		if i == m.focus {
+			m.fields[i].Focus()
+		} else {
+			m.fields[i].Blur()
+		}
+	}
+	return textinput.Blink
+}
+
+// --- credentials ---
+
+func (m Model) updateCreds(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.screen, m.err = chooseScreen, ""
+		return m, nil
+	case "tab", "down":
+		m.focus = (m.focus + 1) % len(m.fields)
+		return m, m.focusField()
+	case "shift+tab", "up":
+		m.focus = (m.focus + len(m.fields) - 1) % len(m.fields)
+		return m, m.focusField()
+	case "enter":
+		if m.focus < len(m.fields)-1 && strings.TrimSpace(m.fields[m.focus].Value()) != "" {
+			m.focus++
+			return m, m.focusField()
+		}
+		return m.submitCreds()
+	}
+	var cmd tea.Cmd
+	m.fields[m.focus], cmd = m.fields[m.focus].Update(msg)
+	m.err = ""
+	return m, cmd
+}
+
+func (m Model) submitCreds() (tea.Model, tea.Cmd) {
+	email := strings.TrimSpace(m.fields[0].Value())
+	pw := m.fields[1].Value()
+	bad := func(field int, text string) (tea.Model, tea.Cmd) {
+		m.err, m.focus = text, field
+		return m, m.focusField()
+	}
+	if !looksLikeEmail(email) {
+		return bad(0, "Enter your email address, like name@example.com.")
+	}
+	if pw == "" {
+		return bad(1, "Enter your password.")
+	}
+	if m.mode == register {
+		if len(pw) < 6 {
+			return bad(1, "Use a password of at least 6 characters.")
+		}
+		if m.fields[2].Value() != pw {
+			m.fields[2].SetValue("")
+			return bad(2, "The passwords do not match. Type it again.")
+		}
+	}
+	m.err, m.busy, m.screen = "", true, loadingScreen
+	d, mode := m.deps, m.mode
+	return m, func() tea.Msg {
+		auth := d.Login
+		if mode == register {
+			auth = d.Register
+		}
+		tok, err := auth(email, pw)
+		if err != nil {
+			return authDoneMsg{err: err}
+		}
+		c, notice, err := d.SignedIn(tok)
+		return authDoneMsg{client: c, notice: notice, err: err}
+	}
+}
+
+func looksLikeEmail(s string) bool {
+	at := strings.Index(s, "@")
+	return at > 0 && strings.Contains(s[at+1:], ".") && !strings.ContainsAny(s, " \t")
+}
+
+// friendlyAuthError says what went wrong signing in or registering, and
+// what to do about it.
+func friendlyAuthError(err error, registering bool) string {
+	text := err.Error()
+	low := strings.ToLower(text)
+	switch {
+	case strings.Contains(low, "invalid login credentials") || strings.Contains(low, "invalid_grant"):
+		return "Wrong email or password. Try again, or press esc to create an account."
+	case strings.Contains(low, "already registered") || strings.Contains(low, "already been registered") || strings.Contains(low, "user_already_exists"):
+		return "There is already an account with this email. Press esc and choose Sign in."
+	case strings.Contains(low, "email not confirmed"):
+		return "Confirm your email first: open the link that was sent to you, then sign in."
+	case strings.Contains(low, "validate email") || strings.Contains(low, "invalid format"):
+		return "That email address does not look right."
+	case strings.Contains(low, "password should be") || strings.Contains(low, "weak password"):
+		return "Choose a longer or stronger password (at least 6 characters)."
+	case strings.Contains(low, "request failed") || strings.Contains(low, "dial tcp") || strings.Contains(low, "no such host") || strings.Contains(low, "timeout"):
+		return "Could not reach the tpom server. Check your internet connection, or press esc and use tpom offline."
+	case strings.Contains(low, "rate limit") || strings.Contains(low, "429"):
+		return "Too many tries. Wait a minute, then try again."
+	}
+	verb := "Could not sign in: "
+	if registering {
+		verb = "Could not create the account: "
+	}
+	return verb + text
+}
+
+func loadProfile(c Client) tea.Cmd {
+	return func() tea.Msg {
+		p, err := c.GetProfile()
+		if err != nil {
+			return profileLoadedMsg{err: err}
+		}
+		hs, err := c.ListHabits()
+		return profileLoadedMsg{profile: p, habits: hs, err: err}
+	}
+}
+
+// --- setup questions ---
+
+func (m Model) startSetup(offline bool) (tea.Model, tea.Cmd) {
+	m.screen, m.err = setupScreen, ""
+	m.questions = nil
+	if !offline {
+		m.questions = append(m.questions, askName)
+	}
+	if len(m.habits) == 0 {
+		m.questions = append(m.questions, askSubjects)
+	}
+	m.questions = append(m.questions, askGoal)
+	if !offline {
+		m.questions = append(m.questions, askTimezone, askCode)
+	}
+	goal := m.profile.DailyGoalMinutes
+	if goal == 0 {
+		goal = 240
+	}
+	tz := setup.DetectTimezone()
+	if tz == "" {
+		tz = m.profile.Timezone
+	}
+	name := ""
+	if m.profile.DisplayName != nil {
+		name = *m.profile.DisplayName
+	}
+	m.answers = setup.Answers{Name: name, GoalMinutes: goal, Timezone: tz}
+	m.q = 0
+	return m, m.ask()
+}
+
+// ask fills the text field for the current question with its answer so far.
+func (m *Model) ask() tea.Cmd {
+	in := textinput.New()
+	in.Prompt = "› "
+	in.CharLimit = 200
+	switch m.questions[m.q] {
+	case askName:
+		in.SetValue(m.answers.Name)
+		in.Placeholder = "your name"
+		in.CharLimit = 24
+	case askSubjects:
+		in.SetValue(strings.Join(m.answers.Subjects, ", "))
+		in.Placeholder = "maths, biology"
+	case askGoal:
+		in.SetValue(strings.TrimSuffix(fmt.Sprintf("%g", float64(m.answers.GoalMinutes)/60), ".0"))
+		in.Placeholder = "4"
+		in.CharLimit = 5
+	case askTimezone:
+		in.SetValue(m.answers.Timezone)
+		in.Placeholder = "Europe/Amsterdam"
+		in.CharLimit = 60
+	case askCode:
+		in.Placeholder = "xxxx-xxxx-xxxx (optional)"
+		in.CharLimit = 20
+	}
+	in.CursorEnd()
+	in.Focus()
+	m.input = in
+	return textinput.Blink
+}
+
+func (m Model) updateSetup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.err = ""
+		if m.q > 0 {
+			m.q--
+			return m, m.ask()
+		}
+		if m.offline {
+			// Offline: nothing is saved yet, so go back to the choice.
+			m.screen, m.offline = chooseScreen, false
+		}
+		return m, nil
+	case "enter":
+		return m.answer()
+	}
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(msg)
+	m.err = ""
+	return m, cmd
+}
+
+// answer checks the current answer and moves on.
+func (m Model) answer() (tea.Model, tea.Cmd) {
+	v := strings.TrimSpace(m.input.Value())
+	switch m.questions[m.q] {
+	case askName:
+		if n := len([]rune(v)); n < 1 || n > 24 {
+			m.err = "Use 1 to 24 characters."
+			return m, nil
+		}
+		m.answers.Name = v
+	case askSubjects:
+		subs := setup.ParseSubjects(v)
+		if len(subs) == 0 {
+			m.err = "Name at least one subject. You can add more later in the Habits tab."
+			return m, nil
+		}
+		m.answers.Subjects = subs
+	case askGoal:
+		goal, ok := setup.ParseGoalHours(v)
+		if !ok {
+			m.err = "Enter hours between 0.25 and 16, for example 3 or 2.5."
+			return m, nil
+		}
+		m.answers.GoalMinutes = goal
+	case askTimezone:
+		if _, err := time.LoadLocation(v); err != nil || v == "" || v == "Local" {
+			m.err = "Use a name like Europe/Amsterdam or America/New_York."
+			return m, nil
+		}
+		m.answers.Timezone = v
+	case askCode:
+		if v != "" {
+			m.busy, m.err = true, ""
+			c := m.client
+			return m, func() tea.Msg { return joinedMsg{err: c.JoinGroup(v)} }
+		}
+	}
+	m.err = ""
+	if m.q < len(m.questions)-1 {
+		m.q++
+		return m, m.ask()
+	}
+	m.busy = true
+	return m, m.save()
+}
+
+// save stores the answers: in the account, or in a new offline file.
+func (m Model) save() tea.Cmd {
+	c, offline, d, a, existing := m.client, m.offline, m.deps, m.answers, len(m.habits)
+	return func() tea.Msg {
+		if offline {
+			var err error
+			if c, err = d.Offline(); err != nil {
+				return savedMsg{err: fmt.Errorf("could not start offline: %w", err)}
+			}
+			a.Name, a.Timezone = "", ""
+		}
+		if err := setup.Save(c, existing, a); err != nil {
+			return savedMsg{err: err}
+		}
+		return savedMsg{client: c}
+	}
+}
+
+// --- view ---
+
+var (
+	titleStyle = common.TitleStyle
+	muted      = common.MutedStyle
+	accent     = common.AccentStyle
+	errStyle   = common.OvertimeStyle
+	okStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("#7dcfff"))
+)
+
+func help(key, desc string) string {
+	return common.HelpKeyStyle.Render(key) + " " + common.HelpDescStyle.Render(desc)
+}
+
+// View renders the screen in the same panel as the app.
+func (m Model) View() string {
+	w := max(20, min(64, m.width-8))
+	var body string
+	switch m.screen {
+	case chooseScreen:
+		body = m.viewChoose(w)
+	case credsScreen:
+		body = m.viewCreds(w)
+	case loadingScreen:
+		label := "Signing in..."
+		if m.mode == register {
+			label = "Creating your account..."
+		}
+		if m.client != nil {
+			label = "Loading your settings..."
+		}
+		body = muted.Render(label)
+	case setupScreen:
+		body = m.viewSetup(w)
+	}
+	body = lipgloss.NewStyle().Width(w).Render(body)
+	inner := lipgloss.Place(max(0, m.width-6), max(0, m.height-4), lipgloss.Center, lipgloss.Center, body)
+	return common.PanelStyle.Width(max(0, m.width-2)).Height(max(0, m.height-2)).Render(inner)
+}
+
+// wrap fits text in w columns.
+func wrap(text string, w int, st lipgloss.Style) string {
+	return st.Width(w).Render(text)
+}
+
+func (m Model) viewChoose(w int) string {
+	var b strings.Builder
+	b.WriteString(titleStyle.Render("tpom") + "\n\n")
+	if m.fromOffline {
+		b.WriteString(wrap("Sign in to study with friends and use tpom on your phone too. What you studied offline on this computer moves to your account.", w, lipgloss.NewStyle()) + "\n\n")
+	} else {
+		b.WriteString(wrap("A focus timer for studying: it tracks your hours per subject, and you can see your friends' hours too.", w, lipgloss.NewStyle()) + "\n\n")
+	}
+	options := []struct{ label, key, desc string }{
+		{"Sign in", "s", "I already have an account."},
+		{"Create an account", "c", "Free. Keeps your hours safe, on your phone too, and lets you study with friends."},
+		{"Use offline", "o", "No account. Your hours stay on this computer; you can sign in later."},
+	}
+	if m.fromOffline {
+		options[2] = struct{ label, key, desc string }{"Keep using offline", "o", "Back to the timer."}
+	}
+	for i, o := range options {
+		marker, label := "  ", lipgloss.NewStyle().Render(o.label)
+		if choice(i) == m.cursor {
+			marker, label = accent.Render("›")+" ", accent.Bold(true).Render(o.label)
+		}
+		b.WriteString(marker + label + "  " + common.HelpKeyStyle.Render(o.key) + "\n")
+		b.WriteString(lipgloss.NewStyle().PaddingLeft(2).Render(wrap(o.desc, w-2, muted)) + "\n")
+		if i < len(options)-1 {
+			b.WriteString("\n")
+		}
+	}
+	quit := "quit"
+	if m.fromOffline {
+		quit = "back"
+	}
+	b.WriteString("\n" + strings.Join([]string{help("↑/↓", "choose"), help("enter", "select"), help("q", quit)}, "   "))
+	return b.String()
+}
+
+func (m Model) viewCreds(w int) string {
+	var b strings.Builder
+	title := "Sign in"
+	if m.mode == register {
+		title = "Create an account"
+	}
+	b.WriteString(titleStyle.Render(title) + "\n\n")
+	labels := []string{"Email", "Password", "Password again"}
+	labelW := 9
+	if m.mode == register {
+		labelW = 15
+	}
+	for i, f := range m.fields {
+		f.Width = max(10, w-labelW-4)
+		label := muted.Render(fmt.Sprintf("%-*s", labelW, labels[i]))
+		if i == m.focus {
+			label = accent.Render(fmt.Sprintf("%-*s", labelW, labels[i]))
+		}
+		b.WriteString(label + "  " + f.View() + "\n")
+	}
+	if m.mode == register && m.err == "" {
+		b.WriteString("\n" + wrap("Choose a password of at least 6 characters.", w, muted) + "\n")
+	}
+	if m.err != "" {
+		b.WriteString("\n" + wrap(m.err, w, errStyle) + "\n")
+	}
+	action := "sign in"
+	if m.mode == register {
+		action = "create account"
+	}
+	b.WriteString("\n" + strings.Join([]string{help("enter", "next / "+action), help("tab", "next field"), help("esc", "back")}, "   "))
+	return b.String()
+}
+
+func (m Model) viewSetup(w int) string {
+	var b strings.Builder
+	head := "Set up tpom"
+	if m.offline {
+		head = "Set up tpom (offline)"
+	}
+	step := muted.Render(fmt.Sprintf("%d of %d", m.q+1, len(m.questions)))
+	gap := max(2, w-lipgloss.Width(head)-lipgloss.Width(step))
+	b.WriteString(titleStyle.Render(head) + strings.Repeat(" ", gap) + step + "\n\n")
+	if m.notice != "" && m.q == 0 {
+		b.WriteString(wrap(m.notice, w, okStyle) + "\n\n")
+	}
+	var q, hint string
+	switch m.questions[m.q] {
+	case askName:
+		q, hint = "Your name", "As your friends see it on the board. 1 to 24 characters."
+	case askSubjects:
+		q, hint = "What do you study?", "Your subjects, separated by commas. You choose one when you start the timer."
+	case askGoal:
+		q, hint = "Daily goal, in hours", "How long you want to study each day, for example 3 or 2.5."
+	case askTimezone:
+		q, hint = "Time zone", "Your days start at 4:00 here, so a late night still counts for that day."
+	case askCode:
+		q, hint = "Friends group code", "If a friend gave you a code, enter it to join their group. Otherwise leave it empty: you can create or join one later in the Board tab."
+	}
+	b.WriteString(lipgloss.NewStyle().Bold(true).Render(q) + "\n")
+	b.WriteString(wrap(hint, w, muted) + "\n\n")
+	in := m.input
+	in.Width = max(10, w-4)
+	b.WriteString(in.View() + "\n")
+	if m.err != "" {
+		b.WriteString("\n" + wrap(m.err, w, errStyle) + "\n")
+	}
+	if m.busy {
+		b.WriteString("\n" + muted.Render("Saving...") + "\n")
+	}
+	next := "next"
+	if m.q == len(m.questions)-1 {
+		next = "start tpom"
+		if m.questions[m.q] == askCode && strings.TrimSpace(m.input.Value()) == "" {
+			next = "skip and start tpom"
+		}
+	}
+	keys := []string{help("enter", next)}
+	if m.q > 0 || m.offline {
+		keys = append(keys, help("esc", "back"))
+	}
+	b.WriteString("\n" + strings.Join(keys, "   "))
+	return b.String()
+}

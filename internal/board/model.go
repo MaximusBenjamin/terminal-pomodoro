@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -16,6 +17,10 @@ type Client interface {
 	GroupBoard(groupID string) ([]api.BoardMember, error)
 	CreateGroup(name string) (api.Group, error)
 	JoinGroup(code string) error
+	LeaveGroup(groupID string) error
+	SetMySharing(groupID string, fields map[string]bool) error
+	// Offline reports that tpom is used without an account: no groups.
+	Offline() bool
 }
 
 // pollInterval is how often the board re-reads while its tab is open, so
@@ -72,7 +77,11 @@ type Model struct {
 
 	mode  inputMode
 	input textinput.Model
-	busy  bool // a create or join request is running
+	busy  bool // a create, join, leave or sharing request is running
+
+	// confirmLeave asks "Leave <group>?" before leaving the selected group.
+	confirmLeave bool
+	offline      bool // no account: the tab offers to sign in
 
 	now func() time.Time
 }
@@ -82,22 +91,34 @@ func New(c Client) Model {
 	ti := textinput.New()
 	ti.CharLimit = 40
 	ti.Width = 40
-	return Model{client: c, input: ti, width: 80, now: time.Now}
+	return Model{client: c, input: ti, width: 80, now: time.Now, offline: c.Offline()}
 }
 
 // Init loads the groups (cheap) so the tab is ready, and starts the clocks.
 func (m Model) Init() tea.Cmd {
+	if m.offline {
+		return nil
+	}
 	return tea.Batch(m.loadGroups("", ""), pollCmd(), clockCmd())
 }
 
 // SetActive tells the board whether its tab is showing: it only polls then.
 func (m *Model) SetActive(active bool) { m.active = active }
 
-// IsTyping reports whether the board's text field has the keyboard.
-func (m Model) IsTyping() bool { return m.mode != noInput }
+// IsTyping reports whether the board has the keyboard: its text field, or
+// the "Leave this group?" question.
+func (m Model) IsTyping() bool { return m.mode != noInput || m.confirmLeave }
+
+// SetNotice shows a message on the board.
+func (m *Model) SetNotice(text string) { m.notice, m.noticeAt = text, m.now() }
 
 // Refresh reloads the groups and the selected board.
-func (m Model) Refresh() tea.Cmd { return m.loadGroups(m.selectedID(), "") }
+func (m Model) Refresh() tea.Cmd {
+	if m.offline {
+		return nil
+	}
+	return m.loadGroups(m.selectedID(), "")
+}
 
 func pollCmd() tea.Cmd {
 	return tea.Tick(pollInterval, func(time.Time) tea.Msg { return pollMsg{} })
@@ -196,6 +217,15 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		return m, clockCmd() // re-render: the "studying now" clocks move
 
 	case tea.KeyMsg:
+		if m.offline {
+			if msg.String() == "s" {
+				return m, func() tea.Msg { return common.SignInRequestMsg{} }
+			}
+			return m, nil
+		}
+		if m.confirmLeave {
+			return m.answerLeave(msg)
+		}
 		if m.mode != noInput {
 			return m.updateInput(msg)
 		}
@@ -235,8 +265,63 @@ func (m Model) updateKeys(msg tea.KeyMsg) (Model, tea.Cmd) {
 		return m.startInput(createInput), textinput.Blink
 	case "j":
 		return m.startInput(joinInput), textinput.Blink
+	case "x":
+		if m.selectedID() != "" && !m.busy {
+			m.confirmLeave, m.notice = true, ""
+		}
+	case "s":
+		if m.selectedID() != "" && !m.busy {
+			m.busy = true
+			return m, m.toggleLive(m.groups[m.sel])
+		}
 	}
 	return m, nil
+}
+
+// answerLeave handles the key pressed at "Leave <group>?": y leaves, any
+// other key keeps the group.
+func (m Model) answerLeave(msg tea.KeyMsg) (Model, tea.Cmd) {
+	m.confirmLeave = false
+	if msg.String() != "y" || m.selectedID() == "" {
+		return m, nil
+	}
+	g := m.groups[m.sel]
+	m.busy = true
+	c := m.client
+	// Select the group after it (or before, if it was the last), so the tab
+	// does not jump back to the first group.
+	next := ""
+	if len(m.groups) > 1 {
+		next = m.groups[(m.sel+1)%len(m.groups)].ID
+		if m.sel == len(m.groups)-1 {
+			next = m.groups[m.sel-1].ID
+		}
+	}
+	return m, func() tea.Msg {
+		if err := c.LeaveGroup(g.ID); err != nil {
+			return noticeMsg{"Could not leave " + CleanName(g.Name) + ": " + api.Reason(err)}
+		}
+		gs, err := c.MyGroups()
+		return groupsLoadedMsg{groups: gs, err: err, selectID: next,
+			notice: fmt.Sprintf("You left %s. To rejoin, use code %s", CleanName(g.Name), api.FormatJoinCode(g.JoinCode))}
+	}
+}
+
+// toggleLive turns "studying now" on or off for one group.
+func (m Model) toggleLive(g api.Group) tea.Cmd {
+	c := m.client
+	on := !g.ShareLive
+	return func() tea.Msg {
+		if err := c.SetMySharing(g.ID, map[string]bool{"share_live": on}); err != nil {
+			return noticeMsg{"Could not change what you share: " + api.Reason(err)}
+		}
+		gs, err := c.MyGroups()
+		notice := CleanName(g.Name) + " no longer sees when you are studying. It still sees your hours."
+		if on {
+			notice = CleanName(g.Name) + " now sees when you are studying."
+		}
+		return groupsLoadedMsg{groups: gs, err: err, selectID: g.ID, notice: notice}
+	}
 }
 
 func (m Model) startInput(mode inputMode) Model {

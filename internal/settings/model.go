@@ -30,9 +30,13 @@ type Model struct {
 	// key press never overwrites the stored value with the zero default.
 	streakMin int
 	profileOK bool
-	width    int
-	height   int
+	width     int
+	height    int
+	notice    string
 }
+
+// SetNotice shows a message under the account line.
+func (m *Model) SetNotice(text string) { m.notice = text }
 
 // New creates a new settings model, loading from local cache first.
 func New(c *api.Client) Model {
@@ -89,7 +93,12 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		}
 
 	case tea.KeyMsg:
+		m.notice = ""
 		switch msg.String() {
+		case "s":
+			if m.client.Offline() {
+				return m, func() tea.Msg { return common.SignInRequestMsg{} }
+			}
 		case "+", "=":
 			if m.settings.LeewayDaysPerWeek < 7 {
 				m.settings.LeewayDaysPerWeek++
@@ -169,6 +178,18 @@ func (m Model) View() string {
 
 	b.WriteString(common.TitleStyle.Render("Settings"))
 	b.WriteString("\n\n")
+
+	b.WriteString(common.AccentStyle.Render("  Account  "))
+	if m.client.Offline() {
+		b.WriteString(common.MutedStyle.Render("offline, hours on this computer only") + "  " + helpEntry("s", "sign in"))
+	} else {
+		b.WriteString(m.client.Email() + common.MutedStyle.Render("  (sign out: tpom logout)"))
+	}
+	b.WriteString("\n")
+	if m.notice != "" {
+		b.WriteString(common.WarningStyle.Render("  "+m.notice) + "\n")
+	}
+	b.WriteString("\n")
 
 	b.WriteString(common.AccentStyle.Render("  Streak leeway days per week"))
 	b.WriteString("\n")

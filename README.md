@@ -50,12 +50,12 @@ go build -o tpom .
 ## Getting Started
 
 ```bash
-tpom register    # Create a new account
-tpom login       # Sign in (prompts for email and password)
-tpom             # Launch the TUI
+tpom
 ```
 
-On first start tpom asks for your name (as friends see it), your subjects, a daily goal and your time zone (days start at 4 AM there). Run `tpom setup` to change them.
+The first time, tpom asks whether to sign in, create an account or use it offline, then sets you up: your name (as friends see it), your subjects, a daily goal and your time zone (days start at 4 AM there). Run `tpom setup` to change them later. `tpom login` and `tpom register` do the same from the command line.
+
+**Offline** keeps your subjects, sessions, todos and settings in `~/.pomo/offline.json` on this computer; everything but friends groups works. To sign in later, press `s` on the Board or Settings tab. What you studied offline then moves to your account (the file is kept as `offline-uploaded-<date>.json`).
 
 ### Friends
 
@@ -70,7 +70,7 @@ tpom group leave
 
 The **Board** tab shows the group in the app, and can create or join one too (`c`, `j`).
 
-Members see each other's hours per day and whether someone is studying right now, never individual sessions or subject names. Use `tpom group share --live=false` to hide "studying now".
+Members see each other's hours per day and whether someone is studying right now, never individual sessions or subject names. Hide "studying now" from a group with `s` on the Board tab, or `tpom group share --live=false`.
 
 To sign out:
 
@@ -139,9 +139,11 @@ Past days are read-only.
 | `g` | Next group (when you are in several) |
 | `c` | Create a group |
 | `j` | Join a group with its code |
+| `s` | Show or hide, for this group, when you are studying now |
+| `x` | Leave the group (asks first) |
 | `r` | Refresh (it also refreshes every 20 seconds) |
 
-A green dot marks who is studying now, with how long their timer has run. Bars compare each person with the leader.
+A green dot marks who is studying now, with how long their timer has run. Bars compare each person with the leader. In a wide window, `M T W T F S S` shows each day of the week against the person's daily goal (a full green block: goal met). Under the table, a line says what the group sees of you.
 
 ### Habits
 
@@ -191,7 +193,7 @@ This uploads your local sessions and habits to the cloud. Safe to run multiple t
 
 ## Data
 
-All data is synced via Supabase. Local auth credentials are stored at `~/.pomo/auth.json`.
+All data is synced via Supabase. Local auth credentials are stored at `~/.pomo/auth.json`; when used offline, data is in `~/.pomo/offline.json`.
 
 ### Developing against a local Supabase
 

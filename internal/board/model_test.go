@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -15,6 +16,29 @@ type fakeClient struct {
 	boards  map[string][]api.BoardMember
 	joinErr error
 	byCode  map[string]api.Group
+	offline bool
+	left    []string
+}
+
+func (f *fakeClient) Offline() bool { return f.offline }
+func (f *fakeClient) LeaveGroup(id string) error {
+	f.left = append(f.left, id)
+	var keep []api.Group
+	for _, g := range f.groups {
+		if g.ID != id {
+			keep = append(keep, g)
+		}
+	}
+	f.groups = keep
+	return nil
+}
+func (f *fakeClient) SetMySharing(id string, fields map[string]bool) error {
+	for i := range f.groups {
+		if f.groups[i].ID == id {
+			f.groups[i].ShareLive = fields["share_live"]
+		}
+	}
+	return nil
 }
 
 func (f *fakeClient) MyGroups() ([]api.Group, error) { return f.groups, nil }
@@ -222,5 +246,56 @@ func TestNoticeFades(t *testing.T) {
 	m, _ = m.Update(clockMsg{})
 	if m.notice != "" {
 		t.Errorf("notice still shown: %q", m.notice)
+	}
+}
+
+func TestLeaveAsksFirst(t *testing.T) {
+	f := crew()
+	f.groups = append(f.groups, api.Group{ID: "g2", Name: "Lab", JoinCode: "b2c3d4e5f6a1", Members: 3})
+	m := newModel(f)
+	m = run(m, key("x"))
+	if !m.IsTyping() || !strings.Contains(m.View(), "Leave Study Crew?") {
+		t.Fatalf("x should ask:\n%s", m.View())
+	}
+	m = run(m, key("n"))
+	if m.IsTyping() || len(f.left) != 0 {
+		t.Fatalf("n should keep the group: left %v", f.left)
+	}
+	m = run(m, key("x"))
+	m = run(m, key("y"))
+	if len(f.left) != 1 || f.left[0] != "g1" || m.selectedID() != "g2" {
+		t.Fatalf("left %v, selected %q", f.left, m.selectedID())
+	}
+	if !strings.Contains(m.View(), "You left Study Crew. To rejoin, use code a1b2-c3d4-e5f6") {
+		t.Errorf("no confirmation:\n%s", m.View())
+	}
+}
+
+func TestSharingIsShownAndToggles(t *testing.T) {
+	f := crew()
+	f.groups[0].ShareLive = true
+	m := newModel(f)
+	if !strings.Contains(m.View(), "sees your hours and when you are") {
+		t.Fatalf("sharing not explained:\n%s", m.View())
+	}
+	m = run(m, key("s"))
+	if f.groups[0].ShareLive || !strings.Contains(m.View(), "not when you are studying now") ||
+		!strings.Contains(m.View(), "no longer sees when you are studying") {
+		t.Errorf("after s:\n%s", m.View())
+	}
+}
+
+func TestOfflineOffersSignIn(t *testing.T) {
+	m := New(&fakeClient{offline: true})
+	m.width, m.height = 80, 24
+	if !strings.Contains(m.View(), "sign in or create an account") {
+		t.Fatalf("offline board:\n%s", m.View())
+	}
+	_, cmd := m.Update(key("s"))
+	if cmd == nil {
+		t.Fatal("s should ask to sign in")
+	}
+	if _, ok := cmd().(common.SignInRequestMsg); !ok {
+		t.Error("s should send SignInRequestMsg")
 	}
 }

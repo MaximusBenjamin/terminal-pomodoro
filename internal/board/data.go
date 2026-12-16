@@ -40,6 +40,9 @@ type Row struct {
 	Streak   int
 	Studying bool
 	For      time.Duration // how long the running timer has gone, when Studying
+	// WeekDays holds Monday to Sunday of the member's week; -1 for days
+	// still to come.
+	WeekDays [7]float64
 }
 
 // Hours returns the row's hours for p.
@@ -101,6 +104,12 @@ func BuildRows(members []api.BoardMember, p Period, now time.Time) []Row {
 			Week:   weekHours(m, today),
 			GoalH:  float64(m.DailyGoalMinutes) / 60,
 			Streak: streakOf(m, today),
+		}
+		for i, d := 0, mondayOf(today); i < 7; i, d = i+1, d.AddDate(0, 0, 1) {
+			r.WeekDays[i] = -1
+			if !d.After(today) {
+				r.WeekDays[i] = m.Days[d.Format(dayKey)]
+			}
 		}
 		if m.StudyingSince != nil {
 			r.Studying = true

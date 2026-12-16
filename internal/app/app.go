@@ -67,7 +67,20 @@ type Model struct {
 	// quitConfirm is set when q was pressed while a timer run is in progress:
 	// quitting then would lose the session, so the app asks first.
 	quitConfirm bool
+
+	// notice is a one-time message under the tab (such as "Signed in as
+	// ..."); the next key press clears it.
+	notice string
+	// signIn is set when the app quit to show the sign-in screen.
+	signIn bool
 }
+
+// SetNotice shows a one-time message under the tab.
+func (m *Model) SetNotice(text string) { m.notice = text }
+
+// SignInRequested reports that the app quit so the person can sign in
+// (tpom was used offline).
+func (m Model) SignInRequested() bool { return m.signIn }
 
 // New creates the top-level application model with all sub-models.
 func New(c *api.Client) Model {
@@ -154,7 +167,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		return m, tea.Batch(cmds...)
 
+	case common.SignInRequestMsg:
+		if m.timer.IsActive() {
+			text := "Stop the timer first: signing in restarts tpom."
+			m.board.SetNotice(text)
+			m.settings.SetNotice(text)
+			return m, nil
+		}
+		m.signIn = true
+		return m, tea.Quit
+
 	case tea.KeyMsg:
+		m.notice = ""
 		if m.quitConfirm {
 			m.quitConfirm = false
 			if msg.String() == "y" {
@@ -457,10 +481,23 @@ func (m Model) View() string {
 		content = m.settings.View()
 	}
 
-	if m.quitConfirm {
-		content += "\n\n" + common.WarningStyle.Render(
-			"  The timer is running. Quit and lose this session? [y] quit  [any other key] keep going")
+	// Messages under the tab: always in view, the tab is cut short instead.
+	extra := ""
+	if m.notice != "" {
+		extra += "\n\n" + common.SuccessStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(m.notice)
 	}
+	if m.quitConfirm {
+		extra += "\n\n" + common.WarningStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(
+			"The timer is running. Quit and lose this session? [y] quit  [any other key] keep going")
+	}
+
+	// Never taller than the panel: the tab bar must stay in view. (Border,
+	// padding, tab bar and separator take 6 lines.)
+	room := m.height - 6
+	if extra != "" {
+		room -= lipgloss.Height(extra) - 1
+	}
+	content = lipgloss.NewStyle().MaxHeight(max(1, room)).Render(content) + extra
 
 	// Compose the inner layout.
 	inner := lipgloss.JoinVertical(lipgloss.Left,

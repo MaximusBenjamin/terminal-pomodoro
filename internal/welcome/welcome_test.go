@@ -1,0 +1,273 @@
+package welcome
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+type fakeClient struct {
+	offline bool
+	profile api.Profile
+	habits  []common.Habit
+	saved   map[string]interface{}
+	added   []string
+	joinErr error
+	joined  []string
+}
+
+func (f *fakeClient) Offline() bool                    { return f.offline }
+func (f *fakeClient) GetProfile() (api.Profile, error) { return f.profile, nil }
+func (f *fakeClient) ListHabits() ([]common.Habit, error) {
+	return f.habits, nil
+}
+func (f *fakeClient) SaveProfile(m map[string]interface{}) error { f.saved = m; return nil }
+func (f *fakeClient) AddHabit(name, _ string) (int, error) {
+	f.added = append(f.added, name)
+	return len(f.added), nil
+}
+func (f *fakeClient) JoinGroup(code string) error {
+	f.joined = append(f.joined, code)
+	return f.joinErr
+}
+
+type world struct {
+	account *fakeClient
+	local   *fakeClient
+	logins  int
+}
+
+func newWorld() *world {
+	return &world{account: &fakeClient{profile: api.Profile{DailyGoalMinutes: 240}}, local: &fakeClient{offline: true}}
+}
+
+func (w *world) deps() Deps {
+	auth := func(email, pw string) (api.AuthToken, error) {
+		w.logins++
+		if pw != "rightpass" {
+			return api.AuthToken{}, errors.New("login failed: Invalid login credentials")
+		}
+		return api.AuthToken{AccessToken: "t", Email: email}, nil
+	}
+	return Deps{
+		Login:    auth,
+		Register: auth,
+		SignedIn: func(api.AuthToken) (Client, string, error) { return w.account, "", nil },
+		Offline:  func() (Client, error) { return w.local, nil },
+	}
+}
+
+// run applies msg and every message its commands produce (not the cursor
+// blink, which waits).
+func run(m Model, msg tea.Msg) Model {
+	queue := []tea.Msg{msg}
+	for len(queue) > 0 {
+		next, cmd := m.Update(queue[0])
+		m = next.(Model)
+		queue = append(queue[1:], drain(cmd)...)
+	}
+	return m
+}
+
+func drain(cmd tea.Cmd) []tea.Msg {
+	if cmd == nil {
+		return nil
+	}
+	done := make(chan tea.Msg, 1)
+	go func() { done <- cmd() }()
+	select {
+	case got := <-done:
+		switch msg := got.(type) {
+		case tea.BatchMsg:
+			var out []tea.Msg
+			for _, c := range msg {
+				out = append(out, drain(c)...)
+			}
+			return out
+		case tea.QuitMsg, nil:
+			return nil
+		default:
+			return []tea.Msg{msg}
+		}
+	case <-time.After(50 * time.Millisecond):
+		return nil
+	}
+}
+
+func keys(m Model, ks ...string) Model {
+	for _, k := range ks {
+		var msg tea.KeyMsg
+		switch k {
+		case "enter":
+			msg = tea.KeyMsg{Type: tea.KeyEnter}
+		case "esc":
+			msg = tea.KeyMsg{Type: tea.KeyEsc}
+		case "tab":
+			msg = tea.KeyMsg{Type: tea.KeyTab}
+		case "ctrl+u":
+			msg = tea.KeyMsg{Type: tea.KeyCtrlU}
+		default:
+			msg = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
+		}
+		m = run(m, msg)
+	}
+	return m
+}
+
+func typeText(m Model, s string) Model {
+	return run(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)})
+}
+
+func TestWrongPasswordSaysSoAndKeepsTheEmail(t *testing.T) {
+	w := newWorld()
+	m := keys(New(w.deps(), false), "s")
+	m = typeText(m, "alex@tpom.test")
+	m = keys(m, "enter")
+	m = typeText(m, "nope")
+	m = keys(m, "enter")
+	v := m.View()
+	if !strings.Contains(v, "Wrong email or password") || m.outcome != Quit || m.screen != credsScreen {
+		t.Fatalf("wrong password: screen %d\n%s", m.screen, v)
+	}
+	if m.fields[0].Value() != "alex@tpom.test" || m.fields[1].Value() != "" || m.focus != 1 {
+		t.Errorf("want the email kept and the password cleared and focused: %q %q focus %d",
+			m.fields[0].Value(), m.fields[1].Value(), m.focus)
+	}
+	m = typeText(m, "rightpass")
+	m = keys(m, "enter")
+	if m.screen != setupScreen || !strings.Contains(m.View(), "Signed in as alex@tpom.test") {
+		t.Fatalf("after the right password: screen %d\n%s", m.screen, m.View())
+	}
+}
+
+func TestRegisterChecksBeforeAsking(t *testing.T) {
+	w := newWorld()
+	m := keys(New(w.deps(), false), "c")
+	m = typeText(m, "not-an-email")
+	m = keys(m, "enter")
+	m = typeText(m, "rightpass")
+	m = keys(m, "tab")
+	m = typeText(m, "rightpasz")
+	m = keys(m, "enter")
+	if !strings.Contains(m.View(), "email address") || w.logins != 0 {
+		t.Fatalf("bad email not caught:\n%s", m.View())
+	}
+	m.fields[0].SetValue("new@tpom.test")
+	m.focus = 2
+	m = keys(m, "enter")
+	if !strings.Contains(m.View(), "do not match") || w.logins != 0 {
+		t.Fatalf("mismatch not caught:\n%s", m.View())
+	}
+}
+
+func TestNewAccountAnswersTheSetupQuestions(t *testing.T) {
+	t.Setenv("TZ", "Asia/Tokyo")
+	w := newWorld()
+	w.account.joinErr = errors.New("unknown code")
+	m := keys(New(w.deps(), false), "c")
+	m = typeText(m, "new@tpom.test")
+	m = keys(m, "enter")
+	m = typeText(m, "rightpass")
+	m = keys(m, "enter")
+	m = typeText(m, "rightpass")
+	m = keys(m, "enter")
+	if !strings.Contains(m.View(), "Account created for new@tpom.test") {
+		t.Fatalf("no greeting:\n%s", m.View())
+	}
+	m = keys(m, "enter") // empty name: refused
+	if !strings.Contains(m.View(), "1 to 24 characters") {
+		t.Fatalf("empty name accepted:\n%s", m.View())
+	}
+	m = typeText(m, "Nina")
+	m = keys(m, "enter")
+	m = typeText(m, "maths, chemistry")
+	m = keys(m, "enter")
+	m = keys(m, "ctrl+u")
+	m = typeText(m, "2,5")
+	m = keys(m, "enter", "enter") // goal; keep the detected time zone
+	m = typeText(m, "zzzz")
+	m = keys(m, "enter")
+	if !strings.Contains(m.View(), "no group has this code") || m.outcome == Ready {
+		t.Fatalf("bad code: outcome %d\n%s", m.outcome, m.View())
+	}
+	w.account.joinErr = nil
+	m = keys(m, "enter")
+	if m.outcome != Ready {
+		t.Fatalf("not done:\n%s", m.View())
+	}
+	f := w.account
+	if f.saved["display_name"] != "Nina" || f.saved["daily_goal_minutes"] != 150 || f.saved["timezone"] != "Asia/Tokyo" || f.saved["setup_done"] != true {
+		t.Errorf("saved %v", f.saved)
+	}
+	if strings.Join(f.added, ",") != "maths,chemistry" {
+		t.Errorf("subjects %v", f.added)
+	}
+	if !strings.Contains(m.Notice(), "joined the group") {
+		t.Errorf("notice %q", m.Notice())
+	}
+}
+
+func TestSetUpAccountGoesStraightIn(t *testing.T) {
+	w := newWorld()
+	w.account.profile.SetupDone = true
+	m := keys(New(w.deps(), false), "enter")
+	m = typeText(m, "alex@tpom.test")
+	m = keys(m, "enter")
+	m = typeText(m, "rightpass")
+	m = keys(m, "enter")
+	if m.outcome != Ready || m.Client() != w.account {
+		t.Fatalf("outcome %d", m.outcome)
+	}
+}
+
+func TestOfflineAsksOnlySubjectsAndGoal(t *testing.T) {
+	w := newWorld()
+	m := keys(New(w.deps(), false), "o")
+	if !strings.Contains(m.View(), "1 of 2") {
+		t.Fatalf("offline setup:\n%s", m.View())
+	}
+	m = keys(m, "esc")
+	if m.screen != chooseScreen {
+		t.Fatalf("esc should go back to the choice")
+	}
+	m = keys(m, "o")
+	m = typeText(m, "history")
+	m = keys(m, "enter", "enter")
+	if m.outcome != Ready || m.Client() != w.local {
+		t.Fatalf("outcome %d", m.outcome)
+	}
+	if _, ok := w.local.saved["display_name"]; ok || w.local.saved["setup_done"] != true || len(w.local.added) != 1 {
+		t.Errorf("offline saved %v added %v", w.local.saved, w.local.added)
+	}
+}
+
+func TestFromOfflineCanGoBack(t *testing.T) {
+	w := newWorld()
+	m := New(w.deps(), true)
+	if !strings.Contains(m.View(), "Keep using offline") {
+		t.Fatalf("no way back:\n%s", m.View())
+	}
+	m = keys(m, "q")
+	if m.outcome != KeepOffline {
+		t.Errorf("outcome %d", m.outcome)
+	}
+}
+
+func TestFriendlyAuthErrors(t *testing.T) {
+	for in, want := range map[string]string{
+		"signup failed: User already registered":                   "already an account",
+		"login failed: Email not confirmed":                        "Confirm your email",
+		"login request failed: dial tcp 1.2.3.4:443: no route":     "Could not reach",
+		"signup failed: Password should be at least 6 characters.": "at least 6",
+		"something odd":                                            "Could not sign in: something odd",
+	} {
+		if got := friendlyAuthError(errors.New(in), false); !strings.Contains(got, want) {
+			t.Errorf("%q -> %q, want %q", in, got, want)
+		}
+	}
+}

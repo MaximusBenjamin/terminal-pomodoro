@@ -143,18 +143,8 @@ func Run(c Client, in io.Reader, out io.Writer) error {
 		return err
 	}
 
-	for i, s := range subjects {
-		if _, err := c.AddHabit(s, habitColors[(len(habits)+i)%len(habitColors)]); err != nil {
-			return fmt.Errorf("adding %q: %w", s, err)
-		}
-	}
-	if err := c.SaveProfile(map[string]interface{}{
-		"display_name":       name,
-		"daily_goal_minutes": goal,
-		"timezone":           tz,
-		"setup_done":         true,
-	}); err != nil {
-		return fmt.Errorf("saving your settings: %w", err)
+	if err := Save(c, len(habits), Answers{Name: name, Subjects: subjects, GoalMinutes: goal, Timezone: tz}); err != nil {
+		return err
 	}
 	if code != "" {
 		if err := c.JoinGroup(code); err != nil {
@@ -164,6 +154,36 @@ func Run(c Client, in io.Reader, out io.Writer) error {
 		}
 	}
 	fmt.Fprintln(out, "All set. Change these any time with: tpom setup")
+	return nil
+}
+
+// Answers are what setup asks. Empty Name and Timezone are not saved (an
+// offline setup does not ask them).
+type Answers struct {
+	Name        string
+	Subjects    []string
+	GoalMinutes int
+	Timezone    string
+}
+
+// Save adds the new subjects (after the existing ones, for their colours)
+// and saves the settings, marking setup done.
+func Save(c Client, existing int, a Answers) error {
+	for i, s := range a.Subjects {
+		if _, err := c.AddHabit(s, habitColors[(existing+i)%len(habitColors)]); err != nil {
+			return fmt.Errorf("adding %q: %w", s, err)
+		}
+	}
+	fields := map[string]interface{}{"daily_goal_minutes": a.GoalMinutes, "setup_done": true}
+	if a.Name != "" {
+		fields["display_name"] = a.Name
+	}
+	if a.Timezone != "" {
+		fields["timezone"] = a.Timezone
+	}
+	if err := c.SaveProfile(fields); err != nil {
+		return fmt.Errorf("saving your settings: %w", err)
+	}
 	return nil
 }
 

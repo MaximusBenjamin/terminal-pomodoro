@@ -187,10 +187,41 @@ func TestTableFitsEveryWidth(t *testing.T) {
 	}
 	// Wide: every column is there.
 	wide := renderTable(rows, Week, 160, 0)
-	for _, s := range []string{"Streak", "studying 11h 0m", "━", "Bartholomew Longname-…"} {
+	for _, s := range []string{"Streak", "studying 11h 0m", "━", "Bartholomew Lon… (you)", "M T W T F S S"} {
 		if !strings.Contains(wide, s) {
 			t.Errorf("wide table lacks %q:\n%s", s, wide)
 		}
+	}
+	if got := fitName(Row{Name: "Bartholomew", IsMe: true}, 11); got != "Bart… (you)" {
+		t.Errorf("fitName = %q, want a shortened name with (you)", got)
+	}
+}
+
+func TestNarrowTableKeepsYouAndBothPeriods(t *testing.T) {
+	ms := []api.BoardMember{
+		member("Alex", "2026-12-16", map[string]float64{"2026-12-16": 3}),
+		member("Priya", "2026-12-16", map[string]float64{"2026-12-15": 7}),
+		member("Mei", "2026-12-16", map[string]float64{"2026-12-14": 6}),
+	}
+	ms[0].IsMe = true
+	ms[2].StudyingSince = tp(now.Add(-80 * time.Minute))
+	// 50 columns: the panel leaves 42 for the board.
+	out := renderTable(BuildRows(ms, Week, now), Week, 42, 0)
+	for _, s := range []string{"Alex (you)", "Week", "Today", "1h 20m"} {
+		if !strings.Contains(out, s) {
+			t.Errorf("42 columns: table lacks %q:\n%s", s, out)
+		}
+	}
+}
+
+func TestWeekDays(t *testing.T) {
+	// now is Wednesday 2026-12-16: Monday and Tuesday are past, Thursday on
+	// still to come.
+	m := member("A", "2026-12-16", map[string]float64{"2026-12-14": 2, "2026-12-16": 5})
+	r := BuildRows([]api.BoardMember{m}, Week, now)[0]
+	want := [7]float64{2, 0, 5, -1, -1, -1, -1}
+	if r.WeekDays != want {
+		t.Errorf("WeekDays = %v, want %v", r.WeekDays, want)
 	}
 }
 

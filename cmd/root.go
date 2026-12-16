@@ -7,6 +7,7 @@ import (
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/app"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/setup"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/welcome"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
 )
@@ -23,39 +24,151 @@ var rootCmd = &cobra.Command{
 	Use:   "tpom",
 	Short: "A minimalist pomodoro timer for the terminal",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if !api.IsLoggedIn() {
-			fmt.Println("Please run: tpom login")
-			fmt.Println("Or register: tpom register")
-			return nil
-		}
+		return runApp()
+	},
+}
 
-		c, err := api.NewClient()
-		if err != nil {
-			return fmt.Errorf("initializing API client: %w", err)
-		}
-		defer c.Close()
-
-		// First run: ask name, subjects, daily goal and time zone before the
-		// full-screen app. Skipped when the settings cannot be read.
-		if setup.Needed(c) {
-			if err := setup.Run(c, os.Stdin, os.Stdout); err != nil {
-				return fmt.Errorf("setup: %w", err)
+// runApp starts tpom: the welcome screen when nobody is signed in on this
+// computer and it is not used offline, then the app. Signing in from the
+// app (offline use) comes back here for the welcome screen.
+func runApp() error {
+	notice := ""
+	wantSignIn := false
+	for {
+		var c *api.Client
+		var err error
+		switch {
+		case api.IsLoggedIn():
+			if c, err = api.NewClient(); err != nil {
+				return fmt.Errorf("initializing API client: %w", err)
 			}
+			if api.HasOfflineData() {
+				// Signed in with `tpom login` after using tpom offline.
+				if n, err := moveOfflineData(c); err == nil && n != "" {
+					notice = n
+				}
+			}
+			// Set up with `tpom register` or on another device: ask the
+			// setup questions before the app. Skipped when the settings
+			// cannot be read.
+			if setup.Needed(c) {
+				if err := setup.Run(c, os.Stdin, os.Stdout); err != nil {
+					return fmt.Errorf("setup: %w", err)
+				}
+			}
+		case api.HasOfflineData() && !wantSignIn:
+			if c, err = api.NewOfflineClient(); err != nil {
+				return fmt.Errorf("opening the offline data: %w", err)
+			}
+		default:
+			w, err := runWelcome(wantSignIn)
+			if err != nil {
+				return err
+			}
+			wantSignIn = false
+			switch w.Outcome() {
+			case welcome.Quit:
+				return nil
+			case welcome.KeepOffline:
+				continue
+			}
+			c = w.Client().(*api.Client)
+			notice = w.Notice()
 		}
 
 		m := app.New(c)
+		m.SetNotice(notice)
+		notice = ""
 		p := tea.NewProgram(m, tea.WithAltScreen())
 		finalModel, err := p.Run()
 		if err != nil {
 			return err
 		}
+		am, _ := finalModel.(app.Model)
 		// Bubble Tea does not flush pending commands after tea.Quit, so if the
 		// user quit mid-run, best-effort clear the published live_state here.
-		if am, ok := finalModel.(app.Model); ok && am.TimerWasActive() {
+		if am.TimerWasActive() {
 			_ = c.ClearLiveState()
 		}
-		return nil
-	},
+		if !am.SignInRequested() {
+			return nil
+		}
+		wantSignIn = true
+	}
+}
+
+// runWelcome shows the welcome screen: sign in, create an account or use
+// tpom offline, then the setup questions.
+func runWelcome(fromOffline bool) (welcome.Model, error) {
+	deps := welcome.Deps{
+		Login:    api.Login,
+		Register: api.Register,
+		SignedIn: func(tok api.AuthToken) (welcome.Client, string, error) {
+			if err := api.SaveAuth(tok); err != nil {
+				return nil, "", fmt.Errorf("saving the sign-in: %w", err)
+			}
+			c, err := api.NewClient()
+			if err != nil {
+				return nil, "", err
+			}
+			notice := ""
+			if api.HasOfflineData() {
+				n, err := moveOfflineData(c)
+				if err != nil {
+					notice = "Your offline hours are still on this computer, not in your account: " + err.Error()
+				} else {
+					notice = n
+				}
+			}
+			return c, notice, nil
+		},
+		Offline: func() (welcome.Client, error) { return api.NewOfflineClient() },
+	}
+	p := tea.NewProgram(welcome.New(deps, fromOffline), tea.WithAltScreen())
+	final, err := p.Run()
+	if err != nil {
+		return welcome.Model{}, err
+	}
+	return final.(welcome.Model), nil
+}
+
+// moveOfflineData adds what was studied offline on this computer to the
+// signed-in account, and says what moved ("" for nothing).
+func moveOfflineData(c *api.Client) (string, error) {
+	sum, err := c.UploadOffline()
+	if err != nil {
+		return "", err
+	}
+	if sum.Sessions == 0 {
+		return "", nil
+	}
+	return fmt.Sprintf("Your %d offline %s (%.1fh) are now in your account.", sum.Sessions, plural(sum.Sessions, "session", "sessions"), sum.Hours), nil
+}
+
+// reportOfflineMove moves offline data to the account just signed in to,
+// after `tpom login` or `tpom register`, and says what happened.
+func reportOfflineMove() {
+	if !api.HasOfflineData() {
+		return
+	}
+	c, err := api.NewClient()
+	if err == nil {
+		var n string
+		if n, err = moveOfflineData(c); err == nil {
+			if n != "" {
+				fmt.Println(n)
+			}
+			return
+		}
+	}
+	fmt.Printf("Your offline hours are still on this computer, not in your account (%v). tpom tries again when it starts.\n", err)
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }
 
 // Execute runs the root command.

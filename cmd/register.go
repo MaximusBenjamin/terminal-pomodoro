@@ -55,6 +55,7 @@ var registerCmd = &cobra.Command{
 		}
 
 		fmt.Printf("Account created and logged in as %s\n", token.Email)
+		reportOfflineMove()
 		return nil
 	},
 }

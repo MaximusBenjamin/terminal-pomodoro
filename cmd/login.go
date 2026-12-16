@@ -45,6 +45,7 @@ var loginCmd = &cobra.Command{
 		}
 
 		fmt.Printf("Logged in as %s\n", token.Email)
+		reportOfflineMove()
 		return nil
 	},
 }

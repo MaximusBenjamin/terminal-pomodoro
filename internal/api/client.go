@@ -28,7 +28,11 @@ type Client struct {
 	authToken    string
 	refreshToken string
 	userID       string // Supabase user id (JWT "sub"); see liveStateFilter.
+	email        string
 	httpClient   *http.Client
+	// local is set when tpom is used without an account: everything is kept
+	// in the offline file instead (see offline.go).
+	local *offlineStore
 }
 
 // NewClient creates a new Supabase API client with the stored auth token.
@@ -57,9 +61,13 @@ func NewClient() (*Client, error) {
 		authToken:    auth.AccessToken,
 		refreshToken: auth.RefreshToken,
 		userID:       userIDFromJWT(auth.AccessToken),
+		email:        auth.Email,
 		httpClient:   &http.Client{Timeout: 15 * time.Second},
 	}, nil
 }
+
+// Email is the signed-in account's email ("" offline).
+func (c *Client) Email() string { return c.email }
 
 // NewClientWithToken creates a client with a specific auth token (used during login/register).
 func NewClientWithToken(token string) *Client {
@@ -101,6 +109,9 @@ func (c *Client) Close() error {
 
 // doRequest performs an HTTP request to the Supabase REST API.
 func (c *Client) doRequest(method, path string, body interface{}, headers map[string]string) ([]byte, error) {
+	if c.local != nil {
+		return nil, ErrOffline // every offline call is answered from the file before this
+	}
 	var bodyReader io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -196,6 +207,9 @@ type apiHabit struct {
 }
 
 func (c *Client) ListHabits() ([]common.Habit, error) {
+	if c.local != nil {
+		return c.local.listHabits()
+	}
 	data, err := c.doRequest("GET", "/rest/v1/habits?archived=eq.false&order=name", nil, nil)
 	if err != nil {
 		return nil, err
@@ -220,6 +234,9 @@ func (c *Client) ListHabits() ([]common.Habit, error) {
 }
 
 func (c *Client) AddHabit(name, color string) (int, error) {
+	if c.local != nil {
+		return c.local.addHabit(name, color)
+	}
 	body := map[string]interface{}{
 		"name":  name,
 		"color": color,
@@ -245,12 +262,18 @@ func (c *Client) AddHabit(name, color string) (int, error) {
 // ArchiveHabit hides a habit from the lists and the timer. Its sessions and
 // hours stay; the database refuses to delete a habit that still has sessions.
 func (c *Client) ArchiveHabit(id int) error {
+	if c.local != nil {
+		return c.local.setHabit(id, func(h *apiHabit) { h.Archived = true })
+	}
 	path := fmt.Sprintf("/rest/v1/habits?id=eq.%d", id)
 	_, err := c.doRequest("PATCH", path, map[string]interface{}{"archived": true}, nil)
 	return err
 }
 
 func (c *Client) GetHabit(id int) (common.Habit, error) {
+	if c.local != nil {
+		return c.local.getHabit(id)
+	}
 	path := fmt.Sprintf("/rest/v1/habits?id=eq.%d", id)
 	data, err := c.doRequest("GET", path, nil, nil)
 	if err != nil {
@@ -278,6 +301,9 @@ func (c *Client) GetHabit(id int) (common.Habit, error) {
 // SetHabitCountsForStreak toggles whether a habit is required for the daily
 // completion check that drives the streak counter.
 func (c *Client) SetHabitCountsForStreak(id int, counts bool) error {
+	if c.local != nil {
+		return c.local.setHabit(id, func(h *apiHabit) { h.CountsForStreak = counts })
+	}
 	body := map[string]interface{}{"counts_for_streak": counts}
 	path := fmt.Sprintf("/rest/v1/habits?id=eq.%d", id)
 	_, err := c.doRequest("PATCH", path, body, nil)
@@ -314,6 +340,9 @@ type SessionWithHabit struct {
 // CreateSession saves a timed session. start is when the timer was started, so
 // that saving less than the measured time keeps the session on the right day.
 func (c *Client) CreateSession(habitID, plannedMinutes, actualSeconds, overtimeSeconds int, completed bool, start time.Time) error {
+	if c.local != nil {
+		return c.local.createSession(habitID, plannedMinutes, actualSeconds, overtimeSeconds, completed, start)
+	}
 
 	body := map[string]interface{}{
 		"habit_id":         habitID,
@@ -331,6 +360,9 @@ func (c *Client) CreateSession(habitID, plannedMinutes, actualSeconds, overtimeS
 
 func (c *Client) CreateManualSession(habitID int, startTime, endTime time.Time, actualSeconds int) error {
 	plannedMinutes := actualSeconds / 60
+	if c.local != nil {
+		return c.local.createSession(habitID, plannedMinutes, actualSeconds, 0, true, startTime)
+	}
 	body := map[string]interface{}{
 		"habit_id":         habitID,
 		"planned_minutes":  plannedMinutes,
@@ -347,6 +379,9 @@ func (c *Client) CreateManualSession(habitID int, startTime, endTime time.Time, 
 // and completed are left as recorded; overtime moves with the length change
 // (see EditedOvertime) so an edit does not wipe it.
 func (c *Client) UpdateSession(id, habitID int, startTime time.Time, actualSeconds, overtimeSeconds int) error {
+	if c.local != nil {
+		return c.local.updateSession(id, habitID, startTime, actualSeconds, overtimeSeconds)
+	}
 	body := map[string]interface{}{
 		"habit_id":         habitID,
 		"actual_seconds":   actualSeconds,
@@ -359,21 +394,31 @@ func (c *Client) UpdateSession(id, habitID int, startTime time.Time, actualSecon
 }
 
 func (c *Client) DeleteSession(id int) error {
+	if c.local != nil {
+		return c.local.deleteSession(id)
+	}
 	path := fmt.Sprintf("/rest/v1/sessions?id=eq.%d", id)
 	_, err := c.doRequest("DELETE", path, nil, nil)
 	return err
 }
 
 func (c *Client) ListSessionsWithHabits(limit int) ([]SessionWithHabit, error) {
-	path := "/rest/v1/sessions?select=*,habits(name,color)&order=start_time.desc&limit=" + url.QueryEscape(strconv.Itoa(limit))
-	data, err := c.doRequest("GET", path, nil, nil)
-	if err != nil {
-		return nil, err
-	}
-
 	var apiSessions []apiSession
-	if err := json.Unmarshal(data, &apiSessions); err != nil {
-		return nil, fmt.Errorf("decoding sessions: %w", err)
+	if c.local != nil {
+		all, err := c.local.sessions()
+		if err != nil {
+			return nil, err
+		}
+		apiSessions = all[:min(limit, len(all))]
+	} else {
+		path := "/rest/v1/sessions?select=*,habits(name,color)&order=start_time.desc&limit=" + url.QueryEscape(strconv.Itoa(limit))
+		data, err := c.doRequest("GET", path, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(data, &apiSessions); err != nil {
+			return nil, fmt.Errorf("decoding sessions: %w", err)
+		}
 	}
 
 	result := make([]SessionWithHabit, len(apiSessions))
@@ -447,6 +492,9 @@ func MondayOfWeek(offset int) time.Time {
 
 // fetchAllSessions retrieves all sessions from Supabase for aggregate queries.
 func (c *Client) fetchAllSessions() ([]apiSession, error) {
+	if c.local != nil {
+		return c.local.sessions()
+	}
 	data, err := c.doRequest("GET", "/rest/v1/sessions?select=*,habits(name,color)&order=start_time.desc", nil, nil)
 	if err != nil {
 		return nil, err
@@ -706,6 +754,10 @@ func (c *Client) HabitBreakdownForPeriod(days int) ([]HabitBreakdown, error) {
 
 // GetLeeway fetches the leeway_days_per_week setting from Supabase.
 func (c *Client) GetLeeway() (int, error) {
+	if c.local != nil {
+		p, err := c.local.profile()
+		return p.LeewayPerWeek, err
+	}
 	data, err := c.doRequest("GET", "/rest/v1/user_settings?select=leeway_days_per_week", nil, map[string]string{
 		"Accept": "application/vnd.pgrst.object+json",
 	})
@@ -723,6 +775,9 @@ func (c *Client) GetLeeway() (int, error) {
 
 // SetLeeway upserts the leeway_days_per_week setting in Supabase.
 func (c *Client) SetLeeway(leeway int) error {
+	if c.local != nil {
+		return c.local.saveProfile(map[string]interface{}{"leeway_days_per_week": leeway})
+	}
 	body := map[string]interface{}{
 		"leeway_days_per_week": leeway,
 		"updated_at":           time.Now().UTC().Format(time.RFC3339),
@@ -769,7 +824,7 @@ type apiLiveState struct {
 // userID is unknown. Filters by user_id rather than relying on RLS alone, to
 // match the writers.
 func (c *Client) GetLiveState() (*common.LiveState, error) {
-	if c.userID == "" {
+	if c.local != nil || c.userID == "" {
 		return nil, nil
 	}
 	data, err := c.doRequest("GET", "/rest/v1/live_state"+c.liveStateFilter(), nil, map[string]string{
@@ -801,6 +856,9 @@ func (c *Client) GetLiveState() (*common.LiveState, error) {
 
 // StartLiveState upserts the live_state row at the start of a run.
 func (c *Client) StartLiveState(habitID, plannedMinutes int, startedAt time.Time) error {
+	if c.local != nil {
+		return nil // offline: there is no one to show the timer to
+	}
 	body := map[string]interface{}{
 		"state":                "running",
 		"habit_id":             habitID,
@@ -820,7 +878,7 @@ func (c *Client) StartLiveState(habitID, plannedMinutes int, startedAt time.Time
 // PatchLiveState updates the row on a transition (pause/resume/overtime).
 // startedAt is nil for paused (the anchor is cleared and elapsedBase is frozen).
 func (c *Client) PatchLiveState(state string, startedAt *time.Time, elapsedBase int) error {
-	if c.userID == "" {
+	if c.userID == "" || c.local != nil {
 		return nil // best-effort; never emit an unscoped (all-rows) UPDATE
 	}
 	body := map[string]interface{}{
@@ -840,7 +898,7 @@ func (c *Client) PatchLiveState(state string, startedAt *time.Time, elapsedBase 
 
 // HeartbeatLiveState bumps updated_at so a running row isn't treated as stale.
 func (c *Client) HeartbeatLiveState() error {
-	if c.userID == "" {
+	if c.userID == "" || c.local != nil {
 		return nil // best-effort; never emit an unscoped (all-rows) UPDATE
 	}
 	body := map[string]interface{}{
@@ -852,7 +910,7 @@ func (c *Client) HeartbeatLiveState() error {
 
 // ClearLiveState marks the run finished (idle/inactive).
 func (c *Client) ClearLiveState() error {
-	if c.userID == "" {
+	if c.userID == "" || c.local != nil {
 		return nil // best-effort; never emit an unscoped (all-rows) UPDATE
 	}
 	body := map[string]interface{}{
@@ -895,6 +953,9 @@ func (a apiTodo) toCommon() (common.Todo, error) {
 // ListTodos returns the user's todos for the given effective date (a date-only
 // time.Time, typically from EffectiveDate(time.Now())).
 func (c *Client) ListTodos(date time.Time) ([]common.Todo, error) {
+	if c.local != nil {
+		return c.local.listTodos(date)
+	}
 	dateStr := date.Format("2006-01-02")
 	path := fmt.Sprintf("/rest/v1/todos?effective_date=eq.%s&order=created_at.asc", dateStr)
 	data, err := c.doRequest("GET", path, nil, nil)
@@ -920,6 +981,9 @@ func (c *Client) ListTodos(date time.Time) ([]common.Todo, error) {
 
 // AddTodo creates a new todo for today's effective date and returns the created row.
 func (c *Client) AddTodo(text string) (common.Todo, error) {
+	if c.local != nil {
+		return c.local.addTodo(text)
+	}
 	today := EffectiveDate(time.Now().Local())
 	body := map[string]interface{}{
 		"text":           text,
@@ -944,6 +1008,15 @@ func (c *Client) AddTodo(text string) (common.Todo, error) {
 // ToggleTodo flips a todo's completed state. When marking complete it sets
 // completed_at = now(); when un-marking it clears completed_at.
 func (c *Client) ToggleTodo(id int, completed bool) error {
+	if c.local != nil {
+		return c.local.setTodo(id, func(t *apiTodo) {
+			t.Completed, t.CompletedAt = completed, nil
+			if completed {
+				now := time.Now().UTC()
+				t.CompletedAt = &now
+			}
+		})
+	}
 	body := map[string]interface{}{
 		"completed": completed,
 	}
@@ -959,6 +1032,9 @@ func (c *Client) ToggleTodo(id int, completed bool) error {
 
 // EditTodo replaces a todo's text.
 func (c *Client) EditTodo(id int, text string) error {
+	if c.local != nil {
+		return c.local.setTodo(id, func(t *apiTodo) { t.Text = text })
+	}
 	body := map[string]interface{}{"text": text}
 	path := fmt.Sprintf("/rest/v1/todos?id=eq.%d", id)
 	_, err := c.doRequest("PATCH", path, body, nil)
@@ -967,6 +1043,9 @@ func (c *Client) EditTodo(id int, text string) error {
 
 // DeleteTodo removes a todo permanently.
 func (c *Client) DeleteTodo(id int) error {
+	if c.local != nil {
+		return c.local.deleteTodo(id)
+	}
 	path := fmt.Sprintf("/rest/v1/todos?id=eq.%d", id)
 	_, err := c.doRequest("DELETE", path, nil, nil)
 	return err
