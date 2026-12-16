@@ -90,11 +90,8 @@ func Render(s Screen) (string, int) {
 	body := Body(p, today, w)
 	// The header spans the body, not the whole window: the live label sits
 	// above the right edge of what it belongs to.
-	head := header(p, s.Now, min(w, max(60, widest(body))))
-	if h < 30 {
-		// Short windows: the "since" line goes (the heatmap says it too).
-		head = head[:len(head)-1]
-	}
+	// Short windows: no "since" line (the heatmap says it too).
+	head := header(p, s.Now, min(w, max(60, widest(body))), h >= 30)
 	if s.Err != "" {
 		head = append(head, flowWords("Could not refresh: "+s.Err, common.OvertimeStyle, w)...)
 	}
@@ -136,7 +133,7 @@ func Render(s Screen) (string, int) {
 
 // header: name, level and what they are doing now; the level bar; since
 // when they use tpom.
-func header(p api.UserProfile, now time.Time, w int) []string {
+func header(p api.UserProfile, now time.Time, w int, since bool) []string {
 	lvl := LevelFor(p.TotalHours)
 	name := CleanName(p.DisplayName)
 	if p.IsMe {
@@ -178,14 +175,16 @@ func header(p api.UserProfile, now time.Time, w int) []string {
 		lines = append(lines, muted.Render(truncate(strings.TrimSpace(label), w)))
 	}
 
-	since := []string{}
-	if !p.JoinedAt.IsZero() {
-		since = append(since, "on tpom since "+p.JoinedAt.Local().Format("Jan 2006"))
+	if !since {
+		return lines
 	}
-	since = append(since, fmt.Sprintf("%d %s studied", p.DaysStudied, plural(p.DaysStudied, "day", "days")),
+	about := []string{}
+	if !p.JoinedAt.IsZero() {
+		about = append(about, "on tpom since "+p.JoinedAt.Local().Format("Jan 2006"))
+	}
+	about = append(about, fmt.Sprintf("%d %s studied", p.DaysStudied, plural(p.DaysStudied, "day", "days")),
 		fmt.Sprintf("%d %s", p.SessionCount, plural(p.SessionCount, "session", "sessions")))
-	lines = append(lines, flow(styled(since, muted), muted.Render(" · "), w)...)
-	return lines
+	return append(lines, flow(styled(about, muted), muted.Render(" · "), w)...)
 }
 
 func xpBar(frac float64, w int) string {
@@ -350,6 +349,12 @@ func heatmap(p api.UserProfile, today time.Time, most int) []string {
 		span += fmt.Sprintf(" · last %d weeks shown", weeks)
 	}
 	title := titleStyle.Render("Activity") + muted.Render("  "+span)
+	var sub []string
+	if width := max(heatW(weeks), 46); lipgloss.Width(title) > width {
+		// Narrow: the dates go under the title.
+		title = titleStyle.Render("Activity")
+		sub = flow(styled(strings.Split(span, " · "), muted), muted.Render(" · "), width)
+	}
 	legend := muted.Render("less ")
 	for i := range levels {
 		g := "■"
@@ -383,7 +388,7 @@ func heatmap(p api.UserProfile, today time.Time, most int) []string {
 			}
 		}
 	}
-	lines := []string{title, muted.Render(strings.TrimRight(string(months), " "))}
+	lines := append(append([]string{title}, sub...), muted.Render(strings.TrimRight(string(months), " ")))
 	labels := []string{"M", " ", "W", " ", "F", " ", "S"}
 	for d := 0; d < 7; d++ {
 		var b strings.Builder

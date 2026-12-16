@@ -446,6 +446,9 @@ func renderTable(rows []Row, p Period, focused bool, selected string, w, maxLine
 		head = headStyle.Render("  " + p.String())
 	}
 	head = pad(head, l.width()-hoursW-liveExtra(l), false) + headStyle.Render(pad("hours", hoursW, true))
+	if l.live && !l.liveLong {
+		head += headStyle.Render("  now") // the times alone need a heading
+	}
 	lines := []string{head}
 
 	sel := indexOf(rows, selected)

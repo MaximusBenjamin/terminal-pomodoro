@@ -163,7 +163,7 @@ func TestHeatmapStartsAtTheFirstDay(t *testing.T) {
 		t.Errorf("heatmap row is %d wide, want %d (42 weeks)", got, want)
 	}
 	short := heatmap(p, today, 10)
-	if !strings.Contains(short[0], "last 10 weeks shown") {
+	if !strings.Contains(strings.Join(short[:4], " "), "last 10 weeks shown") {
 		t.Errorf("clipped heatmap should say so: %q", short[0])
 	}
 }
