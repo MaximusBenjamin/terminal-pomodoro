@@ -219,13 +219,13 @@ func (m Model) updateKeys(msg tea.KeyMsg) (Model, tea.Cmd) {
 	case "g", "]":
 		if len(m.groups) > 1 {
 			m.sel = (m.sel + 1) % len(m.groups)
-			m.members, m.boardFor, m.notice = nil, "", ""
+			m.members, m.boardFor, m.notice, m.loadErr = nil, "", "", ""
 			return m, m.loadBoard()
 		}
 	case "[", "G":
 		if len(m.groups) > 1 {
 			m.sel = (m.sel + len(m.groups) - 1) % len(m.groups)
-			m.members, m.boardFor, m.notice = nil, "", ""
+			m.members, m.boardFor, m.notice, m.loadErr = nil, "", "", ""
 			return m, m.loadBoard()
 		}
 	case "r":
