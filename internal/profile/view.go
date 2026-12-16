@@ -120,6 +120,12 @@ func Render(s Screen) (string, int) {
 		}
 	}
 	lines := append(append(append([]string{}, head...), shown...), foot...)
+	// One width whatever is scrolled into view, so the centred block does
+	// not move sideways.
+	full := max(widest(head), widest(body), widest(foot))
+	for i := range lines {
+		lines[i] = pad(lines[i], full)
+	}
 	// Room to spare: the profile sits a third of it down, as the board does.
 	if free := h - len(lines); free > 0 {
 		lines = append(make([]string, free/3), lines...)

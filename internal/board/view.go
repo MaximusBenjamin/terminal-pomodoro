@@ -582,6 +582,8 @@ func fitName(r Row, n int) string {
 	switch {
 	case lipgloss.Width(r.Name)+len(you) <= n:
 		return r.Name + you
+	case lipgloss.Width(r.Name) <= n:
+		return r.Name // whole, coloured as yours, rather than "Dev T… (you)"
 	case n-len(you) >= 5:
 		return truncate(r.Name, n-len(you)) + you
 	}

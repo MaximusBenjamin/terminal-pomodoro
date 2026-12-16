@@ -524,6 +524,9 @@ func (m Model) View() string {
 		// The timer keeps going on other tabs: show it, so it is not
 		// forgotten (or closed with the window).
 		label := "  ● studying " + m.timer.Clock()
+		if !m.timer.IsRunning() && !m.timer.IsConfirming() {
+			label = "  ❚❚ paused " + m.timer.Clock()
+		}
 		if m.timer.IsConfirming() {
 			label = "  ● " + m.timer.Clock() + " not saved"
 		}

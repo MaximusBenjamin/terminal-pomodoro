@@ -857,7 +857,7 @@ func (m Model) viewSetup(w int) string {
 	case askName:
 		q, hint = "Your name", "As everyone with an account sees it on the board and on your profile (hours, subjects, sessions). 1 to 24 characters."
 	case askSubjects:
-		q, hint = "What do you study?", "Your subjects, separated by commas. You choose one when you start the timer."
+		q, hint = "What do you study?", "Your subjects, separated by commas. You choose one when you start the timer. Your profile shows your hours per subject."
 	case askGoal:
 		q, hint = "Daily goal, in hours", "How long you want to study each day, for example 3 or 2.5. Only you see it."
 	case askTimezone:

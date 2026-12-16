@@ -188,10 +188,13 @@ func TestTableFitsEveryWidth(t *testing.T) {
 	if got := fitName(Row{Name: "Alex", IsMe: true}, 10); got != "Alex (you)" {
 		t.Errorf("fitName = %q, want Alex (you)", got)
 	}
+	if got := fitName(Row{Name: "Dev Tester", IsMe: true}, 12); got != "Dev Tester" {
+		t.Errorf("fitName = %q, want the whole name rather than a cut one", got)
+	}
 	if got := fitName(Row{Name: "Alex", IsMe: true}, 9); got != "Alex" {
 		t.Errorf("fitName = %q, want the name alone", got)
 	}
-	if got := fitName(Row{Name: "Bartholomew", IsMe: true}, 11); got != "Bart… (you)" {
+	if got := fitName(Row{Name: "Bartholomew Longname", IsMe: true}, 14); got != "Barthol… (you)" {
 		t.Errorf("fitName = %q, want a shortened name with (you)", got)
 	}
 	wide := renderTable(rows, Week, true, "", 100, 0, true)
