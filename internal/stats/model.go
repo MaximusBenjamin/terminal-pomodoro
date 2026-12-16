@@ -214,6 +214,10 @@ func (m Model) renderContent() string {
 	trackerPanel := RenderHabitTracker(m.weekByHabit)
 	gap := "      "
 	sideBySide := lipgloss.JoinHorizontal(lipgloss.Top, todayPanel, gap, trackerPanel)
+	if lipgloss.Width(sideBySide) > m.width {
+		// Narrow: one above the other, so the week's columns stay whole.
+		sideBySide = lipgloss.JoinVertical(lipgloss.Left, todayPanel, "", trackerPanel)
+	}
 	sections = append(sections, center(sideBySide))
 	sections = append(sections, "")
 

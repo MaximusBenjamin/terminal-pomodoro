@@ -107,6 +107,13 @@ func (m Model) updateAdding(msg tea.KeyMsg) (Model, tea.Cmd) {
 	switch msg.String() {
 	case "enter":
 		name := strings.TrimSpace(m.input.Value())
+		for _, h := range m.habits {
+			if strings.EqualFold(h.Name, name) {
+				// Hours split over "latin" and "Latin" would be lost to view.
+				m.lastErr = "You already have " + h.Name + "."
+				name = ""
+			}
+		}
 		if name != "" {
 			color := defaultColors[len(m.habits)%len(defaultColors)]
 			if _, err := m.client.AddHabit(name, color); err != nil {

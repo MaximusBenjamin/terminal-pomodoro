@@ -280,7 +280,7 @@ func TestSharingIsShownAndToggles(t *testing.T) {
 	f := crew()
 	f.groups[0].ShareLive = true
 	m := newModel(f)
-	if !strings.Contains(m.View(), "sees your hours per day and when you are") {
+	if !strings.Contains(m.View(), "sees your hours per day, your streak, and when you are") {
 		t.Fatalf("sharing not explained:\n%s", m.View())
 	}
 	m = run(m, key("s"))
@@ -302,5 +302,18 @@ func TestOfflineOffersSignIn(t *testing.T) {
 	}
 	if _, ok := cmd().(common.SignInRequestMsg); !ok {
 		t.Error("s should send SignInRequestMsg")
+	}
+}
+
+func TestJoiningAGroupYouAreInSelectsIt(t *testing.T) {
+	f := crew()
+	f.groups = append(f.groups, api.Group{ID: "g2", Name: "Lab", JoinCode: "b2c3d4e5f6a1", Members: 3})
+	f.byCode = map[string]api.Group{"B2C3 D4E5 F6A1": f.groups[1]}
+	m := newModel(f)
+	m = run(m, key("j"))
+	m = typeText(m, "B2C3 D4E5 F6A1")
+	m = run(m, key("enter"))
+	if m.selectedID() != "g2" || !strings.Contains(m.View(), "You are already in Lab.") {
+		t.Errorf("selected %q:\n%s", m.selectedID(), m.View())
 	}
 }

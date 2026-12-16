@@ -75,9 +75,15 @@ func (c *Client) CreateGroup(name string) (Group, error) {
 	return g, nil
 }
 
-// JoinGroup joins the group with this code. Dashes and case are ignored.
+// NormalizeJoinCode is a code as stored: lower case, without dashes or spaces.
+func NormalizeJoinCode(code string) string {
+	return strings.ToLower(strings.NewReplacer("-", "", " ", "", "\t", "").Replace(code))
+}
+
+// JoinGroup joins the group with this code. Dashes, spaces and case are ignored.
 func (c *Client) JoinGroup(code string) error {
-	_, err := c.rpc("join_group", map[string]interface{}{"code": strings.TrimSpace(code)})
+	// Spaces are ignored too: "ab12 cd34 ef56" is how people read a code out.
+	_, err := c.rpc("join_group", map[string]interface{}{"code": strings.Join(strings.Fields(code), "")})
 	return rpcError(err)
 }
 

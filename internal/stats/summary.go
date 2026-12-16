@@ -17,6 +17,16 @@ func RenderSummary(today, week, allTime float64, width int) string {
 	allTimeStr := common.MutedStyle.Render("All-Time: ") + common.AccentStyle.Render(fmtDuration(allTime))
 
 	line := todayStr + sep + weekStr + sep + allTimeStr
+	if lipgloss.Width(line) > width {
+		// Narrow: shorter labels, then one per line.
+		short := common.MutedStyle.Render(" · ")
+		line = common.MutedStyle.Render("Today ") + common.AccentStyle.Render(fmtDuration(today)) + short +
+			common.MutedStyle.Render("Week ") + common.AccentStyle.Render(fmtDuration(week)) + short +
+			common.MutedStyle.Render("All ") + common.AccentStyle.Render(fmtDuration(allTime))
+		if lipgloss.Width(line) > width {
+			line = todayStr + "\n" + weekStr + "\n" + allTimeStr
+		}
+	}
 
 	return lipgloss.NewStyle().
 		Width(width).

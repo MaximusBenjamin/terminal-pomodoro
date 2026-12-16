@@ -42,6 +42,9 @@ func (m Model) handleConfirm(msg tea.KeyMsg) (Model, tea.Cmd) {
 		// Discard - reset without saving. Esc does nothing here: it means
 		// "back" elsewhere, and must not throw a session away.
 		m.reset()
+	default:
+		// Any other key (esc, a tab switch): say what is expected.
+		m.lastErr = "Save or discard this session first: y save, x discard."
 	}
 	return m, nil
 }

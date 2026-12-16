@@ -246,3 +246,17 @@ func TestParseStudyTime(t *testing.T) {
 		}
 	}
 }
+
+func TestEscOnTheSavePromptKeepsTheSession(t *testing.T) {
+	m, f := started(25)
+	m = run(m, 10*time.Minute)
+	m = press(m, "s")
+	m = press(m, "esc")
+	if !m.IsConfirming() || m.lastErr == "" {
+		t.Fatalf("esc should keep the prompt and say what to press: confirming=%v err=%q", m.IsConfirming(), m.lastErr)
+	}
+	m = press(m, "y")
+	if len(f.sessions) != 1 || f.sessions[0].actual != 600 {
+		t.Errorf("saved %+v, want the 10 minutes", f.sessions)
+	}
+}

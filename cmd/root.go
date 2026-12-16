@@ -102,6 +102,12 @@ func runApp() error {
 		if am.TimerWasActive() {
 			_ = c.ClearLiveState()
 		}
+		if am.SignOutRequested() {
+			if err := api.Logout(); err != nil {
+				return err
+			}
+			continue // the first screen: sign in, register or offline
+		}
 		if !am.SignInRequested() {
 			return nil
 		}

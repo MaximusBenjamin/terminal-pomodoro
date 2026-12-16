@@ -405,7 +405,13 @@ func (m Model) submit(mode inputMode, text string) tea.Cmd {
 			}
 		}
 		notice := "You are already in that group."
-		if sel != "" {
+		if sel == "" {
+			for _, g := range gs {
+				if g.JoinCode == api.NormalizeJoinCode(text) {
+					sel, notice = g.ID, "You are already in "+CleanName(g.Name)+"."
+				}
+			}
+		} else {
 			// A new membership shares "studying now": say so, so someone who
 			// hid it before leaving is not shown again unawares.
 			notice = "Joined " + name + ". It sees your hours and when you are studying now; press s to hide that."

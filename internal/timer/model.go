@@ -429,6 +429,10 @@ func (m Model) IsActive() bool {
 	return m.state == Running || m.state == Overtime || m.state == Paused
 }
 
+// IsEntering reports whether the study time is being typed at "save this
+// session?".
+func (m Model) IsEntering() bool { return m.entering }
+
 // IsConfirming returns true if waiting for save/discard confirmation.
 func (m Model) IsConfirming() bool {
 	return m.state == Confirming

@@ -71,8 +71,10 @@ type Model struct {
 	// notice is a one-time message under the tab (such as "Signed in as
 	// ..."); the next key press clears it.
 	notice string
-	// signIn is set when the app quit to show the sign-in screen.
-	signIn bool
+	// signIn is set when the app quit to show the sign-in screen; signOut
+	// when it quit to sign out.
+	signIn  bool
+	signOut bool
 }
 
 // SetNotice shows a one-time message under the tab.
@@ -81,6 +83,9 @@ func (m *Model) SetNotice(text string) { m.notice = text }
 // Tab is the tab showing; StartOn opens the app on t.
 func (m Model) Tab() common.Tab       { return m.activeTab }
 func (m *Model) StartOn(t common.Tab) { m.setTab(t) }
+
+// SignOutRequested reports that the app quit so the person can sign out.
+func (m Model) SignOutRequested() bool { return m.signOut }
 
 // SignInRequested reports that the app quit so the person can sign in
 // (tpom was used offline).
@@ -172,8 +177,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		return m, tea.Batch(cmds...)
 
+	case common.SignOutRequestMsg:
+		if m.timer.IsActive() || m.timer.IsConfirming() {
+			m.settings.SetNotice("Stop the timer first: signing out restarts tpom.")
+			return m, nil
+		}
+		m.signOut = true
+		return m, tea.Quit
+
 	case common.SignInRequestMsg:
-		if m.timer.IsActive() {
+		if m.timer.IsActive() || m.timer.IsConfirming() {
 			text := "Stop the timer first: signing in restarts tpom."
 			m.board.SetNotice(text)
 			m.settings.SetNotice(text)
@@ -186,23 +199,26 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.notice = ""
 		if m.quitConfirm {
 			m.quitConfirm = false
-			if msg.String() == "y" {
+			if msg.String() == "y" || msg.String() == "ctrl+c" {
 				return m, tea.Quit
 			}
 			return m, nil // any other key keeps the timer going
 		}
+		// ctrl+c quits, but asks first while a session would be lost: a run
+		// in progress, or a stopped one not yet saved.
+		if msg.String() == "ctrl+c" {
+			if m.timer.IsActive() || m.timer.IsConfirming() {
+				m.quitConfirm = true
+				return m, nil
+			}
+			return m, tea.Quit
+		}
 		if (m.activeTab == common.HabitsTab && m.habits.IsBusy()) ||
 			(m.activeTab == common.BoardTab && m.board.IsTyping()) {
 			// Typing a habit or group name: h, l and q are letters, not shortcuts.
-			if msg.String() == "ctrl+c" {
-				return m, tea.Quit
-			}
 			return m.updateActiveTab(msg)
 		}
 		switch msg.String() {
-		case "ctrl+c":
-			return m, tea.Quit
-
 		case "q":
 			if m.activeTab == common.HabitsTab {
 				break
@@ -213,10 +229,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.activeTab == common.TodoTab && (m.todo.IsEditing() || m.todo.IsConfirming()) {
 				break
 			}
-			if m.timer.IsConfirming() {
-				break
+			if m.timer.IsConfirming() && m.timer.IsEntering() {
+				break // typing the study time
 			}
-			if m.timer.IsActive() {
+			if m.timer.IsActive() || m.timer.IsConfirming() {
 				m.quitConfirm = true
 				return m, nil
 			}
@@ -493,7 +509,7 @@ func (m Model) View() string {
 	}
 	if m.quitConfirm {
 		extra += "\n\n" + common.WarningStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(
-			"The timer is running. Quit and lose this session? [y] quit  [any other key] keep going")
+			"Quit and lose this unsaved session? [y] quit  [other key] stay")
 	}
 
 	// Never taller than the panel: the tab bar must stay in view. (Border,

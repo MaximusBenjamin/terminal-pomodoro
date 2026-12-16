@@ -242,6 +242,16 @@ func (m Model) viewBoard(w int) string {
 				hint = nil
 				continue
 			}
+			// Rows matter more than the reminders below them; s and the
+			// code stay in the keys and on the next taller window.
+			if len(share) > 0 {
+				share = nil
+				continue
+			}
+			if len(invite) > 0 && g.Members > 1 {
+				invite = nil
+				continue
+			}
 			break
 		}
 		table = renderTable(rows, m.period, w, m.height-used())
@@ -261,9 +271,9 @@ func (m Model) viewBoard(w int) string {
 func (m Model) sharing(g api.Group, w int) []string {
 	var words []string
 	if g.ShareLive {
-		words = append(wordsStyled("This group sees your hours per day and when you are", muted), liveStyle.Render("studying"), liveStyle.Render("now."))
+		words = append(wordsStyled("This group sees your hours per day, your streak, and when you are", muted), liveStyle.Render("studying"), liveStyle.Render("now."))
 	} else {
-		words = wordsStyled("This group sees your hours per day, not when you are studying now.", muted)
+		words = wordsStyled("This group sees your hours per day and your streak, not when you are studying now.", muted)
 	}
 	lines := flow(words, " ", w)
 	if g.PublicSlug != nil && g.SharePublic {

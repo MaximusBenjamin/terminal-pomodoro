@@ -100,6 +100,10 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			if m.client.Offline() {
 				return m, func() tea.Msg { return common.SignInRequestMsg{} }
 			}
+		case "o":
+			if !m.client.Offline() {
+				return m, func() tea.Msg { return common.SignOutRequestMsg{} }
+			}
 		case "+", "=":
 			if m.settings.LeewayDaysPerWeek < 7 {
 				m.settings.LeewayDaysPerWeek++
@@ -196,7 +200,7 @@ func (m Model) View() string {
 	if m.client.Offline() {
 		add(0, indent.Render(accent.Render("Account  ")+muted.Render("offline, hours on this computer only")+"  "+helpEntry("s", "sign in")))
 	} else {
-		add(0, indent.Render(accent.Render("Account  ")+m.client.Email()+muted.Render("  (sign out: tpom logout)")))
+		add(0, indent.Render(accent.Render("Account  ")+m.client.Email()+"  "+helpEntry("o", "sign out")))
 	}
 	if m.notice != "" {
 		add(0, common.WarningStyle.Render("  "+m.notice))

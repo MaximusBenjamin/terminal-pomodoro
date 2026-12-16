@@ -602,12 +602,38 @@ func (m Model) answer() (tea.Model, tea.Cmd) {
 		}
 	}
 	m.err = ""
+	keep := m.keepAnswer()
 	if m.q < len(m.questions)-1 {
 		m.q++
-		return m, m.ask()
+		return m, tea.Batch(keep, m.ask())
 	}
 	m.busy = true
 	return m, m.save()
+}
+
+// keepAnswer saves a name, goal or time zone in the account as soon as it
+// is answered, so quitting halfway does not lose it (setup is not marked
+// done until the end). Best effort: the final save writes it again.
+func (m Model) keepAnswer() tea.Cmd {
+	if m.offline || m.client == nil {
+		return nil
+	}
+	field := map[string]interface{}{}
+	switch m.questions[m.q] {
+	case askName:
+		field["display_name"] = m.answers.Name
+	case askGoal:
+		field["daily_goal_minutes"] = m.answers.GoalMinutes
+	case askTimezone:
+		field["timezone"] = m.answers.Timezone
+	default:
+		return nil
+	}
+	c := m.client
+	return func() tea.Msg {
+		_ = c.SaveProfile(field)
+		return nil
+	}
 }
 
 // save stores the answers: in the account, or in a new offline file.
@@ -796,7 +822,7 @@ func (m Model) viewSetup(w int) string {
 	case askTimezone:
 		q, hint = "Time zone", "Your days start at 4:00 here, so a late night still counts for that day."
 	case askCode:
-		q, hint = "Friends group code", "If a friend gave you a code, enter it to join their group. Otherwise leave it empty: you can create or join one later in the Board tab."
+		q, hint = "Friends group code", "If a friend gave you a code, enter it to join their group: its members see your name, hours per day, streak and when you are studying now (you can hide that). Otherwise leave it empty: you can create or join a group later in the Board tab."
 	}
 	b.WriteString(lipgloss.NewStyle().Bold(true).Render(q) + "\n")
 	if m.def != "" {

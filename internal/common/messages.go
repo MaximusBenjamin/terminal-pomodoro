@@ -117,3 +117,6 @@ const (
 
 // SignInRequestMsg asks the app to open sign-in (tpom is used offline).
 type SignInRequestMsg struct{}
+
+// SignOutRequestMsg asks the app to sign out and show the first screen.
+type SignOutRequestMsg struct{}

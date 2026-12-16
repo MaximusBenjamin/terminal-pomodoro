@@ -52,6 +52,16 @@ func RenderHeatmap(data []api.DailyHours, width int) string {
 
 	top := renderHalfYear(hoursMap, h1Start, h1End, today)
 	bottom := renderHalfYear(hoursMap, h2Start, h2End, today)
+	if lipgloss.Width(top) > width {
+		// Narrow: four quarters instead of two halves, so no row wraps.
+		var quarters []string
+		for q := 0; q < 4; q++ {
+			start := time.Date(year, time.Month(q*3+1), 1, 0, 0, 0, 0, today.Location())
+			end := start.AddDate(0, 3, -1)
+			quarters = append(quarters, renderHalfYear(hoursMap, start, end, today))
+		}
+		return title + "\n" + strings.Join(quarters, "\n")
+	}
 
 	var sb strings.Builder
 	sb.WriteString(title)
