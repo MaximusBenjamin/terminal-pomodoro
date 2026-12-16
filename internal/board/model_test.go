@@ -177,7 +177,7 @@ func TestJoinSelectsTheNewGroupAndReportsErrors(t *testing.T) {
 	m = run(m, key("j"))
 	m = typeText(m, "nope")
 	m = run(m, key("enter"))
-	if !strings.Contains(m.View(), `Could not join with "nope": unknown code`) || m.selectedID() != "g1" {
+	if !strings.Contains(m.View(), `Could not join with "nope": no group has this code`) || m.selectedID() != "g1" {
 		t.Errorf("bad code: selected %q\n%s", m.selectedID(), m.View())
 	}
 	m = run(m, key("j"))

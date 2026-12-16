@@ -88,7 +88,8 @@ func streakOf(m api.BoardMember, today time.Time) int {
 }
 
 // BuildRows turns board members into rows ranked by p: most hours first; on
-// equal hours, whoever is studying now, then by name.
+// equal hours, whoever is studying now, then more hours in the other period,
+// then by name. Equal hours share a rank.
 func BuildRows(members []api.BoardMember, p Period, now time.Time) []Row {
 	rows := make([]Row, 0, len(members))
 	for _, m := range members {
@@ -114,6 +115,9 @@ func BuildRows(members []api.BoardMember, p Period, now time.Time) []Row {
 		}
 		if a.Studying != b.Studying {
 			return a.Studying
+		}
+		if oa, ob := roundH(a.Hours(1-p)), roundH(b.Hours(1-p)); oa != ob {
+			return oa > ob
 		}
 		return strings.ToLower(a.Name) < strings.ToLower(b.Name)
 	})

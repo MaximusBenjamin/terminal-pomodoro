@@ -84,7 +84,7 @@ func (m Model) footer(w int) []string {
 			label, action = "Join code: ", "join"
 		}
 		return []string{
-			common.AccentStyle.Render(label) + m.input.View(),
+			common.AccentStyle.Render(label) + m.inputView(w-lipgloss.Width(label)),
 			strings.Join(flow([]string{help("enter", action), help("esc", "cancel")}, "   ", w), "\n"),
 		}
 	case m.busy:
@@ -93,6 +93,13 @@ func (m Model) footer(w int) []string {
 		return flow(wordsStyled(m.notice, noticeStyle), " ", w)
 	}
 	return nil
+}
+
+// inputView draws the text field in at most w columns.
+func (m Model) inputView(w int) string {
+	in := m.input
+	in.Width = max(8, min(40, w-3))
+	return in.View()
 }
 
 // wordsStyled splits text into styled words, for flow.
@@ -131,13 +138,16 @@ func (m Model) viewBoard(w int) string {
 	top := flow(titleBits, muted.Render("  ·  "), w)
 	if m.mode == noInput {
 		if f := m.footer(w); f != nil {
-			top = append(top, f...)
+			top = append(append(top, ""), f...)
 		}
 	}
 	top = append(top, "")
 
 	// Below: how to invite, the keys, then the text field while typing.
 	// hint is the first thing to go when the window is short.
+	legend := flow([]string{common.AccentStyle.Render("▾") + muted.Render(" ranked by"),
+		liveStyle.Render("●") + muted.Render(" studying now"),
+		muted.Render("bars: hours next to the top"), muted.Render("streak: days in a row")}, muted.Render("   "), w)
 	var invite, hint []string
 	if g.Members <= 1 {
 		invite = append(invite, common.AccentStyle.Render("Only you so far."))
@@ -169,13 +179,17 @@ func (m Model) viewBoard(w int) string {
 		// Rows get what is left of the height. When they do not all fit,
 		// blank lines go first, then the invite hint.
 		rows := BuildRows(m.members, m.period, m.now())
-		used := func() int { return len(top) + 1 + len(invite) + len(hint) + len(tail) }
+		used := func() int { return len(top) + len(legend) + 1 + len(invite) + len(hint) + len(tail) }
 		for need := len(rows) + 1; m.height-used() < need; {
 			var ok bool
 			if top, ok = dropBlank(top); ok {
 				continue
 			}
 			if tail, ok = dropBlank(tail); ok {
+				continue
+			}
+			if len(legend) > 0 {
+				legend = nil
 				continue
 			}
 			if len(hint) > 0 {
@@ -187,7 +201,9 @@ func (m Model) viewBoard(w int) string {
 		table = renderTable(rows, m.period, w, m.height-used())
 	}
 
-	parts := append(top, table, "")
+	parts := append(top, table)
+	parts = append(parts, legend...)
+	parts = append(parts, "")
 	parts = append(parts, invite...)
 	parts = append(parts, hint...)
 	parts = append(parts, tail...)
@@ -332,7 +348,7 @@ func renderTable(rows []Row, p Period, w, maxLines int) string {
 	head := func(q Period) string {
 		label := shortLabel(q)
 		if q == p {
-			return common.AccentStyle.Bold(true).Render(pad(label+" ▾", hoursW, true))
+			return common.AccentStyle.Bold(true).Render(pad("▾ "+label, hoursW, true))
 		}
 		return headStyle.Render(pad(label, hoursW, true))
 	}
@@ -439,16 +455,17 @@ func displayName(r Row) string {
 	return r.Name
 }
 
-// fitName shortens the name, never " (you)", to n columns.
+// fitName fits a row's name in n columns, with " (you)" when it fits.
 func fitName(r Row, n int) string {
 	if !r.IsMe {
 		return truncate(r.Name, n)
 	}
+	// Short of room, the name alone: your row is coloured anyway.
 	const you = " (you)"
-	if n < len(you)+2 {
-		return truncate(r.Name+you, n)
+	if lipgloss.Width(r.Name)+len(you) > n {
+		return truncate(r.Name, n)
 	}
-	return truncate(r.Name, n-len(you)) + you
+	return r.Name + you
 }
 
 func truncate(s string, n int) string {

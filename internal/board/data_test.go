@@ -86,6 +86,17 @@ func TestRankingTiesAndOrder(t *testing.T) {
 	}
 }
 
+func TestTiesOnTodayGoByTheWeek(t *testing.T) {
+	ms := []api.BoardMember{
+		member("Lea", "2026-12-16", nil),
+		member("Robin", "2026-12-16", map[string]float64{"2026-12-15": 2.7}),
+	}
+	rows := BuildRows(ms, Today, now)
+	if rows[0].Name != "Robin" || rows[0].Rank != 1 || rows[1].Rank != 1 {
+		t.Errorf("got %s %d, %s %d; want Robin first, both rank 1", rows[0].Name, rows[0].Rank, rows[1].Name, rows[1].Rank)
+	}
+}
+
 func TestRanksCompareShownMinutes(t *testing.T) {
 	// 1.001h and 1.0h both show as 1.0h: same rank.
 	ms := []api.BoardMember{
@@ -168,12 +179,15 @@ func TestTableFitsEveryWidth(t *testing.T) {
 	if got := liveLabel(20*time.Second, true); got != "started studying" {
 		t.Errorf("liveLabel = %q", got)
 	}
-	if got := fitName(Row{Name: "Alexandra", IsMe: true}, 12); got != "Alexa… (you)" {
-		t.Errorf("fitName = %q, want the name shortened and (you) kept", got)
+	if got := fitName(Row{Name: "Alex", IsMe: true}, 10); got != "Alex (you)" {
+		t.Errorf("fitName = %q, want Alex (you)", got)
+	}
+	if got := fitName(Row{Name: "Alex", IsMe: true}, 9); got != "Alex" {
+		t.Errorf("fitName = %q, want the name alone", got)
 	}
 	// Wide: every column is there.
 	wide := renderTable(rows, Week, 160, 0)
-	for _, s := range []string{"Streak", "studying 11h 0m", "━", "Bartholomew Lon… (you)"} {
+	for _, s := range []string{"Streak", "studying 11h 0m", "━", "Bartholomew Longname-…"} {
 		if !strings.Contains(wide, s) {
 			t.Errorf("wide table lacks %q:\n%s", s, wide)
 		}

@@ -247,7 +247,7 @@ func (m Model) startInput(mode inputMode) Model {
 		m.input.Placeholder = "group name"
 		m.input.CharLimit = 40
 	} else {
-		m.input.Placeholder = "xxxx-xxxx-xxxx"
+		m.input.Placeholder = "xxxx-xxxx-xxxx (dashes optional)"
 		m.input.CharLimit = 20
 	}
 	m.input.Focus()
@@ -297,7 +297,11 @@ func (m Model) submit(mode inputMode, text string) tea.Cmd {
 				notice: fmt.Sprintf("Created %s. Friends join with code %s", CleanName(g.Name), api.FormatJoinCode(g.JoinCode))}
 		}
 		if err := c.JoinGroup(text); err != nil {
-			return noticeMsg{fmt.Sprintf("Could not join with %q: %s", text, api.Reason(err))}
+			reason := api.Reason(err)
+			if reason == "unknown code" {
+				reason = "no group has this code. Codes look like ab12-cd34-ef56; ask the friend who made the group"
+			}
+			return noticeMsg{fmt.Sprintf("Could not join with %q: %s", text, reason)}
 		}
 		gs, err := c.MyGroups()
 		sel, name := "", ""
