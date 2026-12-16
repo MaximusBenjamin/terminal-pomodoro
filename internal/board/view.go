@@ -224,6 +224,7 @@ func (m Model) viewBoard(w int) string {
 		// Rows get what is left of the height. When they do not all fit,
 		// blank lines go first, then the invite hint.
 		rows := BuildRows(m.members, m.period, m.now())
+		compact := false
 		legend = legendFor(planLayout(rows, w), w)
 		used := func() int { return len(top) + len(legend) + 1 + len(invite) + len(share) + len(hint) + len(tail) }
 		for need := len(rows) + 1; m.height-used() < need; {
@@ -242,14 +243,15 @@ func (m Model) viewBoard(w int) string {
 				hint = nil
 				continue
 			}
-			// Rows matter more than the reminders below them; s and the
-			// code stay in the keys and on the next taller window.
-			if len(share) > 0 {
-				share = nil
+			// Rows matter more than the reminders below them: the code and
+			// what the group sees shrink to one short line, then go.
+			if !compact {
+				compact = true
+				invite, share = nil, flow(append([]string{muted.Render("Code"), codeStyle.Render(code) + muted.Render(" ·")}, m.sharingShort(g)...), " ", w)
 				continue
 			}
-			if len(invite) > 0 && g.Members > 1 {
-				invite = nil
+			if len(share) > 0 {
+				share = nil
 				continue
 			}
 			break
@@ -280,6 +282,14 @@ func (m Model) sharing(g api.Group, w int) []string {
 		lines = append(lines, flow(wordsStyled("You also appear on its public board.", muted), " ", w)...)
 	}
 	return lines
+}
+
+// sharingShort is what the group sees, in a few words for a small window.
+func (m Model) sharingShort(g api.Group) []string {
+	if g.ShareLive {
+		return append(wordsStyled("sees your hours, streak,", muted), liveStyle.Render("studying"), liveStyle.Render("now"))
+	}
+	return wordsStyled("sees your hours, streak; not studying now", muted)
 }
 
 // leaveQuestion asks before leaving the group.

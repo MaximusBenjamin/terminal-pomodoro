@@ -169,10 +169,8 @@ type Answers struct {
 // Save adds the new subjects (after the existing ones, for their colours)
 // and saves the settings, marking setup done.
 func Save(c Client, existing int, a Answers) error {
-	for i, s := range a.Subjects {
-		if _, err := c.AddHabit(s, habitColors[(existing+i)%len(habitColors)]); err != nil {
-			return fmt.Errorf("adding %q: %w", s, err)
-		}
+	if err := AddSubjects(c, existing, a.Subjects); err != nil {
+		return err
 	}
 	fields := map[string]interface{}{"daily_goal_minutes": a.GoalMinutes, "setup_done": true}
 	if a.Name != "" {
@@ -183,6 +181,17 @@ func Save(c Client, existing int, a Answers) error {
 	}
 	if err := c.SaveProfile(fields); err != nil {
 		return fmt.Errorf("saving your settings: %w", err)
+	}
+	return nil
+}
+
+// AddSubjects adds subjects after the existing ones, in the habits tab's
+// colours.
+func AddSubjects(c Client, existing int, names []string) error {
+	for i, s := range names {
+		if _, err := c.AddHabit(s, habitColors[(existing+i)%len(habitColors)]); err != nil {
+			return fmt.Errorf("adding %q: %w", s, err)
+		}
 	}
 	return nil
 }

@@ -1,6 +1,7 @@
 package stats
 
 import (
+	"sort"
 	"fmt"
 	"strings"
 
@@ -184,7 +185,9 @@ func (m Model) renderTodayByHabit() string {
 
 	var lines []string
 	lines = append(lines, title)
-	for _, hb := range m.todayByHabit {
+	today := append([]api.HabitBreakdown(nil), m.todayByHabit...)
+	sort.SliceStable(today, func(i, j int) bool { return habitLess(today[i].HabitName, today[j].HabitName) })
+	for _, hb := range today {
 		nameStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(hb.Color))
 		name := nameStyle.Render(fmt.Sprintf("  %-14s", hb.HabitName))
 		hours := common.AccentStyle.Render(fmtDuration(hb.Hours))

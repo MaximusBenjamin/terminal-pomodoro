@@ -34,7 +34,12 @@ type Model struct {
 	width     int
 	height    int
 	notice    string
+	// confirmSignOut asks "Sign out?" after o.
+	confirmSignOut bool
 }
+
+// IsConfirming reports whether Settings waits for an answer (sign out?).
+func (m Model) IsConfirming() bool { return m.confirmSignOut }
 
 // SetNotice shows a message under the account line.
 func (m *Model) SetNotice(text string) { m.notice = text }
@@ -95,6 +100,13 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 
 	case tea.KeyMsg:
 		m.notice = ""
+		if m.confirmSignOut {
+			m.confirmSignOut = false
+			if msg.String() == "y" {
+				return m, func() tea.Msg { return common.SignOutRequestMsg{} }
+			}
+			return m, nil
+		}
 		switch msg.String() {
 		case "s":
 			if m.client.Offline() {
@@ -102,7 +114,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			}
 		case "o":
 			if !m.client.Offline() {
-				return m, func() tea.Msg { return common.SignOutRequestMsg{} }
+				m.confirmSignOut = true
 			}
 		case "+", "=":
 			if m.settings.LeewayDaysPerWeek < 7 {
@@ -201,6 +213,9 @@ func (m Model) View() string {
 		add(0, indent.Render(accent.Render("Account  ")+muted.Render("offline, hours on this computer only")+"  "+helpEntry("s", "sign in")))
 	} else {
 		add(0, indent.Render(accent.Render("Account  ")+m.client.Email()+"  "+helpEntry("o", "sign out")))
+	}
+	if m.confirmSignOut {
+		add(0, indent.Render(common.WarningStyle.Render("Sign out of "+m.client.Email()+"? Your hours stay in the account.")+"  "+helpEntry("y", "sign out")+" "+helpEntry("other key", "stay")))
 	}
 	if m.notice != "" {
 		add(0, common.WarningStyle.Render("  "+m.notice))

@@ -38,6 +38,7 @@ func runApp() error {
 	notice := ""
 	wantSignIn := false
 	tab := common.TimerTab // back from sign-in: the tab it was asked from
+	greeting := ""         // for the first screen
 	for {
 		var c *api.Client
 		var err error
@@ -72,7 +73,8 @@ func runApp() error {
 				return fmt.Errorf("opening the offline data: %w", err)
 			}
 		default:
-			w, err := runWelcome(wantSignIn)
+			w, err := runWelcome(wantSignIn, greeting)
+			greeting = ""
 			if err != nil {
 				return err
 			}
@@ -106,6 +108,7 @@ func runApp() error {
 			if err := api.Logout(); err != nil {
 				return err
 			}
+			greeting = "Signed out of " + c.Email() + ". Your hours stay in that account."
 			continue // the first screen: sign in, register or offline
 		}
 		if !am.SignInRequested() {
@@ -117,8 +120,10 @@ func runApp() error {
 
 // runWelcome shows the welcome screen: sign in, create an account or use
 // tpom offline, then the setup questions.
-func runWelcome(fromOffline bool) (welcome.Model, error) {
-	p := tea.NewProgram(welcome.New(welcomeDeps(), fromOffline), tea.WithAltScreen())
+func runWelcome(fromOffline bool, greeting string) (welcome.Model, error) {
+	w := welcome.New(welcomeDeps(), fromOffline)
+	w.SetNotice(greeting)
+	p := tea.NewProgram(w, tea.WithAltScreen())
 	final, err := p.Run()
 	if err != nil {
 		return welcome.Model{}, err

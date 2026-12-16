@@ -83,6 +83,10 @@ type Model struct {
 	// paces the periodic live_state read (see remotePollEvery).
 	remote     *common.LiveState
 	remoteTick int
+
+	// recovered is set when the session on the save prompt is one tpom was
+	// closed during (see recoverClosedRun).
+	recovered bool
 }
 
 // sessionClient is the part of api.Client the timer uses.
@@ -106,6 +110,7 @@ func (m Model) overtime() int { return max(0, m.elapsed-m.plannedMinutes*60) }
 
 // reset returns the timer to idle, forgetting the current session.
 func (m *Model) reset() {
+	m.recovered = false
 	m.state = Idle
 	m.elapsed = 0
 	m.lastAnswer = 0
@@ -373,12 +378,47 @@ func (m Model) handleRemoteLive(msg remoteLiveMsg) (Model, tea.Cmd) {
 		return m, nil
 	}
 	ls := msg.ls
+	if r, ok := m.recoverClosedRun(ls); ok {
+		return r, writeLiveStateCmd(m.client.ClearLiveState)
+	}
 	if ls != nil && ls.Source != "terminal" && ls.IsActiveRun() {
 		m.remote = ls
 	} else {
 		m.remote = nil
 	}
 	return m, nil
+}
+
+// closedAfter is how long a terminal run may go without its heartbeat
+// (every 10 s) before it counts as closed: the window was shut or the
+// computer slept while the timer ran.
+const closedAfter = 45 * time.Second
+
+// recoverClosedRun offers to save a run a terminal was closed during: this
+// one is idle, but live_state still says a terminal is running, with no
+// heartbeat for closedAfter. The session counts up to the last heartbeat.
+// A run with a fresh heartbeat belongs to another open terminal: left alone.
+func (m Model) recoverClosedRun(ls *common.LiveState) (Model, bool) {
+	if ls == nil || ls.Source != "terminal" || !ls.Active ||
+		(ls.State != "running" && ls.State != "overtime") || ls.StartedAt.IsZero() ||
+		time.Since(ls.UpdatedAt) < closedAfter {
+		return m, false
+	}
+	seconds := ls.ElapsedBaseSeconds + int(ls.UpdatedAt.Sub(ls.StartedAt).Seconds())
+	if seconds < 60 || seconds > secs(maxSession) {
+		return m, false
+	}
+	if ls.HabitID != 0 {
+		m.setHabitByID(ls.HabitID)
+	}
+	if ls.PlannedMinutes > 0 {
+		m.plannedMinutes = ls.PlannedMinutes
+	}
+	m.elapsed = seconds
+	m.startedAt = ls.UpdatedAt.Add(-time.Duration(seconds) * time.Second)
+	m.state, m.confirmIsReset, m.recovered, m.remote = Confirming, false, true, nil
+	m.lastErr = fmt.Sprintf("tpom was closed during this session (until %s). Save it?", ls.UpdatedAt.Local().Format("15:04"))
+	return m, true
 }
 
 func playBells() tea.Cmd {

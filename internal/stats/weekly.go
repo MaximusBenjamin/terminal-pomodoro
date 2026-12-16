@@ -12,6 +12,15 @@ import (
 
 const barMaxHeight = 8
 
+// habitLess orders subjects by name ignoring case, as the database lists
+// them, so every Stats panel has its rows in the same order.
+func habitLess(a, b string) bool {
+	if la, lb := strings.ToLower(a), strings.ToLower(b); la != lb {
+		return la < lb
+	}
+	return a < b
+}
+
 var weekLabels = [7]string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}
 
 // Bar column width: each bar is 5 block chars + 1 space gap = 6 chars per slot.
@@ -38,9 +47,7 @@ func RenderWeeklyByHabit(weekByHabit map[int]api.HabitWeekData, width int) strin
 			daily: hw.Daily,
 		})
 	}
-	sort.Slice(habits, func(i, j int) bool {
-		return habits[i].name < habits[j].name
-	})
+	sort.Slice(habits, func(i, j int) bool { return habitLess(habits[i].name, habits[j].name) })
 
 	// Totals per day
 	totals := make([]float64, 7)
@@ -168,9 +175,7 @@ func RenderHabitTracker(weekByHabit map[int]api.HabitWeekData) string {
 			daily: hw.Daily,
 		})
 	}
-	sort.Slice(habits, func(i, j int) bool {
-		return habits[i].name < habits[j].name
-	})
+	sort.Slice(habits, func(i, j int) bool { return habitLess(habits[i].name, habits[j].name) })
 
 	const threshold = 5.0 / 60.0 // 5 minutes in hours
 

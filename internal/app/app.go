@@ -214,7 +214,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		if (m.activeTab == common.HabitsTab && m.habits.IsBusy()) ||
-			(m.activeTab == common.BoardTab && m.board.IsTyping()) {
+			(m.activeTab == common.BoardTab && m.board.IsTyping()) ||
+			(m.activeTab == common.SettingsTab && m.settings.IsConfirming()) {
 			// Typing a habit or group name: h, l and q are letters, not shortcuts.
 			return m.updateActiveTab(msg)
 		}
@@ -424,6 +425,8 @@ func (m Model) isTyping() bool {
 		return m.habits.IsBusy()
 	case common.BoardTab:
 		return m.board.IsTyping()
+	case common.SettingsTab:
+		return m.settings.IsConfirming()
 	}
 	return false
 }

@@ -414,7 +414,7 @@ func (m Model) submit(mode inputMode, text string) tea.Cmd {
 		} else {
 			// A new membership shares "studying now": say so, so someone who
 			// hid it before leaving is not shown again unawares.
-			notice = "Joined " + name + ". It sees your hours and when you are studying now; press s to hide that."
+			notice = "Joined " + name + ". It sees your hours, your streak and when you are studying now; press s to hide that."
 		}
 		return groupsLoadedMsg{groups: gs, err: err, selectID: sel, notice: notice}
 	}

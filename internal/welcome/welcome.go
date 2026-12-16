@@ -99,12 +99,16 @@ type Model struct {
 	q         int
 	input     textinput.Model
 	def       string // the current question's default: enter on an empty field takes it
-	answers   setup.Answers
+	// added are subjects already added to the account during this setup
+	// (each is added when answered, so quitting halfway keeps them).
+	added   []string
+	answers setup.Answers
 
-	err     string
-	notice  string // shown on the setup screen, then handed to the app
-	busy    bool
-	outcome Outcome
+	err      string
+	notice   string // shown on the setup screen, then handed to the app
+	greeting string // shown on the first screen
+	busy     bool
+	outcome  Outcome
 }
 
 // New returns the welcome screen. fromOffline: tpom is used offline and the
@@ -124,6 +128,9 @@ func NewSetup(d Deps, c Client) Model {
 	m.client, m.screen, m.busy = c, loadingScreen, true
 	return m
 }
+
+// SetNotice shows a message on the first screen, such as "Signed out".
+func (m *Model) SetNotice(text string) { m.greeting = text }
 
 // Outcome reports how the screen ended, once the program has quit.
 func (m Model) Outcome() Outcome { return m.outcome }
@@ -508,7 +515,7 @@ func (m *Model) ask() tea.Cmd {
 		in.Placeholder = "your name"
 		in.CharLimit = 24
 	case askSubjects:
-		in.SetValue(strings.Join(m.answers.Subjects, ", "))
+		in.SetValue(strings.Join(append(append([]string{}, m.added...), m.answers.Subjects...), ", "))
 		in.Placeholder = "for example: maths, biology"
 	case askGoal:
 		m.def = strings.TrimSuffix(fmt.Sprintf("%g", float64(m.answers.GoalMinutes)/60), ".0")
@@ -603,6 +610,9 @@ func (m Model) answer() (tea.Model, tea.Cmd) {
 	}
 	m.err = ""
 	keep := m.keepAnswer()
+	if m.questions[m.q] == askSubjects {
+		m, keep = m.keepSubjects()
+	}
 	if m.q < len(m.questions)-1 {
 		m.q++
 		return m, tea.Batch(keep, m.ask())
@@ -636,9 +646,39 @@ func (m Model) keepAnswer() tea.Cmd {
 	}
 }
 
+// keepSubjects adds the subjects just answered to the account at once
+// (only those not added before in this setup), so quitting halfway keeps
+// them and going back does not add them twice.
+func (m Model) keepSubjects() (Model, tea.Cmd) {
+	if m.offline || m.client == nil {
+		return m, nil
+	}
+	var fresh []string
+	for _, s := range m.answers.Subjects {
+		dup := false
+		for _, a := range m.added {
+			dup = dup || strings.EqualFold(a, s)
+		}
+		if !dup {
+			fresh = append(fresh, s)
+		}
+	}
+	m.answers.Subjects = nil
+	if len(fresh) == 0 {
+		return m, nil
+	}
+	existing := len(m.habits) + len(m.added)
+	m.added = append(m.added, fresh...)
+	c := m.client
+	return m, func() tea.Msg {
+		_ = setup.AddSubjects(c, existing, fresh)
+		return nil
+	}
+}
+
 // save stores the answers: in the account, or in a new offline file.
 func (m Model) save() tea.Cmd {
-	c, offline, d, a, existing := m.client, m.offline, m.deps, m.answers, len(m.habits)
+	c, offline, d, a, existing := m.client, m.offline, m.deps, m.answers, len(m.habits)+len(m.added)
 	return func() tea.Msg {
 		if offline {
 			var err error
@@ -728,6 +768,9 @@ func keyHelp(items []string, w int) string {
 func (m Model) viewChoose(w, compact int) string {
 	var b strings.Builder
 	b.WriteString(titleStyle.Render("tpom") + "\n\n")
+	if m.greeting != "" {
+		b.WriteString(wrap(m.greeting, w, okStyle) + "\n\n")
+	}
 	if compact < 2 {
 		if m.fromOffline {
 			b.WriteString(wrap("Sign in to study with friends and use tpom on your phone too. What you studied offline on this computer moves to your account.", w, lipgloss.NewStyle()) + "\n\n")

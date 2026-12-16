@@ -54,13 +54,19 @@ func RenderHeatmap(data []api.DailyHours, width int) string {
 	bottom := renderHalfYear(hoursMap, h2Start, h2End, today)
 	if lipgloss.Width(top) > width {
 		// Narrow: four quarters instead of two halves, so no row wraps.
+		// The current quarter first, then the ones before it: what was
+		// just studied shows without scrolling.
 		var quarters []string
-		for q := 0; q < 4; q++ {
+		for q := (int(today.Month()) - 1) / 3; q >= 0; q-- {
 			start := time.Date(year, time.Month(q*3+1), 1, 0, 0, 0, 0, today.Location())
 			end := start.AddDate(0, 3, -1)
 			quarters = append(quarters, renderHalfYear(hoursMap, start, end, today))
 		}
 		return title + "\n" + strings.Join(quarters, "\n")
+	}
+	if today.Month() >= time.July {
+		// The current half first, so the latest weeks show without scrolling.
+		top, bottom = bottom, top
 	}
 
 	var sb strings.Builder
