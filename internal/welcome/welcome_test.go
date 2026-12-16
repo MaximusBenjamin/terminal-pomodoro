@@ -17,8 +17,6 @@ type fakeClient struct {
 	habits  []common.Habit
 	saved   map[string]interface{}
 	added   []string
-	joinErr error
-	joined  []string
 }
 
 func (f *fakeClient) Offline() bool                    { return f.offline }
@@ -31,10 +29,6 @@ func (f *fakeClient) SaveProfile(m map[string]interface{}) error { f.saved = m; 
 func (f *fakeClient) AddHabit(name, _ string) (int, error) {
 	f.added = append(f.added, name)
 	return len(f.added), nil
-}
-func (f *fakeClient) JoinGroup(code string) error {
-	f.joined = append(f.joined, code)
-	return f.joinErr
 }
 
 type world struct {
@@ -168,7 +162,6 @@ func TestRegisterChecksBeforeAsking(t *testing.T) {
 func TestNewAccountAnswersTheSetupQuestions(t *testing.T) {
 	t.Setenv("TZ", "Asia/Tokyo")
 	w := newWorld()
-	w.account.joinErr = errors.New("unknown code")
 	m := keys(New(w.deps(), false), "c")
 	m = typeText(m, "new@tpom.test")
 	m = keys(m, "enter")
@@ -190,13 +183,6 @@ func TestNewAccountAnswersTheSetupQuestions(t *testing.T) {
 	m = keys(m, "ctrl+u")
 	m = typeText(m, "2,5")
 	m = keys(m, "enter", "enter") // goal; keep the detected time zone
-	m = typeText(m, "zzzz")
-	m = keys(m, "enter")
-	if !strings.Contains(m.View(), "no group has this code") || m.outcome == Ready {
-		t.Fatalf("bad code: outcome %d\n%s", m.outcome, m.View())
-	}
-	w.account.joinErr = nil
-	m = keys(m, "enter")
 	if m.outcome != Ready {
 		t.Fatalf("not done:\n%s", m.View())
 	}
@@ -206,9 +192,6 @@ func TestNewAccountAnswersTheSetupQuestions(t *testing.T) {
 	}
 	if strings.Join(f.added, ",") != "maths,chemistry" {
 		t.Errorf("subjects %v", f.added)
-	}
-	if !strings.Contains(m.Notice(), "joined the group") {
-		t.Errorf("notice %q", m.Notice())
 	}
 }
 

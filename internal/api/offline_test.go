@@ -90,8 +90,8 @@ func TestOfflineClientKeepsEverythingInTheFile(t *testing.T) {
 		t.Errorf("profile %+v", p)
 	}
 
-	if _, err := c.MyGroups(); !errors.Is(err, ErrOffline) {
-		t.Errorf("groups offline: %v", err)
+	if _, err := c.Board(); !errors.Is(err, ErrOffline) {
+		t.Errorf("board offline: %v", err)
 	}
 	if ls, err := c.GetLiveState(); ls != nil || err != nil {
 		t.Errorf("live state offline: %v %v", ls, err)

@@ -1,7 +1,6 @@
 // Package welcome is tpom's first screen when nobody is signed in: sign in,
 // create an account or use tpom offline, then the setup questions (name,
-// subjects, daily goal, time zone, a friends group code), all inside the
-// full-screen app.
+// subjects, daily goal, time zone), all inside the full-screen app.
 package welcome
 
 import (
@@ -73,7 +72,6 @@ const (
 	askSubjects
 	askGoal
 	askTimezone
-	askCode
 )
 
 // Model is the welcome screen.
@@ -173,8 +171,6 @@ type profileLoadedMsg struct {
 	err     error
 }
 
-type joinedMsg struct{ err error }
-
 type savedMsg struct {
 	client Client
 	err    error
@@ -222,19 +218,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.profile, m.habits = msg.profile, msg.habits
 		return m.startSetup(false)
 
-	case joinedMsg:
-		m.busy = false
-		if msg.err != nil {
-			reason := api.Reason(msg.err)
-			if reason == "unknown code" {
-				reason = "no group has this code"
-			}
-			m.err = "Could not join: " + reason + ". Check the code, or leave it empty to skip."
-			return m, nil
-		}
-		m.notice = joinNotice(m.notice)
-		return m, m.save()
-
 	case savedMsg:
 		m.busy = false
 		if msg.err != nil {
@@ -275,13 +258,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.input, cmd = m.input.Update(msg)
 	}
 	return m, cmd
-}
-
-func joinNotice(prev string) string {
-	if prev == "" {
-		return "You joined the group: see it in the Board tab."
-	}
-	return prev + " You joined the group: see it in the Board tab."
 }
 
 // --- first screen: sign in, create an account, offline ---
@@ -497,14 +473,13 @@ func (m Model) startSetup(offline bool) (tea.Model, tea.Cmd) {
 	}
 	m.questions = append(m.questions, askGoal)
 	if !offline {
-		m.questions = append(m.questions, askTimezone, askCode)
+		m.questions = append(m.questions, askTimezone)
 	}
 	if m.editing {
-		// Only what Settings cannot change itself; subjects are in Habits,
-		// groups on the Board.
+		// Only what Settings cannot change itself; subjects are in Habits.
 		var qs []question
 		for _, q := range m.questions {
-			if q != askSubjects && q != askCode {
+			if q != askSubjects {
 				qs = append(qs, q)
 			}
 		}
@@ -550,9 +525,6 @@ func (m *Model) ask() tea.Cmd {
 		m.def = m.answers.Timezone
 		in.Placeholder = "Europe/Amsterdam"
 		in.CharLimit = 60
-	case askCode:
-		in.Placeholder = "xxxx-xxxx-xxxx (optional)"
-		in.CharLimit = 20
 	}
 	if m.def != "" {
 		in.Placeholder = m.def
@@ -631,12 +603,6 @@ func (m Model) answer() (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.answers.Timezone = v
-	case askCode:
-		if v != "" {
-			m.busy, m.err = true, ""
-			c := m.client
-			return m, func() tea.Msg { return joinedMsg{err: c.JoinGroup(v)} }
-		}
 	}
 	m.err = ""
 	keep := m.keepAnswer()
@@ -803,14 +769,14 @@ func (m Model) viewChoose(w, compact int) string {
 	}
 	if compact < 2 {
 		if m.fromOffline {
-			b.WriteString(wrap("Sign in to study with friends and use tpom on your phone too. What you studied offline on this computer moves to your account.", w, lipgloss.NewStyle()) + "\n\n")
+			b.WriteString(wrap("Sign in to see the board with your friends and use tpom on your phone too. What you studied offline on this computer moves to your account.", w, lipgloss.NewStyle()) + "\n\n")
 		} else {
-			b.WriteString(wrap("A focus timer for studying: it tracks your hours per subject, and you can see your friends' hours too.", w, lipgloss.NewStyle()) + "\n\n")
+			b.WriteString(wrap("A focus timer for studying: it tracks your hours per subject, and ranks you with your friends.", w, lipgloss.NewStyle()) + "\n\n")
 		}
 	}
 	options := []struct{ label, key, desc string }{
 		{"Sign in", "s", "I already have an account."},
-		{"Create an account", "c", "Free. Your hours on your phone too, and study with friends."},
+		{"Create an account", "c", "Free. Your hours on your phone too, and on the board with friends."},
 		{"Use offline", "o", "No account. Hours stay on this computer; sign in any time."},
 	}
 	if m.fromOffline {
@@ -889,15 +855,13 @@ func (m Model) viewSetup(w int) string {
 	var q, hint string
 	switch m.questions[m.q] {
 	case askName:
-		q, hint = "Your name", "As your friends see it on the board. 1 to 24 characters."
+		q, hint = "Your name", "As everyone sees it on the board, with your hours. 1 to 24 characters."
 	case askSubjects:
 		q, hint = "What do you study?", "Your subjects, separated by commas. You choose one when you start the timer."
 	case askGoal:
 		q, hint = "Daily goal, in hours", "How long you want to study each day, for example 3 or 2.5."
 	case askTimezone:
 		q, hint = "Time zone", "Your days start at 4:00 here, so a late night still counts for that day."
-	case askCode:
-		q, hint = "Friends group code", "If a friend gave you a code, enter it to join their group: its members see your name, hours per day, streak and when you are studying now (you can hide that). Otherwise leave it empty: you can create or join a group later in the Board tab."
 	}
 	b.WriteString(lipgloss.NewStyle().Bold(true).Render(q) + "\n")
 	if m.def != "" {
@@ -918,9 +882,6 @@ func (m Model) viewSetup(w int) string {
 		next = "save"
 	} else if m.q == len(m.questions)-1 {
 		next = "start tpom"
-		if m.questions[m.q] == askCode && strings.TrimSpace(m.input.Value()) == "" {
-			next = "skip and start tpom"
-		}
 	}
 	keys := []string{help("enter", next)}
 	switch {

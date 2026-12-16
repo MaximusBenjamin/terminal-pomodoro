@@ -24,7 +24,6 @@ func (f *fake) AddHabit(name, _ string) (int, error) {
 	f.added = append(f.added, name)
 	return len(f.added), nil
 }
-func (f *fake) JoinGroup(code string) error { f.joined = code; return nil }
 
 func TestNewAccountSetup(t *testing.T) {
 	t.Setenv("TZ", "Asia/Tokyo")
@@ -36,7 +35,6 @@ func TestNewAccountSetup(t *testing.T) {
 		"abc",                  // bad goal: asked again
 		"2,5",                  // goal
 		"",                     // time zone: keep detected Asia/Tokyo
-		"ab12-cd34-ef56",       // group code
 	}, "\n") + "\n"
 	var out bytes.Buffer
 	if err := Run(f, strings.NewReader(in), &out); err != nil {
@@ -50,9 +48,6 @@ func TestNewAccountSetup(t *testing.T) {
 		if f.saved[k] != v {
 			t.Errorf("saved %s = %v, want %v", k, f.saved[k], v)
 		}
-	}
-	if f.joined != "ab12-cd34-ef56" {
-		t.Errorf("joined %q", f.joined)
 	}
 }
 

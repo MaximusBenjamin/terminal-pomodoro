@@ -16,11 +16,11 @@ import (
 
 // Offline use: someone who skips signing in keeps their subjects, sessions,
 // todos and settings in one file on this computer (offline.json in DataDir).
-// The Client then reads and writes that file instead of Supabase; friends
-// groups and the live timer need an account and are not available. When they
+// The Client then reads and writes that file instead of Supabase; the
+// board and the live timer need an account and are not available. When they
 // sign in later, UploadOffline adds everything to the account.
 
-// ErrOffline is returned by what needs an account (friends groups).
+// ErrOffline is returned by what needs an account (the board).
 var ErrOffline = errors.New("you are using tpom offline: sign in to use this")
 
 const offlineFile = "offline.json"

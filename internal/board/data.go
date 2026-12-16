@@ -1,4 +1,4 @@
-// Package board is the Board tab: the friends group ranked by hours today
+// Package board is the Board tab: everyone using tpom ranked by hours today
 // and this week, with who is studying right now.
 package board
 

@@ -1,6 +1,6 @@
-// Package setup is tpom's first-run setup: name, subjects, daily goal, time
-// zone and, optionally, a friends group code. It runs as plain prompts before
-// the full-screen app starts.
+// Package setup is tpom's setup questions: name, subjects, daily goal and
+// time zone. Run asks them as plain prompts (tpom setup); the app asks the
+// same in its own screens (package welcome).
 package setup
 
 import (
@@ -23,7 +23,6 @@ type Client interface {
 	SaveProfile(fields map[string]interface{}) error
 	ListHabits() ([]common.Habit, error)
 	AddHabit(name, color string) (int, error)
-	JoinGroup(code string) error
 }
 
 // habitColors matches the habits tab's palette.
@@ -137,21 +136,8 @@ func Run(c Client, in io.Reader, out io.Writer) error {
 		fmt.Fprintln(out, "  Use a name like Europe/Amsterdam or America/New_York.")
 	}
 
-	// Friends group (optional)
-	code, err := ask("Friends group code, if you have one (enter to skip)", "")
-	if err != nil {
-		return err
-	}
-
 	if err := Save(c, len(habits), Answers{Name: name, Subjects: subjects, GoalMinutes: goal, Timezone: tz}); err != nil {
 		return err
-	}
-	if code != "" {
-		if err := c.JoinGroup(code); err != nil {
-			fmt.Fprintf(out, "Could not join that group (%v). Try again later with: tpom group join <code>\n", err)
-		} else {
-			fmt.Fprintln(out, "Joined the group.")
-		}
 	}
 	fmt.Fprintln(out, "All set. Change these any time with: tpom setup")
 	return nil

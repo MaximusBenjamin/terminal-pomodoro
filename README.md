@@ -17,7 +17,7 @@ A minimalist pomodoro timer for the terminal, built with Go. Lazygit-style TUI w
 - **Timer** - Countdown with adjustable duration, pause/resume, overtime tracking, "Still studying?" check
 - **Todo** - Daily plain-text todo list that resets at the 4 AM day boundary; past days are kept and navigable read-only
 - **Habits** - Track time across your own subjects; archiving a habit keeps its hours
-- **Board** - Your friends group ranked by hours this week or today, with who is studying right now; create or join a group from the tab
+- **Board** - Everyone using tpom ranked by hours this week or today, with who is studying right now
 - **Stats** - Year-long heatmap, weekly per-category bar chart, today/week/all-time totals
 - **Log** - View, add, edit, and delete sessions with natural language input
 - **Cloud Sync** - Supabase backend with real-time sync across devices
@@ -53,26 +53,15 @@ go build -o tpom .
 tpom
 ```
 
-The first time, tpom asks whether to sign in, create an account or use it offline, then sets you up: your name (as friends see it), your subjects, a daily goal and your time zone (days start at 4 AM there). Run `tpom setup` to change them later. `tpom login` and `tpom register` do the same from the command line.
+The first time, tpom asks whether to sign in, create an account or use it offline, then sets you up: your name (as friends see it), your subjects, a daily goal and your time zone (days start at 4 AM there). Change them later in Settings (`p`) or with `tpom setup`. `tpom login` and `tpom register` do the same from the command line.
 
-**Offline** keeps your subjects, sessions, todos and settings in `~/.pomo/offline.json` on this computer; everything but friends groups works. To sign in later, press `s` on the Board or Settings tab. What you studied offline then moves to your account (the file is kept as `offline-uploaded-<date>.json`).
+**Offline** keeps your subjects, sessions, todos and settings in `~/.pomo/offline.json` on this computer; everything but the Board works. To sign in later, press `s` on the Board or Settings tab. What you studied offline then moves to your account (the file is kept as `offline-uploaded-<date>.json`).
 
-### Friends
+### The board
 
-```bash
-tpom group create "Study club"   # prints a join code to send to friends
-tpom group join ab12-cd34-ef56   # join with a code
-tpom group                       # your groups and their codes
-tpom group share --public        # appear on the group's public board, if any
-tpom group publish club          # creator: publish the board for anyone (off: members only)
-tpom group leave
-```
+Everyone with a tpom account is on one **Board**: hours per day, streak and whether someone is studying right now, never individual sessions or subject names. (tpom is meant for a few friends; there are no groups.)
 
-The **Board** tab shows the group in the app, and can create or join one too (`c`, `j`).
-
-Members see each other's hours per day and whether someone is studying right now, never individual sessions or subject names. Hide "studying now" from a group with `s` on the Board tab, or `tpom group share --live=false`.
-
-To sign out:
+To sign out, press `o` in Settings, or:
 
 ```bash
 tpom logout
@@ -136,14 +125,9 @@ Past days are read-only.
 | Key | Action |
 |-----|--------|
 | `←` / `→` | Rank by this week / today |
-| `g` | Next group (when you are in several) |
-| `c` | Create a group |
-| `j` | Join a group with its code |
-| `s` | Show or hide, for this group, when you are studying now |
-| `x` | Leave the group (asks first) |
 | `r` | Refresh (it also refreshes every 20 seconds) |
 
-A green dot marks who is studying now, with how long their timer has run. Bars compare each person with the leader. In a wide window, `M T W T F S S` shows each day of the week against the person's daily goal (a full green block: goal met). Under the table, a line says what the group sees of you.
+A green dot marks who is studying now, with how long their timer has run. Bars compare each person with the leader. In a wide window, `M T W T F S S` shows each day of the week against the person's daily goal (a full green block: goal met). Under the table, a line says what everyone sees of you.
 
 ### Habits
 

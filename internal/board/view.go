@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/theme"
 	"github.com/charmbracelet/lipgloss"
@@ -19,10 +18,9 @@ var (
 	barStyle    = lipgloss.NewStyle().Foreground(theme.ColorMagenta)
 	trackStyle  = lipgloss.NewStyle().Foreground(theme.ColorBorder)
 	headStyle   = lipgloss.NewStyle().Foreground(theme.ColorMuted)
-	codeStyle   = lipgloss.NewStyle().Foreground(theme.ColorWarning).Bold(true)
 	errStyle    = common.OvertimeStyle
 	noticeStyle = lipgloss.NewStyle().Foreground(theme.ColorCyan)
-	groupStyle  = common.TitleStyle
+	titleStyle  = common.TitleStyle
 	muted       = common.MutedStyle
 )
 
@@ -33,13 +31,11 @@ func (m Model) View() string {
 	switch {
 	case m.offline:
 		body = m.viewOffline(w)
-	case !m.groupsLoaded:
-		body = muted.Render("Loading board...")
-	case m.loadErr != "" && len(m.groups) == 0:
-		body = strings.Join(flow([]string{errStyle.Render("Could not load the board:"), errStyle.Render(m.loadErr)}, " ", w), "\n") +
+	case !m.loaded && m.loadErr != "":
+		body = strings.Join(flow(wordsStyled("Could not load the board: "+m.loadErr, errStyle), " ", w), "\n") +
 			"\n\n" + help("r", "try again")
-	case len(m.groups) == 0:
-		body = m.viewEmpty(w)
+	case !m.loaded:
+		body = muted.Render("Loading board...")
 	default:
 		// The board sits a third of the free height down: at the top of a
 		// small window, never lost at the top of a tall one. A message
@@ -82,50 +78,6 @@ func flow(pieces []string, sep string, width int) []string {
 	return lines
 }
 
-// footer is what goes under the board or the empty state: the text field
-// while typing, else the last notice.
-func (m Model) footer(w int) []string {
-	switch {
-	case m.mode != noInput:
-		label, action := "New group name: ", "create"
-		limit := "up to 40 characters"
-		if m.mode == joinInput {
-			label, action, limit = "Join code: ", "join", ""
-		}
-		var lines []string
-		if m.notice != "" {
-			lines = flow(wordsStyled(m.notice, errStyle), " ", w)
-		}
-		return append(lines,
-			common.AccentStyle.Render(label)+m.inputView(w-lipgloss.Width(label)),
-			strings.Join(flow(nonEmpty(help("enter", action), help("esc", "cancel"), muted.Render(limit)), "   ", w), "\n"),
-		)
-	case m.busy:
-		return []string{muted.Render("Working...")}
-	case m.notice != "":
-		return flow(wordsStyled(m.notice, noticeStyle), " ", w)
-	}
-	return nil
-}
-
-// nonEmpty drops the pieces that render as nothing.
-func nonEmpty(pieces ...string) []string {
-	var out []string
-	for _, p := range pieces {
-		if lipgloss.Width(p) > 0 {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
-// inputView draws the text field in at most w columns.
-func (m Model) inputView(w int) string {
-	in := m.input
-	in.Width = max(8, min(40, w-3))
-	return in.View()
-}
-
 // wordsStyled splits text into styled words, for flow.
 func wordsStyled(text string, st lipgloss.Style) []string {
 	var out []string
@@ -135,13 +87,13 @@ func wordsStyled(text string, st lipgloss.Style) []string {
 	return out
 }
 
-// viewOffline is the tab without an account: what groups are, and how to
-// sign in.
+// viewOffline is the tab without an account: what the board is, and how
+// to sign in.
 func (m Model) viewOffline(w int) string {
-	lines := []string{groupStyle.Render("Study with friends"), ""}
-	lines = append(lines, flow(wordsStyled("See each other's hours today and this week, and who is studying right now.", lipgloss.NewStyle()), " ", min(w, 46))...)
+	lines := []string{titleStyle.Render("Study with friends"), ""}
+	lines = append(lines, flow(wordsStyled("Everyone using tpom, ranked by hours today and this week, and who is studying right now.", lipgloss.NewStyle()), " ", min(w, 46))...)
 	lines = append(lines, "")
-	lines = append(lines, flow(wordsStyled("You are using tpom offline. Groups need an account. When you sign in, the hours you studied here come with you.", muted), " ", min(w, 46))...)
+	lines = append(lines, flow(wordsStyled("You are using tpom offline. The board needs an account. When you sign in, the hours you studied here come with you.", muted), " ", min(w, 46))...)
 	lines = append(lines, "", help("s", "sign in or create an account"))
 	if m.notice != "" {
 		lines = append(append(lines, ""), flow(wordsStyled(m.notice, noticeStyle), " ", min(w, 46))...)
@@ -149,164 +101,58 @@ func (m Model) viewOffline(w int) string {
 	return lipgloss.NewStyle().Align(lipgloss.Center).Render(strings.Join(lines, "\n"))
 }
 
-func (m Model) viewEmpty(w int) string {
-	lines := []string{groupStyle.Render("Study with friends"), ""}
-	lines = append(lines, flow(wordsStyled("See each other's hours today and this week, and who is studying right now.", lipgloss.NewStyle()), " ", min(w, 46))...)
-	lines = append(lines, "")
-	lines = append(lines, flow([]string{help("c", "create a group"), help("j", "join with a code")}, "      ", w)...)
-	lines = append(lines, "")
-	lines = append(lines, flow(wordsStyled("A friend who made a group can give you its code.", muted), " ", min(w, 30))...)
-	if f := m.footer(w); f != nil {
-		lines = append(append(lines, ""), f...)
-	}
-	return lipgloss.NewStyle().Align(lipgloss.Center).Render(strings.Join(lines, "\n"))
-}
-
 func (m Model) viewBoard(w int) string {
-	g := m.groups[m.sel]
-	code := api.FormatJoinCode(g.JoinCode)
-
-	// Above the table: group name, members, which of several groups; then
-	// the last message ("Joined Study Crew.") where it is seen.
-	titleBits := []string{groupStyle.Render(CleanName(g.Name)),
-		muted.Render(fmt.Sprintf("%d %s", g.Members, plural(g.Members, "member", "members")))}
-	if len(m.groups) > 1 {
-		titleBits = append(titleBits, muted.Render(fmt.Sprintf("group %d of %d", m.sel+1, len(m.groups))))
-	}
-	top := flow(titleBits, muted.Render("  ·  "), w)
-	if m.mode == noInput {
-		if f := m.footer(w); f != nil {
-			top = append(append(top, ""), f...)
-		}
+	// Above the table: the title, then the last message where it is seen.
+	top := flow([]string{titleStyle.Render("Everyone"),
+		muted.Render(fmt.Sprintf("%d %s", len(m.members), plural(len(m.members), "person", "people")))}, muted.Render("  ·  "), w)
+	if m.notice != "" {
+		top = append(append(top, ""), flow(wordsStyled(m.notice, noticeStyle), " ", w)...)
 	}
 	top = append(top, "")
 
-	// Below: a legend for what the table shows, how to invite, the keys,
-	// then the text field while typing. The legend and the invite hint are
-	// the first to go when the window is short.
-	var legend []string
-	var invite, hint []string
-	if g.Members <= 1 {
-		invite = append(invite, common.AccentStyle.Render("Only you so far."))
+	// Below: a legend, what everyone sees of you, the keys. The legend and
+	// the reminders are the first to go when the window is short.
+	var alone []string
+	if len(m.members) <= 1 {
+		alone = flow(wordsStyled("Nobody else yet: friends show up here once they have a tpom account.", muted), " ", w)
 	}
-	invite = append(invite, flow([]string{muted.Render("Invite friends with code"), codeStyle.Render(code)}, " ", w)...)
-	if g.Members <= 2 {
-		hint = flow(wordsStyled("They press j on the Board tab, or run: tpom group join "+code, muted), " ", w)
-	}
-	share := m.sharing(g, w)
-	keys := []string{help("←/→", "rank by today/week")}
-	if len(m.groups) > 1 {
-		keys = append(keys, help("g", "next group"))
-	}
-	shareKey := help("s", "hide studying now")
-	if !g.ShareLive {
-		shareKey = help("s", "show studying now")
-	}
-	keys = append(keys, shareKey, help("c", "new group"), help("j", "join"), help("x", "leave"), help("r", "refresh"))
-	tail := append([]string{""}, flow(keys, "   ", w)...)
-	if m.confirmLeave {
-		tail = append([]string{""}, m.leaveQuestion(g, w)...)
-	}
-	if m.boardFor == g.ID && m.loadErr != "" {
+	share := flow(append(wordsStyled("Everyone with an account sees your hours per day, your streak and when you are", muted),
+		liveStyle.Render("studying"), liveStyle.Render("now.")), " ", w)
+	tail := append([]string{""}, flow([]string{help("←/→", "rank by today/week"), help("r", "refresh")}, "   ", w)...)
+	if m.loadErr != "" {
 		tail = append(tail, flow(wordsStyled("Could not refresh: "+m.loadErr, errStyle), " ", w)...)
 	}
-	if m.mode != noInput {
-		tail = append(append(tail, ""), m.footer(w)...)
-	}
 
-	var table string
-	switch {
-	case m.boardFor != g.ID && m.loadErr != "":
-		table = strings.Join(flow(wordsStyled("Could not load the board: "+m.loadErr, errStyle), " ", w), "\n")
-	case m.boardFor != g.ID:
-		table = muted.Render("Loading board...")
-	default:
-		// Rows get what is left of the height. When they do not all fit,
-		// blank lines go first, then the invite hint.
-		rows := BuildRows(m.members, m.period, m.now())
-		compact := false
-		legend = legendFor(planLayout(rows, w), w)
-		used := func() int { return len(top) + len(legend) + 1 + len(invite) + len(share) + len(hint) + len(tail) }
-		for need := len(rows) + 1; m.height-used() < need; {
-			var ok bool
-			if top, ok = dropBlank(top); ok {
-				continue
-			}
-			if tail, ok = dropBlank(tail); ok {
-				continue
-			}
-			if len(legend) > 0 {
-				legend = nil
-				continue
-			}
-			if len(hint) > 0 {
-				hint = nil
-				continue
-			}
-			// Rows matter more than the reminders below them: the code and
-			// what the group sees shrink to one short line, then go.
-			if !compact {
-				compact = true
-				invite, share = nil, flow(append([]string{muted.Render("Code"), codeStyle.Render(code) + muted.Render(" ·")}, m.sharingShort(g)...), " ", w)
-				continue
-			}
-			if len(share) > 0 {
-				share = nil
-				continue
-			}
-			break
+	rows := BuildRows(m.members, m.period, m.now())
+	legend := legendFor(planLayout(rows, w), w)
+	used := func() int { return len(top) + len(legend) + 1 + len(alone) + len(share) + len(tail) }
+	for need := len(rows) + 1; m.height-used() < need; {
+		var ok bool
+		if top, ok = dropBlank(top); ok {
+			continue
 		}
-		table = renderTable(rows, m.period, w, m.height-used())
+		if tail, ok = dropBlank(tail); ok {
+			continue
+		}
+		if len(legend) > 0 {
+			legend = nil
+			continue
+		}
+		if len(share) > 0 {
+			share = nil
+			continue
+		}
+		break
 	}
+	table := renderTable(rows, m.period, w, m.height-used())
 
 	parts := append(top, table)
 	parts = append(parts, legend...)
 	parts = append(parts, "")
-	parts = append(parts, invite...)
-	parts = append(parts, hint...)
+	parts = append(parts, alone...)
 	parts = append(parts, share...)
 	parts = append(parts, tail...)
 	return lipgloss.NewStyle().Align(lipgloss.Center).Render(strings.Join(parts, "\n"))
-}
-
-// sharing says what this group sees of you, with the key to change it.
-func (m Model) sharing(g api.Group, w int) []string {
-	var words []string
-	if g.ShareLive {
-		words = append(wordsStyled("This group sees your hours per day, your streak, and when you are", muted), liveStyle.Render("studying"), liveStyle.Render("now."))
-	} else {
-		words = wordsStyled("This group sees your hours per day and your streak, not when you are studying now.", muted)
-	}
-	lines := flow(words, " ", w)
-	if g.PublicSlug != nil && g.SharePublic {
-		lines = append(lines, flow(wordsStyled("You also appear on its public board.", muted), " ", w)...)
-	}
-	return lines
-}
-
-// sharingShort is what the group sees, in a few words for a small window.
-func (m Model) sharingShort(g api.Group) []string {
-	if g.ShareLive {
-		return append(wordsStyled("sees your hours, streak,", muted), liveStyle.Render("studying"), liveStyle.Render("now"))
-	}
-	return wordsStyled("sees your hours, streak; not studying now", muted)
-}
-
-// leaveQuestion asks before leaving the group.
-func (m Model) leaveQuestion(g api.Group, w int) []string {
-	head := common.WarningStyle.Render("Leave " + CleanName(g.Name) + "?")
-	var q []string
-	if g.Members <= 1 {
-		q = append(q, wordsStyled("You are its only member: after you leave, nobody sees it.", muted)...)
-	} else {
-		q = append(q, wordsStyled("Its members stop seeing your hours.", muted)...)
-	}
-	q = append(q, wordsStyled("To come back you need the code "+api.FormatJoinCode(g.JoinCode)+".", muted)...)
-	if !g.ShareLive {
-		q = append(q, wordsStyled("If you rejoin, it sees when you are studying again until you hide it.", muted)...)
-	}
-	lines := append([]string{head}, flow(q, " ", w)...)
-	return append(lines, strings.Join(flow([]string{help("y", "leave"), help("any other key", "stay")}, "   ", w), "\n"))
 }
 
 // legendFor explains the marks of the table, only those it shows.
@@ -427,6 +273,10 @@ func planLayout(rows []Row, w int) layout {
 			break
 		}
 		step(&l)
+	}
+	// Room freed by shorter names goes back to the bar.
+	if spare := w - l.width(); l.barW == 0 && spare >= 10 {
+		l.barW = min(30, spare-2)
 	}
 	return l
 }
