@@ -517,10 +517,13 @@ func (m Model) View() string {
 		}
 		// It takes the place of the "← h  l →" hint, and closer tabs, if
 		// needed.
-		for _, parts := range [][]string{tabParts, render(2, false), render(1, false), render(0, false)} {
-			if lipgloss.Width(strings.Join(parts, "")+label) <= innerWidth {
-				tabParts = append(append([]string{}, parts...), common.SuccessStyle.Render(label))
-				break
+	placed:
+		for _, l := range []string{label, "  ● " + m.timer.Clock()} {
+			for _, parts := range [][]string{tabParts, render(2, false), render(1, false), render(0, false)} {
+				if lipgloss.Width(strings.Join(parts, "")+l) <= innerWidth {
+					tabParts = append(append([]string{}, parts...), common.SuccessStyle.Render(l))
+					break placed
+				}
 			}
 		}
 	}

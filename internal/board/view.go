@@ -138,6 +138,10 @@ func (m Model) viewBoard(w int) string {
 			legend = nil
 			continue
 		}
+		if short := flow(wordsStyled("Everyone sees your hours, streak and studying now.", muted), " ", w); len(share) > len(short) {
+			share = short
+			continue
+		}
 		if len(share) > 0 {
 			share = nil
 			continue
@@ -162,7 +166,7 @@ func legendFor(l layout, w int) []string {
 		items = append(items, liveStyle.Render("●")+muted.Render(" studying now (counted in the hours)"))
 	}
 	if l.barW > 0 {
-		items = append(items, muted.Render("bars: hours next to the top"))
+		items = append(items, muted.Render("bars: compared with the leader"))
 	}
 	if l.streak {
 		items = append(items, muted.Render("streak: days in a row"))

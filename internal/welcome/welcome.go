@@ -771,12 +771,12 @@ func (m Model) viewChoose(w, compact int) string {
 		if m.fromOffline {
 			b.WriteString(wrap("Sign in to see the board with your friends and use tpom on your phone too. What you studied offline on this computer moves to your account.", w, lipgloss.NewStyle()) + "\n\n")
 		} else {
-			b.WriteString(wrap("A focus timer for studying: it tracks your hours per subject, and ranks you with your friends.", w, lipgloss.NewStyle()) + "\n\n")
+			b.WriteString(wrap("A focus timer for studying: it tracks your hours per subject, and ranks everyone who uses it on one board.", w, lipgloss.NewStyle()) + "\n\n")
 		}
 	}
 	options := []struct{ label, key, desc string }{
 		{"Sign in", "s", "I already have an account."},
-		{"Create an account", "c", "Free. Your hours on your phone too, and on the board with friends."},
+		{"Create an account", "c", "Free. Your hours on your phone too. Everyone with an account sees your hours on the board."},
 		{"Use offline", "o", "No account. Hours stay on this computer; sign in any time."},
 	}
 	if m.fromOffline {
