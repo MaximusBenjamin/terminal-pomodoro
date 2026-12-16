@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/lipgloss"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
+	"github.com/charmbracelet/lipgloss"
 )
 
 func tp(t time.Time) *time.Time { return &t }
@@ -165,9 +165,15 @@ func TestTableFitsEveryWidth(t *testing.T) {
 			}
 		}
 	}
+	if got := liveLabel(20*time.Second, true); got != "started studying" {
+		t.Errorf("liveLabel = %q", got)
+	}
+	if got := fitName(Row{Name: "Alexandra", IsMe: true}, 12); got != "Alexa… (you)" {
+		t.Errorf("fitName = %q, want the name shortened and (you) kept", got)
+	}
 	// Wide: every column is there.
 	wide := renderTable(rows, Week, 160, 0)
-	for _, s := range []string{"Streak", "studying 11h 0m", "━", "Bartholomew Longname-…"} {
+	for _, s := range []string{"Streak", "studying 11h 0m", "━", "Bartholomew Lon… (you)"} {
 		if !strings.Contains(wide, s) {
 			t.Errorf("wide table lacks %q:\n%s", s, wide)
 		}

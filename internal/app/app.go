@@ -139,7 +139,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, cmd)
 		m.stats, cmd = m.stats.Update(inner)
 		cmds = append(cmds, cmd)
-		m.board, cmd = m.board.Update(inner)
+		// The board fills the panel exactly (border, padding, tab bar and
+		// separator take 6 lines), so it can show as many friends as fit.
+		m.board, cmd = m.board.Update(tea.WindowSizeMsg{Width: inner.Width, Height: max(0, msg.Height-6)})
 		cmds = append(cmds, cmd)
 		m.habits, cmd = m.habits.Update(inner)
 		cmds = append(cmds, cmd)
@@ -406,10 +408,13 @@ func (m Model) View() string {
 	innerWidth := max(0, m.width-6)
 	render := func(padding int, nav bool) []string {
 		var parts []string
-		for _, t := range tabs {
+		for i, t := range tabs {
 			st := common.InactiveTabStyle
 			if t.tab == m.activeTab {
 				st = common.ActiveTabStyle
+			}
+			if padding == 0 && i > 0 {
+				parts = append(parts, " ")
 			}
 			parts = append(parts, st.Padding(0, padding).Render(t.label))
 		}
@@ -419,7 +424,7 @@ func (m Model) View() string {
 		return parts
 	}
 	tabParts := render(2, true)
-	for _, alt := range [][]string{render(1, true), render(1, false)} {
+	for _, alt := range [][]string{render(1, true), render(1, false), render(0, false)} {
 		if lipgloss.Width(strings.Join(tabParts, "")) <= innerWidth {
 			break
 		}

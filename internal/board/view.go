@@ -3,6 +3,7 @@ package board
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
@@ -18,8 +19,6 @@ var (
 	barStyle    = lipgloss.NewStyle().Foreground(theme.ColorMagenta)
 	trackStyle  = lipgloss.NewStyle().Foreground(theme.ColorBorder)
 	headStyle   = lipgloss.NewStyle().Foreground(theme.ColorMuted)
-	selTabStyle = lipgloss.NewStyle().Foreground(theme.ColorBg).Background(theme.ColorAccent).Bold(true).Padding(0, 1)
-	tabStyle    = lipgloss.NewStyle().Foreground(theme.ColorMuted).Padding(0, 1)
 	codeStyle   = lipgloss.NewStyle().Foreground(theme.ColorWarning).Bold(true)
 	errStyle    = common.OvertimeStyle
 	noticeStyle = lipgloss.NewStyle().Foreground(theme.ColorCyan)
@@ -40,7 +39,10 @@ func (m Model) View() string {
 	case len(m.groups) == 0:
 		body = m.viewEmpty(w)
 	default:
-		body = m.viewBoard(w)
+		// The board starts at the top, so it does not jump about as the
+		// group grows or the period changes.
+		body = lipgloss.NewStyle().MaxWidth(w).MaxHeight(max(1, m.height)).Render(m.viewBoard(w))
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Top, body)
 	}
 	// Never wider than the tab: a long line would wrap and push the layout.
 	body = lipgloss.NewStyle().MaxWidth(w).Render(body)
@@ -77,13 +79,13 @@ func flow(pieces []string, sep string, width int) []string {
 func (m Model) footer(w int) []string {
 	switch {
 	case m.mode != noInput:
-		label := "New group name: "
+		label, action := "New group name: ", "create"
 		if m.mode == joinInput {
-			label = "Join code: "
+			label, action = "Join code: ", "join"
 		}
 		return []string{
 			common.AccentStyle.Render(label) + m.input.View(),
-			strings.Join(flow([]string{help("enter", "save"), help("esc", "cancel")}, "   ", w), "\n"),
+			strings.Join(flow([]string{help("enter", action), help("esc", "cancel")}, "   ", w), "\n"),
 		}
 	case m.busy:
 		return []string{muted.Render("Working...")}
@@ -119,45 +121,42 @@ func (m Model) viewBoard(w int) string {
 	g := m.groups[m.sel]
 	code := api.FormatJoinCode(g.JoinCode)
 
-	// Above the table: group name, members, which of several groups; the
-	// period switch.
+	// Above the table: group name, members, which of several groups; then
+	// the last message ("Joined Study Crew.") where it is seen.
 	titleBits := []string{groupStyle.Render(CleanName(g.Name)),
 		muted.Render(fmt.Sprintf("%d %s", g.Members, plural(g.Members, "member", "members")))}
 	if len(m.groups) > 1 {
 		titleBits = append(titleBits, muted.Render(fmt.Sprintf("group %d of %d", m.sel+1, len(m.groups))))
 	}
 	top := flow(titleBits, muted.Render("  ·  "), w)
-	var tabs []string
-	for _, p := range []Period{Week, Today} {
-		st := tabStyle
-		if p == m.period {
-			st = selTabStyle
+	if m.mode == noInput {
+		if f := m.footer(w); f != nil {
+			top = append(top, f...)
 		}
-		tabs = append(tabs, st.Render(p.String()))
 	}
-	top = append(top, "", strings.Join(tabs, " "), "")
+	top = append(top, "")
 
-	// Below: how to invite, the keys, then any notice or text field.
-	var bottom []string
+	// Below: how to invite, the keys, then the text field while typing.
+	// hint is the first thing to go when the window is short.
+	var invite, hint []string
 	if g.Members <= 1 {
-		bottom = append(bottom, common.AccentStyle.Render("Only you so far."))
+		invite = append(invite, common.AccentStyle.Render("Only you so far."))
 	}
-	bottom = append(bottom, flow([]string{muted.Render("Invite friends with code"), codeStyle.Render(code)}, " ", w)...)
-	if g.Members <= 1 || w >= 90 {
-		bottom = append(bottom, flow(wordsStyled("They press j on this tab, or run: tpom group join "+code, muted), " ", w)...)
+	invite = append(invite, flow([]string{muted.Render("Invite friends with code"), codeStyle.Render(code)}, " ", w)...)
+	if g.Members <= 2 {
+		hint = flow(wordsStyled("They press j on the Board tab, or run: tpom group join "+code, muted), " ", w)
 	}
-	keys := []string{help("←/→", "today/week")}
+	keys := []string{help("←/→", "rank by today/week")}
 	if len(m.groups) > 1 {
 		keys = append(keys, help("g", "next group"))
 	}
 	keys = append(keys, help("c", "new group"), help("j", "join"), help("r", "refresh"))
-	bottom = append(bottom, "")
-	bottom = append(bottom, flow(keys, "   ", w)...)
+	tail := append([]string{""}, flow(keys, "   ", w)...)
 	if m.boardFor == g.ID && m.loadErr != "" {
-		bottom = append(bottom, flow(wordsStyled("Could not refresh: "+m.loadErr, errStyle), " ", w)...)
+		tail = append(tail, flow(wordsStyled("Could not refresh: "+m.loadErr, errStyle), " ", w)...)
 	}
-	if f := m.footer(w); f != nil {
-		bottom = append(append(bottom, ""), f...)
+	if m.mode != noInput {
+		tail = append(append(tail, ""), m.footer(w)...)
 	}
 
 	var table string
@@ -168,24 +167,31 @@ func (m Model) viewBoard(w int) string {
 		table = muted.Render("Loading board...")
 	default:
 		// Rows get what is left of the height. When they do not all fit,
-		// blank spacer lines go first.
+		// blank lines go first, then the invite hint.
 		rows := BuildRows(m.members, m.period, m.now())
-		room := m.height - len(top) - len(bottom) - 1
-		for need := len(rows) + 1; room < need; room++ {
+		used := func() int { return len(top) + 1 + len(invite) + len(hint) + len(tail) }
+		for need := len(rows) + 1; m.height-used() < need; {
 			var ok bool
-			if top, ok = dropBlank(top); !ok {
-				if bottom, ok = dropBlank(bottom); !ok {
-					break
-				}
+			if top, ok = dropBlank(top); ok {
+				continue
 			}
+			if tail, ok = dropBlank(tail); ok {
+				continue
+			}
+			if len(hint) > 0 {
+				hint = nil
+				continue
+			}
+			break
 		}
-		table = renderTable(rows, m.period, w, room)
+		table = renderTable(rows, m.period, w, m.height-used())
 	}
 
-	center := lipgloss.NewStyle().Align(lipgloss.Center)
 	parts := append(top, table, "")
-	parts = append(parts, bottom...)
-	return center.Render(strings.Join(parts, "\n"))
+	parts = append(parts, invite...)
+	parts = append(parts, hint...)
+	parts = append(parts, tail...)
+	return lipgloss.NewStyle().Align(lipgloss.Center).Render(strings.Join(parts, "\n"))
 }
 
 // dropBlank removes the first blank line, reporting whether there was one.
@@ -208,15 +214,14 @@ func plural(n int, one, many string) string {
 // layout is which columns of the table fit, and how wide.
 type layout struct {
 	nameW, barW    int
-	streak, other  bool
+	streak, other  bool // other: the column of the period not ranked by
 	live, liveLong bool // someone is studying; "studying 1h 20m" rather than "1h 20m"
 }
 
 const (
 	rankW   = 3 // "10."
 	dotW    = 2 // "● "
-	hoursW  = 10
-	otherW  = 8
+	hoursW  = 9
 	streakW = 7
 )
 
@@ -226,7 +231,7 @@ func (l layout) width() int {
 		w += 2 + l.barW
 	}
 	if l.other {
-		w += 2 + otherW
+		w += 1 + hoursW
 	}
 	if l.streak {
 		w += 1 + streakW
@@ -241,8 +246,8 @@ func (l layout) width() int {
 }
 
 // planLayout fits the table in w: the bar narrows first, then the streak,
-// the long live label, the other period's column and the bar go, then
-// names shorten.
+// the other period's column and the bar go, names shorten, and last
+// "studying" shortens to the time alone.
 func planLayout(rows []Row, w int) layout {
 	nameW, live := 4, false
 	for _, r := range rows {
@@ -265,9 +270,10 @@ func planLayout(rows []Row, w int) layout {
 	}
 	for _, step := range []func(*layout){
 		func(l *layout) { l.streak = false },
-		func(l *layout) { l.liveLong = false },
 		shortenNames(12),
 		func(l *layout) { l.other = false },
+		shortenNames(8),
+		func(l *layout) { l.liveLong = false },
 		shortenNames(6),
 	} {
 		if l.width() <= w {
@@ -286,44 +292,76 @@ func pad(s string, n int, right bool) string {
 	return s + strings.Repeat(" ", gap)
 }
 
-// renderTable renders ranked rows in at most w columns and maxLines lines
-// (header included; at least the header and one row).
+// visibleRows picks the rows that fit in maxLines (header included). When
+// some must go, the last line says how many, and your own row stays.
+// meApart reports that your row was moved up from below the cut.
+func visibleRows(rows []Row, maxLines int) (shown []Row, hidden int, meApart bool) {
+	if maxLines <= 0 || len(rows)+1 <= maxLines {
+		return rows, 0, false
+	}
+	n := max(1, maxLines-2) // header and "… more"
+	me := -1
+	for i, r := range rows {
+		if r.IsMe {
+			me = i
+		}
+	}
+	if me < n {
+		return rows[:n], len(rows) - n, false
+	}
+	if n == 1 {
+		// No room for "… more": the leader and you; the ranks show the gap.
+		return []Row{rows[0], rows[me]}, 0, false
+	}
+	shown = append(append([]Row{}, rows[:n-1]...), rows[me])
+	return shown, len(rows) - len(shown), true
+}
+
+// renderTable renders ranked rows in at most w columns and maxLines lines.
+// The week and today columns stay in place; the one ranked by is marked.
 func renderTable(rows []Row, p Period, w, maxLines int) string {
 	if len(rows) == 0 {
 		return muted.Render("Nobody here yet.")
 	}
 	l := planLayout(rows, w)
-	other := Today
-	if p == Today {
-		other = Week
-	}
 	maxH := 0.0
 	for _, r := range rows {
 		maxH = max(maxH, r.Hours(p))
 	}
 
-	h := pad("", rankW+1+dotW+l.nameW, false)
+	head := func(q Period) string {
+		label := shortLabel(q)
+		if q == p {
+			return common.AccentStyle.Bold(true).Render(pad(label+" ▾", hoursW, true))
+		}
+		return headStyle.Render(pad(label, hoursW, true))
+	}
+	cols := []Period{Week, Today}
+	if !l.other {
+		cols = []Period{p}
+	}
+	h := headStyle.Render(pad("", rankW+1+dotW+l.nameW, false))
 	if l.barW > 0 {
 		h += "  " + pad("", l.barW, false)
 	}
-	h += pad(p.String(), hoursW, true)
-	if l.other {
-		h += "  " + pad(shortLabel(other), otherW, true)
+	for i, q := range cols {
+		if i > 0 {
+			h += " "
+		}
+		h += head(q)
 	}
 	if l.streak {
-		h += " " + pad("Streak", streakW, true)
+		h += " " + headStyle.Render(pad("Streak", streakW, true))
 	}
-	lines := []string{headStyle.Render(strings.TrimRight(h, " "))}
+	lines := []string{h}
 
-	shown := len(rows)
-	if maxLines > 0 && shown+1 > maxLines {
-		shown = max(1, maxLines-2) // header, rows, "and N more"
+	more := func(n int) string {
+		return muted.Render(fmt.Sprintf("    … %d more: make the window taller", n))
 	}
-	for i, r := range rows[:shown] {
-		hours := r.Hours(p)
-		rank := fmt.Sprintf("%d.", r.Rank)
-		if i > 0 && rows[i-1].Rank == r.Rank {
-			rank = "" // a tie: the rank shows once
+	shown, hidden, meApart := visibleRows(rows, maxLines)
+	for i, r := range shown {
+		if meApart && i == len(shown)-1 {
+			lines = append(lines, more(hidden))
 		}
 		dot := "  "
 		if r.Studying {
@@ -333,37 +371,34 @@ func renderTable(rows []Row, p Period, w, maxLines int) string {
 		if r.IsMe {
 			nameS = meStyle
 		}
-		line := headStyle.Render(pad(rank, rankW, true)) + " " + dot +
-			nameS.Render(pad(truncate(displayName(r), l.nameW), l.nameW, false))
+		line := headStyle.Render(pad(fmt.Sprintf("%d.", r.Rank), rankW, true)) + " " + dot +
+			nameS.Render(pad(fitName(r, l.nameW), l.nameW, false))
 		if l.barW > 0 {
-			line += "  " + bar(hours, maxH, l.barW, r.IsMe)
+			line += "  " + bar(r.Hours(p), maxH, l.barW, r.IsMe)
 		}
-		valS := common.AccentStyle
-		if hours == 0 {
-			valS = muted
-		}
-		line += valS.Render(pad(FormatHours(hours), hoursW, true))
-		if l.other {
-			line += "  " + muted.Render(pad(FormatHours(r.Hours(other)), otherW, true))
+		for i, q := range cols {
+			if i > 0 {
+				line += " "
+			}
+			hours := r.Hours(q)
+			st := muted
+			if q == p && hours > 0 {
+				st = common.AccentStyle
+			}
+			line += st.Render(pad(FormatHours(hours), hoursW, true))
 		}
 		if l.streak {
-			s := "–"
-			if r.Streak > 0 {
-				s = fmt.Sprintf("%dd", r.Streak)
-			}
+			s := fmt.Sprintf("%dd", r.Streak)
 			line += " " + muted.Render(pad(s, streakW, true))
 		}
 		if r.Studying {
-			label := FormatFor(r.For)
-			if l.liveLong {
-				label = "studying " + label
-			}
+			label := liveLabel(r.For, l.liveLong)
 			line += "  " + liveStyle.Render(label)
 		}
 		lines = append(lines, line)
 	}
-	if shown < len(rows) {
-		lines = append(lines, muted.Render(fmt.Sprintf("… %d more: make the window taller", len(rows)-shown)))
+	if hidden > 0 && !meApart {
+		lines = append(lines, more(hidden))
 	}
 	// Pad every line to one width so the centred block keeps its columns.
 	width := 0
@@ -374,6 +409,20 @@ func renderTable(rows []Row, p Period, w, maxLines int) string {
 		lines[i] = pad(lines[i], width, false)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// liveLabel says how long someone has been studying: "studying 1h 20m",
+// or just "1h 20m" when narrow.
+func liveLabel(d time.Duration, long bool) string {
+	switch {
+	case d < time.Minute && long:
+		return "started studying"
+	case d < time.Minute:
+		return "now"
+	case long:
+		return "studying " + FormatFor(d)
+	}
+	return FormatFor(d)
 }
 
 func shortLabel(p Period) string {
@@ -388,6 +437,18 @@ func displayName(r Row) string {
 		return r.Name + " (you)"
 	}
 	return r.Name
+}
+
+// fitName shortens the name, never " (you)", to n columns.
+func fitName(r Row, n int) string {
+	if !r.IsMe {
+		return truncate(r.Name, n)
+	}
+	const you = " (you)"
+	if n < len(you)+2 {
+		return truncate(r.Name+you, n)
+	}
+	return truncate(r.Name, n-len(you)) + you
 }
 
 func truncate(s string, n int) string {

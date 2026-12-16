@@ -81,7 +81,7 @@ type Model struct {
 func New(c Client) Model {
 	ti := textinput.New()
 	ti.CharLimit = 40
-	ti.Width = 30
+	ti.Width = 40
 	return Model{client: c, input: ti, width: 80, now: time.Now}
 }
 
@@ -214,15 +214,8 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 
 func (m Model) updateKeys(msg tea.KeyMsg) (Model, tea.Cmd) {
 	switch msg.String() {
-	case "left", "right", "tab", "t", "w":
-		switch msg.String() {
-		case "t":
-			m.period = Today
-		case "w":
-			m.period = Week
-		default:
-			m.period = 1 - m.period
-		}
+	case "left", "right":
+		m.period = 1 - m.period
 	case "g", "]":
 		if len(m.groups) > 1 {
 			m.sel = (m.sel + 1) % len(m.groups)
@@ -304,7 +297,7 @@ func (m Model) submit(mode inputMode, text string) tea.Cmd {
 				notice: fmt.Sprintf("Created %s. Friends join with code %s", CleanName(g.Name), api.FormatJoinCode(g.JoinCode))}
 		}
 		if err := c.JoinGroup(text); err != nil {
-			return noticeMsg{"Could not join: " + api.Reason(err)}
+			return noticeMsg{fmt.Sprintf("Could not join with %q: %s", text, api.Reason(err))}
 		}
 		gs, err := c.MyGroups()
 		sel, name := "", ""
