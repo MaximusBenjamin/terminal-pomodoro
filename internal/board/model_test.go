@@ -278,3 +278,23 @@ func TestOfflineOffersSignIn(t *testing.T) {
 		t.Error("s should send SignInRequestMsg")
 	}
 }
+
+func TestBoardsKeepTheirPlacesAndLeavingClosesTheProfile(t *testing.T) {
+	m := loaded(everyone())
+	v := m.View()
+	if strings.Index(v, "This week") > strings.Index(v, "All time") {
+		t.Fatalf("this week should be left:\n%s", v)
+	}
+	m, _ = m.Update(key("right"))
+	v = m.View()
+	if strings.Index(v, "This week") > strings.Index(v, "All time") || !strings.Contains(v, "▾ All time") {
+		t.Errorf("after right: this week still left, all time in focus:\n%s", v)
+	}
+	m, cmd := m.Update(key("enter"))
+	m = run(m, cmd)
+	m.SetActive(false)
+	m.SetActive(true)
+	if m.ProfileOpen() {
+		t.Error("coming back to the tab should show the board")
+	}
+}

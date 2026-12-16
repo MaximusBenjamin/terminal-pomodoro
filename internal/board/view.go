@@ -227,8 +227,13 @@ func (m Model) viewBoard(w int) string {
 	if both {
 		gap := 4
 		tw := (w - gap) / 2
-		left := renderTable(focus, m.period, true, m.selected, tw, maxLines, false)
-		right := renderTable(other, m.period.Other(), false, m.selected, tw, maxLines, false)
+		// This week stays left and all time right; the focus moves.
+		week, all := focus, other
+		if m.period == AllTime {
+			week, all = other, focus
+		}
+		left := renderTable(week, Week, m.period == Week, m.selected, tw, maxLines, false)
+		right := renderTable(all, AllTime, m.period == AllTime, m.selected, tw, maxLines, false)
 		table = lipgloss.JoinHorizontal(lipgloss.Top, left, strings.Repeat(" ", gap), right)
 	} else {
 		table = renderTable(focus, m.period, true, m.selected, w, maxLines, true)

@@ -98,7 +98,13 @@ func (m Model) Init() tea.Cmd {
 }
 
 // SetActive tells the board whether its tab is showing: it only polls then.
-func (m *Model) SetActive(active bool) { m.active = active }
+// Leaving the tab closes an open profile: the tab opens on the board.
+func (m *Model) SetActive(active bool) {
+	if !active {
+		m.open = false
+	}
+	m.active = active
+}
 
 // IsTyping reports whether the board has the keyboard. It never does now
 // that there is nothing to type; kept for the app's key routing.

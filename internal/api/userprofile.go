@@ -47,8 +47,8 @@ type ProfileDay struct {
 	Hours float64 `json:"hours"`
 }
 
-// ProfileSubject is one subject's hours: all time, the last 7 days and the
-// last 30 days (today included).
+// ProfileSubject is one subject's hours: all time, this week (Monday to
+// today, in the person's time zone) and the last 30 days (today included).
 type ProfileSubject struct {
 	Name       string  `json:"name"`
 	Color      string  `json:"color"`

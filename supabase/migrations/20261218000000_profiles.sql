@@ -228,7 +228,8 @@ begin
   subjects as (
     select subject, color, bool_and(archived) as archived,
            sum(secs) as secs,
-           sum(secs) filter (where day > today - 7) as week_secs,
+           -- this week: Monday to today, as the apps count a week
+           sum(secs) filter (where day >= date_trunc('week', today)::date) as week_secs,
            sum(secs) filter (where day > today - 30) as month_secs,
            count(*) as sessions,
            max(day) as last_day
