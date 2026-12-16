@@ -3,7 +3,9 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
+	"unicode"
 )
 
 // UserProfile is one person's profile (user_profile()): what everyone with
@@ -84,5 +86,29 @@ func (c *Client) UserProfile(userID string) (UserProfile, error) {
 	if err := json.Unmarshal(data, &p); err != nil {
 		return UserProfile{}, fmt.Errorf("decoding profile: %w", err)
 	}
+	p.sanitize()
 	return p, nil
+}
+
+// sanitize drops control characters (terminal escape sequences, for one)
+// from everything another person typed, once, before anything shows it.
+func (p *UserProfile) sanitize() {
+	p.DisplayName = noControl(p.DisplayName)
+	p.StudyingSubject, p.StudyingColor = noControl(p.StudyingSubject), noControl(p.StudyingColor)
+	p.PausedSubject, p.PausedColor = noControl(p.PausedSubject), noControl(p.PausedColor)
+	for i := range p.Subjects {
+		p.Subjects[i].Name, p.Subjects[i].Color = noControl(p.Subjects[i].Name), noControl(p.Subjects[i].Color)
+	}
+	for i := range p.Recent {
+		p.Recent[i].Subject, p.Recent[i].Color = noControl(p.Recent[i].Subject), noControl(p.Recent[i].Color)
+	}
+}
+
+func noControl(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
 }

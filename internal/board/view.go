@@ -297,7 +297,7 @@ func (m Model) previewLine(rows []Row, w int) []string {
 			pieces = append(pieces, fireStyle.Render(fmt.Sprintf("%dd streak", c.profile.CurrentStreak)))
 		}
 		if s, ok := profile.TopSubject(c.profile); ok {
-			pieces = append(pieces, muted.Render("mostly ")+friendStyle.Render(truncate(strings.TrimSpace(s.Name), 20)))
+			pieces = append(pieces, muted.Render("mostly ")+friendStyle.Render(truncate(profile.CleanName(s.Name), 20)))
 		}
 	}
 	line := ""
