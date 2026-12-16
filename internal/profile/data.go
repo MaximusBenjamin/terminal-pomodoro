@@ -41,6 +41,17 @@ func WithLive(p api.UserProfile, now time.Time) api.UserProfile {
 	days[key] += h
 	p.Days = days
 	p.TotalHours += h
+	// ...and to its subject, so the subjects add up to the week.
+	subs := append([]api.ProfileSubject(nil), p.Subjects...)
+	for i := range subs {
+		if subs[i].Name == p.StudyingSubject {
+			subs[i].Hours += h
+			subs[i].WeekHours += h
+			subs[i].MonthHours += h
+			break
+		}
+	}
+	p.Subjects = subs
 	return p
 }
 

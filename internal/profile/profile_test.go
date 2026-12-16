@@ -72,8 +72,11 @@ func TestLiveTimeCountsInTotalAndToday(t *testing.T) {
 	if s := sample(); p.Days["2026-12-16"]-s.Days["2026-12-16"] < 1.33 {
 		t.Errorf("today did not get the running time")
 	}
-	if s := sample(); s.Days["2026-12-16"] == p.Days["2026-12-16"] {
-		t.Errorf("WithLive changed the original map")
+	if s := sample(); s.Days["2026-12-16"] == p.Days["2026-12-16"] || s.Subjects[0].Hours != 60 {
+		t.Errorf("WithLive changed the original")
+	}
+	if got := p.Subjects[0].WeekHours; got < 4.33 || got > 4.34 {
+		t.Errorf("algorithms this week = %v, want 3 + 1h20m running", got)
 	}
 }
 

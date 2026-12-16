@@ -182,7 +182,7 @@ func header(p api.UserProfile, now time.Time, w int, since bool) []string {
 	}
 	about := []string{}
 	if !p.JoinedAt.IsZero() {
-		about = append(about, "on tpom since "+p.JoinedAt.Local().Format("Jan 2006"))
+		about = append(about, "joined "+p.JoinedAt.Local().Format("Jan 2006"))
 	}
 	about = append(about, fmt.Sprintf("%d %s studied", p.DaysStudied, plural(p.DaysStudied, "day", "days")),
 		fmt.Sprintf("%d %s", p.SessionCount, plural(p.SessionCount, "session", "sessions")))
@@ -467,7 +467,7 @@ func week(p api.UserProfile, today time.Time) []string {
 			case fill > 0:
 				b.WriteString(st.Render(strings.Repeat(string([]rune(levels)[fill-1]), barW)))
 			case r == 0:
-				b.WriteString(trackStyle.Render(strings.Repeat("▁", barW)))
+				b.WriteString(trackStyle.Render(strings.Repeat("─", barW)))
 			default:
 				b.WriteString(strings.Repeat(" ", barW))
 			}
