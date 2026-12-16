@@ -214,11 +214,13 @@ func (m Model) renderContent() string {
 
 	// Today breakdown + Habit Tracker side by side
 	todayPanel := m.renderTodayByHabit()
-	trackerPanel := RenderHabitTracker(m.weekByHabit)
+	trackerPanel := RenderHabitTracker(m.weekByHabit, 0)
 	gap := "      "
 	sideBySide := lipgloss.JoinHorizontal(lipgloss.Top, todayPanel, gap, trackerPanel)
 	if lipgloss.Width(sideBySide) > m.width {
-		// Narrow: one above the other, so the week's columns stay whole.
+		// Narrow: one above the other, so the week's columns stay whole;
+		// the grid then names its own rows.
+		trackerPanel = RenderHabitTracker(m.weekByHabit, max(0, min(12, m.width-30)))
 		sideBySide = lipgloss.JoinVertical(lipgloss.Left, todayPanel, "", trackerPanel)
 	}
 	sections = append(sections, center(sideBySide))
