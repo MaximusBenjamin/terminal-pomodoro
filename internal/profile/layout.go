@@ -125,13 +125,12 @@ type Card struct {
 }
 
 // Headline is one of the two numbers that matter most, in a box of its own:
-// in large digits when they fit, Scale times as wide, with the smaller
-// numbers that go with it under it.
+// in large digits when they fit, with the smaller numbers that go with it
+// under it.
 type Headline struct {
 	Title string
 	Value string
 	Style lipgloss.Style
-	Scale int
 	More  []Card
 }
 
@@ -161,14 +160,10 @@ func (g Grid) Headlines(a, b Headline) []string {
 }
 
 // headlineModule is h's box contents, inner wide: a blank line under the
-// title, the number as large as fits, then the smaller numbers.
+// title, the number in large digits when they fit, then the smaller numbers.
 func headlineModule(h Headline, inner int) Module {
 	body := []string{""}
-	scale := max(1, h.Scale)
-	for scale > 1 && bigWidth(h.Value, scale) > inner {
-		scale--
-	}
-	if rows, ok := bigText(h.Value, scale); ok && bigWidth(h.Value, scale) <= inner {
+	if rows, ok := bigText(h.Value); ok && bigWidth(h.Value) <= inner {
 		for _, r := range rows {
 			body = append(body, h.Style.Render(r))
 		}

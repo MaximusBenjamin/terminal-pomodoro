@@ -217,7 +217,7 @@ func TestGrid(t *testing.T) {
 // are the same height.
 func TestHeadlines(t *testing.T) {
 	for _, h := range []float64{0, 0.4, 7.25, 99.9, 573, 1350, 12345} {
-		if bigWidth(FormatHours(h), 1) == 0 {
+		if bigWidth(FormatHours(h)) == 0 {
 			t.Errorf("no large digits for %q", FormatHours(h))
 		}
 	}
@@ -226,9 +226,8 @@ func TestHeadlines(t *testing.T) {
 	for _, w := range []int{60, 72, 94, 112} {
 		lines := GridFor(w).Headlines(a, b)
 		out := ansiRe.ReplaceAllString(strings.Join(lines, "\n"), "")
-		small, _ := bigText(a.Value, 1)
-		wide, _ := bigText(a.Value, 2)
-		if !strings.Contains(out, small[0]) && !strings.Contains(out, wide[0]) {
+		big, _ := bigText(a.Value)
+		if !strings.Contains(out, big[0]) {
 			t.Errorf("width %d: %s is not in large digits:\n%s", w, a.Value, out)
 		}
 		for _, s := range []string{"Total hours", "Hours this week", "longest", "best day", "today", "streak"} {

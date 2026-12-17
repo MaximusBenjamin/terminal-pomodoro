@@ -5,48 +5,67 @@ import (
 	"unicode/utf8"
 )
 
-// glyphs draws hours ("573h", "10.4h", "45m") three lines high in half
-// blocks, so the number that matters most is the largest thing on the page.
-var glyphs = map[rune][3]string{
-	'0': {"█▀█", "█ █", "▀▀▀"},
-	'1': {"▄█ ", " █ ", "▀▀▀"},
-	'2': {"▀▀█", "█▀▀", "▀▀▀"},
-	'3': {"▀▀█", "▀▀█", "▀▀▀"},
-	'4': {"█ █", "▀▀█", "  ▀"},
-	'5': {"█▀▀", "▀▀█", "▀▀▀"},
-	'6': {"█▀▀", "█▀█", "▀▀▀"},
-	'7': {"▀▀█", "  █", "  ▀"},
-	'8': {"█▀█", "█▀█", "▀▀▀"},
-	'9': {"█▀█", "▀▀█", "▀▀▀"},
-	'.': {" ", " ", "▀"},
-	'h': {"█  ", "█▀█", "▀ ▀"},
-	'm': {"     ", "█▀█▀▄", "▀ ▀ ▀"},
+// pixels are the digits and units of hours ("573h", "10.4h", "45m") on a
+// grid five pixels high ('#' on). bigText draws a pixel as a half block,
+// one cell wide and half a line high, which is about square, so the digits
+// keep the proportions of ordinary numbers.
+var pixels = map[rune][5]string{
+	'0': {"###", "#.#", "#.#", "#.#", "###"},
+	'1': {".#.", "##.", ".#.", ".#.", "###"},
+	'2': {"###", "..#", "###", "#..", "###"},
+	'3': {"###", "..#", "###", "..#", "###"},
+	'4': {"#.#", "#.#", "###", "..#", "..#"},
+	'5': {"###", "#..", "###", "..#", "###"},
+	'6': {"###", "#..", "###", "#.#", "###"},
+	'7': {"###", "..#", "..#", "..#", "..#"},
+	'8': {"###", "#.#", "###", "#.#", "###"},
+	'9': {"###", "#.#", "###", "..#", "###"},
+	'.': {".", ".", ".", ".", "#"},
+	'h': {"#..", "#..", "###", "#.#", "#.#"},
+	'm': {".....", "####.", "#.#.#", "#.#.#", "#.#.#"},
 }
 
-// bigText is s in large digits, a column apart, each column of a glyph
-// drawn scale times, or false when s has a character there is no glyph for.
-func bigText(s string, scale int) ([3]string, bool) {
-	var rows [3]string
+// bigText is s in large digits three lines high, a pixel apart, or false
+// when s has a character there is no glyph for.
+func bigText(s string) ([3]string, bool) {
+	var px [5]string
 	for i, r := range s {
-		g, ok := glyphs[r]
+		g, ok := pixels[r]
 		if !ok {
 			return [3]string{}, false
 		}
-		for j := range rows {
+		for j := range px {
 			if i > 0 {
-				rows[j] += " "
+				px[j] += "."
 			}
-			for _, c := range g[j] {
-				rows[j] += strings.Repeat(string(c), scale)
+			px[j] += g[j]
+		}
+	}
+	var rows [3]string
+	for j := range rows {
+		var b strings.Builder
+		for k := range px[0] {
+			top := px[2*j][k] == '#'
+			bot := 2*j+1 < len(px) && px[2*j+1][k] == '#'
+			switch {
+			case top && bot:
+				b.WriteRune('█')
+			case top:
+				b.WriteRune('▀')
+			case bot:
+				b.WriteRune('▄')
+			default:
+				b.WriteRune(' ')
 			}
 		}
+		rows[j] = b.String()
 	}
 	return rows, true
 }
 
-// bigWidth is how wide bigText(s, scale) is, or 0 when it cannot be drawn.
-func bigWidth(s string, scale int) int {
-	rows, ok := bigText(s, scale)
+// bigWidth is how wide bigText(s) is, or 0 when it cannot be drawn.
+func bigWidth(s string) int {
+	rows, ok := bigText(s)
 	if !ok {
 		return 0
 	}
