@@ -99,7 +99,8 @@ func runApp() error {
 		p := tea.NewProgram(m, tea.WithAltScreen())
 		// Closing the terminal window sends SIGHUP, which would end tpom at
 		// once. End the program instead, so a session in progress is saved
-		// below.
+		// below. (On Windows closing the window arrives as SIGTERM, which
+		// Bubble Tea already turns into a quit.)
 		hup := make(chan os.Signal, 1)
 		signal.Notify(hup, syscall.SIGHUP)
 		go func() {

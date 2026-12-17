@@ -5,10 +5,18 @@ import (
 	"testing"
 )
 
+// setHome points os.UserHomeDir at dir: $HOME on Unix, %USERPROFILE% on
+// Windows.
+func setHome(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+}
+
 func TestBackendDefaultsToTheRealProject(t *testing.T) {
 	t.Setenv(EnvSupabaseURL, "")
 	t.Setenv(EnvSupabaseAnonKey, "")
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	u, k, err := backend()
 	if err != nil || u != supabaseURL || k != supabaseAnonKey {
 		t.Fatalf("backend() = %q, %q, %v", u, k, err)
@@ -21,7 +29,7 @@ func TestBackendDefaultsToTheRealProject(t *testing.T) {
 
 func TestBackendOverrideKeepsItsOwnSignIn(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	t.Setenv(EnvSupabaseURL, "http://127.0.0.1:54321/")
 	t.Setenv(EnvSupabaseAnonKey, "local-key")
 	u, k, err := backend()
@@ -39,7 +47,7 @@ func TestBackendOverrideKeepsItsOwnSignIn(t *testing.T) {
 }
 
 func TestBackendOverrideNeedsBoth(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	t.Setenv(EnvSupabaseAnonKey, "")
 	for _, u := range []string{"http://127.0.0.1:54321"} {
 		t.Setenv(EnvSupabaseURL, u)

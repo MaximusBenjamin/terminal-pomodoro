@@ -35,6 +35,20 @@ Using an AI coding agent (Claude Code, Codex, Cursor, ...)? Paste this repo's li
 brew install MaximusBenjamin/tap/tpom
 ```
 
+### Windows
+
+Download `tpom_<version>_windows_amd64.zip` (`windows_arm64` on an ARM PC) from [Releases](https://github.com/MaximusBenjamin/terminal-pomodoro/releases/latest), then in PowerShell put `tpom.exe` in a folder on your `PATH`:
+
+```powershell
+$dir = "$env:LOCALAPPDATA\Programs\tpom"
+New-Item -ItemType Directory -Force $dir | Out-Null
+Expand-Archive -Force "$HOME\Downloads\tpom_*_windows_amd64.zip" $dir
+$p = [Environment]::GetEnvironmentVariable('Path', 'User')
+if (";$p;" -notlike "*;$dir;*") { [Environment]::SetEnvironmentVariable('Path', "$p;$dir", 'User') }
+```
+
+Open a new terminal and run `tpom`. Windows Terminal (the default on Windows 11) shows it best. With Go installed, `go install` below works too: it installs `terminal-pomodoro.exe`, so copy it to `tpom.exe` in the same folder (`Copy-Item "$(go env GOPATH)\bin\terminal-pomodoro.exe" "$(go env GOPATH)\bin\tpom.exe"`, again after each update). WSL works as well, the same as Linux.
+
 ### From source
 
 ```bash
@@ -90,7 +104,7 @@ tpom logout
 
 #### "Still studying?"
 
-The timer asks every 2 hours of timer time; running past the planned time does not trigger an extra question. Press `y` to answer. After 10 minutes without an answer it pauses, and the time since your last answer is only counted if you confirm it (`y`), not if you press `n`. On macOS it also asks sooner after 15 minutes without keyboard or mouse input.
+The timer asks every 2 hours of timer time; running past the planned time does not trigger an extra question. Press `y` to answer. After 10 minutes without an answer it pauses, and the time since your last answer is only counted if you confirm it (`y`), not if you press `n`. On macOS and Windows it also asks sooner after 15 minutes without keyboard or mouse input.
 
 If you stop late, you can save all the time, only the planned time (`p`), or type the real time (`e`).
 
@@ -184,7 +198,7 @@ This uploads your local sessions and habits to the cloud. Safe to run multiple t
 
 ## Data
 
-All data is synced via Supabase. Local auth credentials are stored at `~/.pomo/auth.json`; when used offline, data is in `~/.pomo/offline.json`.
+All data is synced via Supabase. Local auth credentials are stored at `~/.pomo/auth.json`; when used offline, data is in `~/.pomo/offline.json`. On Windows `~` is your user folder (`%USERPROFILE%`, e.g. `C:\Users\you\.pomo`).
 
 ### Developing against a local Supabase
 

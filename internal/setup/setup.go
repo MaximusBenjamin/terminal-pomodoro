@@ -211,19 +211,15 @@ func ParseGoalHours(s string) (int, bool) {
 }
 
 // DetectTimezone returns this computer's IANA time zone name, or "" when it
-// cannot tell: $TZ if it names a zone, otherwise the /etc/localtime link
-// (macOS and most Linux).
+// cannot tell: $TZ if it names a zone, otherwise the system's own setting
+// (the /etc/localtime link on macOS and most Linux, the registry on Windows).
 func DetectTimezone() string {
 	if tz := strings.TrimPrefix(os.Getenv("TZ"), ":"); tz != "" {
 		if _, err := time.LoadLocation(tz); err == nil {
 			return tz
 		}
 	}
-	target, err := os.Readlink("/etc/localtime")
-	if err != nil {
-		return ""
-	}
-	return zoneFromPath(target)
+	return systemTimezone()
 }
 
 func zoneFromPath(p string) string {

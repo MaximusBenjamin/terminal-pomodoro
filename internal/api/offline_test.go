@@ -18,7 +18,7 @@ import (
 // fresh one, never the real ~/.pomo.
 func offlineHome(t *testing.T) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	t.Setenv(EnvSupabaseURL, "")
 	t.Setenv(EnvSupabaseAnonKey, "")
 }
