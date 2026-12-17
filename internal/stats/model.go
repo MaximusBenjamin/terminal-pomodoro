@@ -199,25 +199,29 @@ func colorStyle(hex string) lipgloss.Style {
 	return lipgloss.NewStyle().Foreground(theme.ColorAccent)
 }
 
-// weekSubjects: each subject's days in the week shown (a full block from
-// five minutes, a light one under that), then as on a profile its hours
-// all time and in that week, in at most rows lines.
+// weekSubjects: each subject's days in the week shown (a full mark from
+// five minutes, a low one under that, a dot for none), then its hours all
+// time and in that week, in at most rows lines.
 func weekSubjects(subs []subjectWeek, days [7]profile.DayBar, offset, inner, rows int) profile.Module {
-	note, wkLabel := "this week", " wk"
+	note := "this week"
 	if offset != 0 {
-		note, wkLabel = "that week", ""
+		note = "that week"
 	}
 	mod := profile.Module{Title: "Subjects", Note: common.MutedStyle.Render(note)}
 	if len(subs) == 0 {
 		mod.Body = []string{common.MutedStyle.Render("No subjects yet.")}
 		return mod
 	}
-	const cellsW, hoursW, weekW = 7*3 - 1, 6, 10
+	const hoursW, weekW = 9, 7
 	nameW := 4
 	for _, s := range subs {
 		nameW = max(nameW, lipgloss.Width(s.name))
 	}
-	nameW = max(4, min(nameW, 16, inner-(2+1+cellsW+1+hoursW+weekW)))
+	// Names up to 16, then days as wide as the rest allows: a mark of two
+	// to four columns and a space.
+	nameW = max(4, min(nameW, 16, inner-(2+1+7*3-1+1+hoursW+weekW)))
+	avail := inner - (2 + nameW + 1 + 1 + hoursW + weekW)
+	cell := max(2, min(4, (avail+1)/7-1))
 	numsAt := inner - hoursW - weekW
 
 	var b strings.Builder
@@ -227,14 +231,14 @@ func weekSubjects(subs []subjectWeek, days [7]profile.DayBar, offset, inner, row
 		if d.Today {
 			st = todayStyle
 		}
-		b.WriteString(st.Render(d.Name[:1]))
+		b.WriteString(st.Render(pad(d.Name[:1], cell)))
 		if i < 6 {
-			b.WriteString("  ")
+			b.WriteString(" ")
 		}
 	}
-	head := b.String()
+	head := strings.TrimRight(b.String(), " ")
 	head += strings.Repeat(" ", max(1, numsAt-lipgloss.Width(head))) +
-		common.MutedStyle.Render(fmt.Sprintf("%*s%*s", hoursW, "total", weekW, "week"))
+		common.MutedStyle.Render(fmt.Sprintf("%*s%*s", hoursW, "all time", weekW, "week"))
 	mod.Body = []string{head}
 
 	shown := subs
@@ -253,13 +257,13 @@ func weekSubjects(subs []subjectWeek, days [7]profile.DayBar, offset, inner, row
 		for i, h := range s.daily {
 			switch {
 			case days[i].Future:
-				row.WriteString(futureStyle.Render("░░"))
+				row.WriteString(strings.Repeat(" ", cell))
 			case h >= threshold:
-				row.WriteString(col.Render("██"))
+				row.WriteString(col.Render(strings.Repeat("▄", cell)))
 			case h > 0:
-				row.WriteString(col.Render("▒▒"))
+				row.WriteString(col.Render(strings.Repeat("▁", cell)))
 			default:
-				row.WriteString(common.MutedStyle.Render("░░"))
+				row.WriteString(futureStyle.Render(pad("·", cell)))
 			}
 			if i < 6 {
 				row.WriteString(" ")
@@ -268,11 +272,11 @@ func weekSubjects(subs []subjectWeek, days [7]profile.DayBar, offset, inner, row
 		line := row.String()
 		wk := "–"
 		if s.week > 0 {
-			wk = profile.FormatHours(s.week) + wkLabel
+			wk = profile.FormatHours(s.week)
 		}
 		line += strings.Repeat(" ", max(1, numsAt-lipgloss.Width(line))) +
-			common.AccentStyle.Render(fmt.Sprintf("%*s", hoursW, profile.FormatHours(s.all))) +
-			common.MutedStyle.Render(fmt.Sprintf("%*s", weekW, wk))
+			common.MutedStyle.Render(fmt.Sprintf("%*s", hoursW, profile.FormatHours(s.all))) +
+			common.AccentStyle.Render(fmt.Sprintf("%*s", weekW, wk))
 		mod.Body = append(mod.Body, line)
 	}
 	if rest := subs[len(shown):]; len(rest) > 0 {
