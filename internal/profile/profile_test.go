@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -128,10 +129,15 @@ func TestProfileShowsWhatTheWidgetShows(t *testing.T) {
 		out, _ := Render(Screen{Profile: sample(), Now: now, Width: w, Height: 200, Hint: "esc back"})
 		for _, s := range []string{"Mei", "Lv ", "all time", "today", "this week", "streak",
 			"● studying algorithms · 1h 20m", "This week", "Mon", "Wed",
-			"Subjects", "algorithms", "linear algebra", "Activity", "since 3 Mar 2026", "180 days studied",
-			"When", "mostly 21:00–00:00", "Recent sessions", "their time", "1h 05m"} {
+			"Subjects", "algorithms", "linear algebra", "Activity", "180 days studied",
+			"Badges", "◇ 250h club", "Recent sessions", "their time", "1h 05m"} {
 			if !strings.Contains(out, s) {
 				t.Errorf("width %d: profile lacks %q:\n%s", w, s, out)
+			}
+		}
+		for _, s := range []string{"When", "mostly", "21:00"} {
+			if strings.Contains(out, s) {
+				t.Errorf("width %d: the profile no longer shows when they study (%q):\n%s", w, s, out)
 			}
 		}
 		if strings.Contains(strings.ToLower(out), "goal") {
@@ -157,16 +163,51 @@ func TestPausedAndEmptyProfiles(t *testing.T) {
 	}
 }
 
-func TestHeatmapStartsAtTheFirstDay(t *testing.T) {
+func TestHeatmapFillsItsBox(t *testing.T) {
 	p := sample()
 	today := Today(p, now)
-	lines := heatmap(p, today, 53)
-	// 3 March 2026 is in the week of Monday 2 March: 42 weeks to this one.
-	if got, want := lipgloss.Width(lines[2]), heatW(42)-1; got != want {
-		t.Errorf("heatmap row is %d wide, want %d (42 weeks)", got, want)
+	year := HeatmapModule(p, today, heatW(53))
+	if got, want := lipgloss.Width(year.Body[1]), heatW(53)-1; got != want {
+		t.Errorf("heatmap row is %d wide, want %d (a year)", got, want)
 	}
-	short := heatmap(p, today, 10)
-	if !strings.Contains(strings.Join(short[:4], " "), "last 10 weeks shown") {
-		t.Errorf("clipped heatmap should say so: %q", short[0])
+	if !strings.Contains(year.Note, "since 3 Mar 2026") {
+		t.Errorf("a year shows the first day: %q", year.Note)
+	}
+	short := HeatmapModule(p, today, heatW(10))
+	if !strings.Contains(short.Note, "last 10 weeks") {
+		t.Errorf("clipped heatmap should say so: %q", short.Note)
+	}
+}
+
+var ansiRe = regexp.MustCompile("\x1b\\[[0-9;]*m")
+
+// TestGrid checks the page's geometry: every box and card starts at the
+// page's left edge or the right column's, and ends at the page's right edge
+// or the left column's; two boxes of a row have the same top and bottom.
+func TestGrid(t *testing.T) {
+	for _, w := range []int{60, 72, 94, 100, 112, 140, 164} {
+		g := GridFor(w)
+		if g.W > w || (g.Two && g.W != 2*g.Col+Gutter) {
+			t.Fatalf("width %d: grid %+v", w, g)
+		}
+		for i, l := range Body(WithLive(sample(), now), Today(sample(), now), g) {
+			rs := []rune(ansiRe.ReplaceAllString(l, ""))
+			if len(rs) == 0 {
+				continue
+			}
+			if len(rs) != g.W {
+				t.Fatalf("width %d, line %d is %d wide, want %d: %q", w, i, len(rs), g.W, string(rs))
+			}
+			pairs := map[rune]rune{'╭': '╮', '│': '│', '╰': '╯'}
+			if want := pairs[rs[0]]; want == 0 || rs[g.W-1] != want {
+				t.Errorf("width %d, line %d: edges %q and %q: %q", w, i, rs[0], rs[g.W-1], string(rs))
+			}
+			if g.Two && (rs[g.Col-1] == '╮' || rs[g.Col-1] == '╯' || rs[g.Col+Gutter] == '╭' || rs[g.Col+Gutter] == '╰') {
+				// A row of two: both open and close on the same lines.
+				if pairs[rs[g.Col+Gutter]] != rs[g.Col-1] || rs[0] != rs[g.Col+Gutter] {
+					t.Errorf("width %d, line %d: columns out of step: %q", w, i, string(rs))
+				}
+			}
+		}
 	}
 }

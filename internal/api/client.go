@@ -420,7 +420,20 @@ func (c *Client) ListSessionsWithHabits(limit int) ([]SessionWithHabit, error) {
 			return nil, fmt.Errorf("decoding sessions: %w", err)
 		}
 	}
+	return withHabits(apiSessions), nil
+}
 
+// AllSessionsWithHabits returns every session, newest first, with its
+// habit's name and colour: what the Stats tab is drawn from.
+func (c *Client) AllSessionsWithHabits() ([]SessionWithHabit, error) {
+	all, err := c.fetchAllSessions()
+	if err != nil {
+		return nil, err
+	}
+	return withHabits(all), nil
+}
+
+func withHabits(apiSessions []apiSession) []SessionWithHabit {
 	result := make([]SessionWithHabit, len(apiSessions))
 	for i, s := range apiSessions {
 		habitName := ""
@@ -442,7 +455,7 @@ func (c *Client) ListSessionsWithHabits(limit int) ([]SessionWithHabit, error) {
 			Completed:  s.Completed,
 		}
 	}
-	return result, nil
+	return result
 }
 
 // --- Aggregate query types (mirror store types) ---

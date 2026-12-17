@@ -23,7 +23,7 @@ var (
 	pausedStyle = lipgloss.NewStyle().Foreground(theme.ColorWarning)
 	todayStyle  = lipgloss.NewStyle().Foreground(theme.ColorAccent).Bold(true)
 	valueStyle  = lipgloss.NewStyle().Foreground(theme.ColorFg).Bold(true)
-	cardBorder  = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(theme.ColorBorder).Align(lipgloss.Center)
+	fgStyle     = lipgloss.NewStyle().Foreground(theme.ColorFg)
 	titleStyle  = common.TitleStyle
 	muted       = common.MutedStyle
 	futureStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#2a2b3d"))
@@ -86,98 +86,67 @@ func Render(s Screen) (string, int) {
 	w, h := max(20, s.Width), max(3, s.Height)
 	p := WithLive(s.Profile, s.Now)
 	today := Today(p, s.Now)
+	g := GridFor(w)
 
-	body := Body(p, today, w)
-	// The header spans the body, not the whole window: the live label sits
-	// above the right edge of what it belongs to.
-	// Short windows: no "since" line (the heatmap says it too).
-	head := header(p, s.Now, min(w, max(60, widest(body))), h >= 30)
+	// Short windows: no "joined" line (the header has enough).
+	head := Header(p, s.Now, g.W, h >= 30, p.IsMe)
 	if s.Err != "" {
-		head = append(head, flowWords("Could not refresh: "+s.Err, common.OvertimeStyle, w)...)
+		head = append(head, flowWords("Could not refresh: "+s.Err, common.OvertimeStyle, g.W)...)
 	}
 	head = append(head, "")
 	foot := []string{"", s.Hint}
 	if h < 30 {
 		foot = foot[1:]
 	}
-
-	room := h - len(head) - len(foot)
-	if room < 3 {
-		// A very short window: the key line goes before the body does.
-		foot = nil
-		room = h - len(head)
-	}
-	maxScroll := max(0, len(body)-room)
-	scroll := min(max(0, s.Scroll), maxScroll)
-	shown := body
-	if len(body) > room {
-		shown = append([]string(nil), body[scroll:scroll+room]...)
-		if scroll > 0 {
-			shown[0] = muted.Render("▲ more above: ↑ or k")
-		}
-		if scroll < maxScroll && room > 1 {
-			shown[len(shown)-1] = muted.Render("▼ more below: ↓ or j")
-		}
-	}
-	lines := append(append(append([]string{}, head...), shown...), foot...)
-	// One width whatever is scrolled into view, so the centred block does
-	// not move sideways.
-	full := max(widest(head), widest(body), widest(foot))
-	for i := range lines {
-		lines[i] = pad(lines[i], full)
-	}
-	// Room to spare: the profile sits a third of it down, as the board does.
-	if free := h - len(lines); free > 0 {
-		lines = append(make([]string, free/3), lines...)
-	}
-	for len(lines) < h {
-		lines = append(lines, "")
-	}
-	out := lipgloss.NewStyle().MaxWidth(w).Render(strings.Join(lines[:h], "\n"))
-	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Top, out), maxScroll
+	return Frame(head, Body(p, today, g), foot, w, h, s.Scroll)
 }
 
-// header: name, level and what they are doing now; the level bar; since
-// when they use tpom.
-func header(p api.UserProfile, now time.Time, w int, since bool) []string {
+// Rows is how many lines the modules of a row hold.
+const Rows = 6
+
+// Body is everything under the header, in the order of the large iPhone
+// widget: the numbers, this week next to hours per subject, the heatmap
+// since the first day across the page, then badges next to the latest
+// sessions.
+func Body(p api.UserProfile, today time.Time, g Grid) []string {
+	return join(g.Cards(ProfileCards(p, today)),
+		g.Pair(WeekModule(p, today, g.Inner()), SubjectsModule(p, g.Inner(), Rows)),
+		g.Full(HeatmapModule(p, today, g.FullInner())),
+		g.Pair(BadgesModule(p, today, g.Inner(), Rows), RecentModule(p, today, g.Inner(), Rows)))
+}
+
+// Header: name, level and what they are doing now; the level bar across
+// the page; since when they use tpom. you adds "(you)" to the name.
+func Header(p api.UserProfile, now time.Time, w int, since, you bool) []string {
 	lvl := LevelFor(p.TotalHours)
 	room := max(6, w-24)
 	name := truncate(CleanName(p.DisplayName), room)
-	if p.IsMe {
+	if you {
 		// "(you)" stays: the name shortens for it.
 		name = truncate(CleanName(p.DisplayName), max(4, room-6)) + " (you)"
 	}
 	first := nameStyle.Render(name) + "  " +
 		levelStyle.Render(fmt.Sprintf("Lv %d", lvl.N)) + " " + xpStyle.Render(lvl.Title)
-	live, liveSt := "", liveStyle
+	live := ""
 	switch {
 	case p.StudyingSince != nil:
-		live = "● studying"
+		l := "● studying"
 		if subj := clean(p.StudyingSubject); subj != "" {
-			live += " " + subj
+			l += " " + subj
 		}
-		live += " · " + forLabel(now.Sub(*p.StudyingSince))
+		live = liveStyle.Render(truncate(l+" · "+forLabel(now.Sub(*p.StudyingSince)), w))
 	case p.PausedSeconds != nil:
-		live, liveSt = "❚❚ paused", pausedStyle
+		l := "❚❚ paused"
 		if subj := clean(p.PausedSubject); subj != "" {
-			live += " " + subj
+			l += " " + subj
 		}
-		live += " · " + forLabel(time.Duration(*p.PausedSeconds)*time.Second)
+		live = pausedStyle.Render(truncate(l+" · "+forLabel(time.Duration(*p.PausedSeconds)*time.Second), w))
 	}
-	if live != "" {
-		gap := w - lipgloss.Width(first) - lipgloss.Width(live)
-		if gap >= 3 {
-			first += strings.Repeat(" ", gap) + liveSt.Render(live)
-		} else {
-			first += "\n" + liveSt.Render(truncate(live, w))
-		}
-	}
-	lines := strings.Split(first, "\n")
+	lines := spread(first, live, w)
 
-	// The level bar: how far to the next level.
+	// The level bar: how far to the next level, as wide as the page.
 	label := fmt.Sprintf("  %s of %s to Lv %d", FormatHours(p.TotalHours), FormatHours(lvl.Next), lvl.N+1)
-	barW := min(40, w-lipgloss.Width(label))
-	if barW >= 8 {
+	if barW := w - lipgloss.Width(label); barW >= 8 {
 		lines = append(lines, xpBar(lvl.Progress(p.TotalHours), barW)+muted.Render(label))
 	} else {
 		lines = append(lines, muted.Render(truncate(strings.TrimSpace(label), w)))
@@ -204,82 +173,11 @@ func xpBar(frac float64, w int) string {
 	return xpStyle.Render(filled) + trackStyle.Render(strings.Repeat("─", max(0, w-lipgloss.Width(filled))))
 }
 
-// Body is everything under the header, in the order of the large iPhone
-// widget: the numbers (total and today first), this week day by day with
-// the streak, hours per subject, the heatmap since the first day; then
-// badges, when they study and their latest sessions. Wide windows put the
-// heatmap and numbers left of the rest.
-func Body(p api.UserProfile, today time.Time, w int) []string {
-	const gap = 4
-	switch {
-	case w >= heatW(53)+gap+46:
-		lw := heatW(53)
-		left := join(cards(p, today, lw), sideBySide(week(p, today), badgesCol(p, today, lw-weekW-gap), weekW, gap),
-			heatmap(p, today, 53))
-		lw = widest(left)
-		rw := min(64, w-lw-gap)
-		right := join(subjects(p, rw, 8, 1), when(p, rw), recent(p, today, rw, 8))
-		return sideBySide(left, right, lw, gap)
-	case w >= 96:
-		cw := (w - gap) / 2
-		return join(cards(p, today, w),
-			sideBySide(week(p, today), subjects(p, w-weekW-gap, 6, 1), weekW, gap),
-			heatmap(p, today, weeksFor(w)), badges(p, today, w),
-			sideBySide(when(p, cw), recent(p, today, cw, 10), cw, gap))
-	}
-	return join(cards(p, today, w), week(p, today), subjects(p, w, 8, 2),
-		heatmap(p, today, weeksFor(w)), badges(p, today, w), when(p, w), recent(p, today, w, 10))
-}
-
-// widest is the width of the widest line.
-func widest(lines []string) int {
-	w := 0
-	for _, l := range lines {
-		w = max(w, lipgloss.Width(l))
-	}
-	return w
-}
-
-// join stacks sections with a blank line between them.
-func join(sections ...[]string) []string {
-	var out []string
-	for _, s := range sections {
-		if len(s) == 0 {
-			continue
-		}
-		if len(out) > 0 {
-			out = append(out, "")
-		}
-		out = append(out, s...)
-	}
-	return out
-}
-
-// sideBySide puts two columns next to each other, the left one lw wide.
-func sideBySide(left, right []string, lw, gap int) []string {
-	n := max(len(left), len(right))
-	out := make([]string, n)
-	for i := 0; i < n; i++ {
-		l, r := "", ""
-		if i < len(left) {
-			l = left[i]
-		}
-		if i < len(right) {
-			r = right[i]
-		}
-		out[i] = pad(l, lw) + strings.Repeat(" ", gap) + r
-	}
-	return out
-}
-
-// cards: the numbers, as a row of game-style cards when they fit, else as
-// two lines of text.
-func cards(p api.UserProfile, today time.Time, w int) []string {
+// ProfileCards: all time, today, this week, streak, longest streak, best
+// day.
+func ProfileCards(p api.UserProfile, today time.Time) []Card {
 	_, best := BestDay(p, today)
-	items := []struct {
-		value, label string
-		st           lipgloss.Style
-	}{
+	return []Card{
 		{FormatHours(p.TotalHours), "all time", levelStyle},
 		{FormatHours(p.Days[today.Format(DayKey)]), "today", todayStyle},
 		{FormatHours(WeekHours(p, today)), "this week", valueStyle},
@@ -287,42 +185,134 @@ func cards(p api.UserProfile, today time.Time, w int) []string {
 		{fmt.Sprintf("%dd", p.BestStreak), "longest", valueStyle},
 		{FormatHours(best), "best day", valueStyle},
 	}
-	n := len(items)
-	cw := min(14, (w-(n-1))/n)
-	if cw >= 11 {
-		var boxes []string
-		for _, it := range items {
-			boxes = append(boxes, cardBorder.Width(cw-2).Render(it.st.Render(it.value)+"\n"+muted.Render(it.label)))
-			boxes = append(boxes, " ")
-		}
-		return strings.Split(lipgloss.JoinHorizontal(lipgloss.Top, boxes[:len(boxes)-1]...), "\n")
-	}
-	var pieces []string
-	for _, it := range items {
-		pieces = append(pieces, it.st.Render(it.value)+" "+muted.Render(it.label))
-	}
-	return flow(pieces, muted.Render(" · "), w)
 }
 
-func badges(p api.UserProfile, today time.Time, w int) []string {
-	bs := Badges(p, today)
-	if len(bs) == 0 {
-		return nil
+// StreakNote is "27-day streak", or "no streak".
+func StreakNote(days int) string {
+	if days > 0 {
+		return fireStyle.Render(fmt.Sprintf("%d-day streak", days))
 	}
-	pieces := []string{muted.Render("Badges")}
-	for _, b := range bs {
-		pieces = append(pieces, tierStyles[b.Tier].Render("◆ "+b.Name))
+	return muted.Render("no streak")
+}
+
+// WeekModule: this week, Monday to Sunday, today highlighted, with the
+// week's hours and the streak in the title.
+func WeekModule(p api.UserProfile, today time.Time, inner int) Module {
+	mon := mondayOf(today)
+	var days [7]DayBar
+	for i := range days {
+		d := mon.AddDate(0, 0, i)
+		st := xpStyle
+		if d.Equal(today) {
+			st = todayStyle
+		}
+		days[i] = DayBar{Name: d.Format("Mon"), Today: d.Equal(today), Future: d.After(today),
+			Segs: []Seg{{p.Days[d.Format(DayKey)], st}}}
 	}
-	return flow(pieces, "  ", w)
+	return Module{
+		Title: "This week",
+		Note:  common.AccentStyle.Render(FormatHours(WeekHours(p, today))) + muted.Render(" · ") + StreakNote(p.CurrentStreak),
+		Body:  WeekChart(days, inner),
+	}
+}
+
+// DayBar is one day of the week chart: its hours, by subject or as one.
+type DayBar struct {
+	Name          string
+	Segs          []Seg
+	Today, Future bool
+}
+
+// Seg is part of a day's bar.
+type Seg struct {
+	Hours float64
+	Style lipgloss.Style
+}
+
+func (d DayBar) total() float64 {
+	t := 0.0
+	for _, s := range d.Segs {
+		t += s.Hours
+	}
+	return t
+}
+
+// WeekChart draws seven bars four lines high, the day names and the hours
+// under them, as wide as fits in inner (up to nine columns a day). A bar
+// of several subjects is stacked in their colours.
+func WeekChart(days [7]DayBar, inner int) []string {
+	slot := max(6, min(9, (inner+2)/7))
+	barW := slot - 2
+	const rows = 4
+	const levels = "▁▂▃▄▅▆▇█"
+	top := 1.0
+	for _, d := range days {
+		top = max(top, d.total())
+	}
+	// fill: how many eighths of the chart's height each bar reaches.
+	var fill [7]int
+	for i, d := range days {
+		t := d.total()
+		fill[i] = int(math.Round(t / top * rows * 8))
+		if t > 0 && fill[i] < 1 {
+			fill[i] = 1
+		}
+	}
+	// styleAt is the colour of the bar's eighth e (0 at the bottom).
+	styleAt := func(d DayBar, f, e int) lipgloss.Style {
+		t, cum := d.total(), 0.0
+		for _, s := range d.Segs {
+			cum += s.Hours
+			if float64(e) < math.Round(cum/t*float64(f)) {
+				return s.Style
+			}
+		}
+		return d.Segs[len(d.Segs)-1].Style
+	}
+	var lines []string
+	for r := rows - 1; r >= 0; r-- {
+		var b strings.Builder
+		for i, d := range days {
+			cell := fill[i] - r*8
+			switch {
+			case d.Future:
+				b.WriteString(strings.Repeat(" ", barW))
+			case cell >= 8:
+				b.WriteString(styleAt(d, fill[i], r*8+7).Render(strings.Repeat("█", barW)))
+			case cell > 0:
+				b.WriteString(styleAt(d, fill[i], r*8+cell-1).Render(strings.Repeat(string([]rune(levels)[cell-1]), barW)))
+			case r == 0:
+				b.WriteString(trackStyle.Render(strings.Repeat("─", barW)))
+			default:
+				b.WriteString(strings.Repeat(" ", barW))
+			}
+			b.WriteString("  ")
+		}
+		lines = append(lines, strings.TrimRight(b.String(), " "))
+	}
+	var names, vals strings.Builder
+	for _, d := range days {
+		val := FormatHours(d.total())
+		switch {
+		case d.Today:
+			names.WriteString(todayStyle.Render(pad(d.Name, slot)))
+			vals.WriteString(common.AccentStyle.Render(pad(val, slot)))
+		case d.Future:
+			names.WriteString(muted.Render(pad(d.Name, slot)))
+			vals.WriteString(pad("", slot))
+		default:
+			names.WriteString(muted.Render(pad(d.Name, slot)))
+			vals.WriteString(fgStyle.Render(pad(val, slot)))
+		}
+	}
+	return append(lines, strings.TrimRight(names.String(), " "), strings.TrimRight(vals.String(), " "))
 }
 
 // heatW is how wide a heatmap of n weeks is.
 func heatW(weeks int) int { return 2 + weeks*2 }
 
-func weeksFor(w int) int { return max(4, min(53, (w-2)/2)) }
-
-// heatLevel matches the Stats tab and the iPhone widget: none, under 30
-// minutes, under an hour, under two, two and more.
+// heatLevel matches the iPhone widget: none, under 30 minutes, under an
+// hour, under two, two and more.
 func heatLevel(h float64) int {
 	switch {
 	case h <= 0:
@@ -337,32 +327,29 @@ func heatLevel(h float64) int {
 	return 4
 }
 
-// heatmap draws the last weeks up to this one, a column a week, Monday on
-// top, like the Stats tab and the iPhone widget.
-func heatmap(p api.UserProfile, today time.Time, most int) []string {
+// HeatmapModule draws the weeks up to this one, as many as fit in inner
+// (a year at most), a column a week, Monday on top. It fills its box: weeks
+// before the first day are empty.
+func HeatmapModule(p api.UserProfile, today time.Time, inner int) Module {
+	m := Module{Title: "Activity"}
 	first, ok := firstDay(p)
 	if !ok {
-		return []string{titleStyle.Render("Activity"), muted.Render("No study days yet.")}
+		m.Body = []string{muted.Render("No study days yet.")}
+		return m
 	}
 	history := int(mondayOf(today).Sub(mondayOf(first)).Hours()/24)/7 + 1
-	weeks := max(1, min(most, history))
+	weeks := max(1, min((inner-2)/2, 53))
 	start := mondayOf(today).AddDate(0, 0, -7*(weeks-1))
 	levels := make([]lipgloss.Style, len(theme.HeatmapColors))
 	for i, c := range theme.HeatmapColors {
 		levels[i] = lipgloss.NewStyle().Foreground(c)
 	}
 
-	span := fmt.Sprintf("since %s · %d %s studied", first.Format("2 Jan 2006"), p.DaysStudied, plural(p.DaysStudied, "day", "days"))
+	note := "since " + first.Format("2 Jan 2006")
 	if weeks < history {
-		span += fmt.Sprintf(" · last %d weeks shown", weeks)
+		note = fmt.Sprintf("last %d weeks", weeks)
 	}
-	title := titleStyle.Render("Activity") + muted.Render("  "+span)
-	var sub []string
-	if width := max(heatW(weeks), 46); lipgloss.Width(title) > width {
-		// Narrow: the dates go under the title.
-		title = titleStyle.Render("Activity")
-		sub = flow(styled(strings.Split(span, " · "), muted), muted.Render(" · "), width)
-	}
+	m.Note = muted.Render(note)
 	legend := muted.Render("less ")
 	for i := range levels {
 		g := "■"
@@ -371,10 +358,7 @@ func heatmap(p api.UserProfile, today time.Time, most int) []string {
 		}
 		legend += levels[i].Render(g) + " "
 	}
-	legend += muted.Render("more")
-	if gap := heatW(weeks) - lipgloss.Width(title) - lipgloss.Width(legend); gap >= 2 {
-		title += strings.Repeat(" ", gap) + legend
-	}
+	m.Right = legend + muted.Render("more")
 
 	// Month names over the week where the month starts.
 	months := []rune(strings.Repeat(" ", heatW(weeks)))
@@ -396,7 +380,7 @@ func heatmap(p api.UserProfile, today time.Time, most int) []string {
 			}
 		}
 	}
-	lines := append(append([]string{title}, sub...), muted.Render(strings.TrimRight(string(months), " ")))
+	lines := []string{muted.Render(strings.TrimRight(string(months), " "))}
 	labels := []string{"M", " ", "W", " ", "F", " ", "S"}
 	for d := 0; d < 7; d++ {
 		var b strings.Builder
@@ -414,7 +398,8 @@ func heatmap(p api.UserProfile, today time.Time, most int) []string {
 		}
 		lines = append(lines, strings.TrimRight(b.String(), " "))
 	}
-	return lines
+	m.Body = lines
+	return m
 }
 
 // firstDay is the first day studied.
@@ -431,126 +416,59 @@ func firstDay(p api.UserProfile) (time.Time, bool) {
 	return first, !first.IsZero()
 }
 
-// weekW is how wide the week chart is: seven columns of six.
-const weekW = 7 * 6
-
-// week draws this week, Monday to Sunday, as bars of the day's hours, today
-// highlighted, with the week's hours and the streak above.
-func week(p api.UserProfile, today time.Time) []string {
-	title := titleStyle.Render("This week") + "  " + common.AccentStyle.Render(FormatHours(WeekHours(p, today)))
-	if p.CurrentStreak > 0 {
-		title += muted.Render("  ·  ") + fireStyle.Render(fmt.Sprintf("%d-day streak", p.CurrentStreak))
-	} else {
-		title += muted.Render("  ·  no streak")
+// BadgesModule: what they unlocked, then the next ones within reach, dim,
+// with what is left to do, in at most rows lines.
+func BadgesModule(p api.UserProfile, today time.Time, inner, rows int) Module {
+	m := Module{Title: "Badges"}
+	got := Badges(p, today)
+	if len(got) > 0 {
+		m.Note = muted.Render(fmt.Sprintf("%d unlocked", len(got)))
 	}
-	mon := mondayOf(today)
-	var hours [7]float64
-	top := 1.0
-	for i := range hours {
-		hours[i] = p.Days[mon.AddDate(0, 0, i).Format(DayKey)]
-		top = max(top, hours[i])
-	}
-	const rows, barW = 4, 4
-	const levels = "▁▂▃▄▅▆▇█"
-	lines := []string{title}
-	for r := rows - 1; r >= 0; r-- {
-		var b strings.Builder
-		for i, h := range hours {
-			d := mon.AddDate(0, 0, i)
-			st := xpStyle
-			if d.Equal(today) {
-				st = todayStyle
-			}
-			fill := int(math.Round(h/top*float64(rows*8))) - r*8
-			if h > 0 && r == 0 && fill < 1 {
-				fill = 1
-			}
-			switch {
-			case d.After(today):
-				b.WriteString(strings.Repeat(" ", barW))
-			case fill >= 8:
-				b.WriteString(st.Render(strings.Repeat("█", barW)))
-			case fill > 0:
-				b.WriteString(st.Render(strings.Repeat(string([]rune(levels)[fill-1]), barW)))
-			case r == 0:
-				b.WriteString(trackStyle.Render(strings.Repeat("─", barW)))
-			default:
-				b.WriteString(strings.Repeat(" ", barW))
-			}
-			b.WriteString("  ")
+	for _, b := range got {
+		if len(m.Body) == rows {
+			break
 		}
-		lines = append(lines, strings.TrimRight(b.String(), " "))
+		m.Body = append(m.Body, tierStyles[b.Tier].Render(truncate("◆ "+b.Name, inner)))
 	}
-	var names, vals strings.Builder
-	for i, h := range hours {
-		d := mon.AddDate(0, 0, i)
-		name, val := d.Format("Mon"), FormatHours(h)
-		switch {
-		case d.Equal(today):
-			names.WriteString(todayStyle.Render(pad(name, 6)))
-			vals.WriteString(common.AccentStyle.Render(pad(val, 6)))
-		case d.After(today):
-			names.WriteString(muted.Render(pad(name, 6)))
-			vals.WriteString(pad("", 6))
-		default:
-			names.WriteString(muted.Render(pad(name, 6)))
-			vals.WriteString(lipgloss.NewStyle().Foreground(theme.ColorFg).Render(pad(val, 6)))
+	for _, g := range NextBadges(p, today) {
+		if len(m.Body) == rows {
+			break
 		}
+		left := muted.Render(truncate("◇ "+g.Name, max(4, inner-lipgloss.Width(g.Left)-2)))
+		m.Body = append(m.Body, spread(left, muted.Render(g.Left), inner)[0])
 	}
-	return append(lines, strings.TrimRight(names.String(), " "), strings.TrimRight(vals.String(), " "))
+	if len(m.Body) == 0 {
+		m.Body = []string{muted.Render("None yet.")}
+	}
+	return m
 }
 
-// badgesCol lists badges one under the other, for a narrow column.
-func badgesCol(p api.UserProfile, today time.Time, w int) []string {
-	bs := Badges(p, today)
-	if len(bs) == 0 || w < 12 {
-		return nil
-	}
-	lines := []string{titleStyle.Render("Badges")}
-	for _, b := range bs {
-		lines = append(lines, tierStyles[b.Tier].Render(truncate("◆ "+b.Name, w)))
-	}
-	return lines
-}
-
-// subjects: hours per subject, all time: a bar for its share of all hours,
-// the hours, the share, and this week's hours when there is room. perRow 2
-// puts two subjects on a line when they fit, like the iPhone widget.
-func subjects(p api.UserProfile, w, most, perRow int) []string {
-	lines := []string{titleStyle.Render("Subjects") + muted.Render("  all time")}
+// SubjectsModule: hours per subject, all time: a bar for its share of all
+// hours, the hours, the share, and this week's hours when there is room;
+// at most rows lines.
+func SubjectsModule(p api.UserProfile, inner, rows int) Module {
+	m := Module{Title: "Subjects", Note: muted.Render("all time")}
 	if len(p.Subjects) == 0 {
-		return append(lines, muted.Render("No sessions yet."))
+		m.Body = []string{muted.Render("No sessions yet.")}
+		return m
 	}
 	total := 0.0
 	for _, s := range p.Subjects {
 		total += s.Hours
 	}
 	shown := p.Subjects
-	if len(shown) > most {
-		shown = shown[:most-1]
+	if len(shown) > rows {
+		shown = shown[:rows-1]
 	}
-	const gap = 4
-	if perRow == 2 && len(shown) > 1 && w >= 2*30+gap {
-		cw := (w - gap) / 2
-		cells := subjectRows(shown, total, cw, false)
-		for i := 0; i < len(cells); i += 2 {
-			if i+1 < len(cells) {
-				lines = append(lines, pad(cells[i], cw)+strings.Repeat(" ", gap)+cells[i+1])
-			} else {
-				lines = append(lines, cells[i])
-			}
-		}
-	} else {
-		lines = append(lines, subjectRows(shown, total, w, true)...)
-	}
+	m.Body = subjectRows(shown, total, inner, true)
 	if rest := p.Subjects[len(shown):]; len(rest) > 0 {
 		h := 0.0
 		for _, s := range rest {
 			h += s.Hours
 		}
-		lines = append(lines, muted.Render(fmt.Sprintf("  + %d more %s · %s", len(rest), plural(len(rest), "subject", "subjects"), FormatHours(h))))
+		m.Body = append(m.Body, muted.Render(fmt.Sprintf("  + %d more %s · %s", len(rest), plural(len(rest), "subject", "subjects"), FormatHours(h))))
 	}
-	return lines
+	return m
 }
 
 // subjectRows draws one line per subject in w columns. With weekCol, this
@@ -567,14 +485,15 @@ func subjectRows(subs []api.ProfileSubject, total float64, w int, weekCol bool) 
 	if weekCol && w >= 2+nameW+1+12+hoursW+shareW+10 {
 		weekW = 10
 	}
-	barW := min(24, w-(2+nameW+1+hoursW+shareW+weekW+1))
+	// The bar takes the rest, so every row ends at the right edge.
+	barW := w - (2 + nameW + 1 + hoursW + shareW + weekW + 1)
 	if barW < 4 {
 		barW = 0
 	}
 	var lines []string
 	for _, s := range subs {
 		col := lipgloss.NewStyle().Foreground(colorOf(s.Color))
-		nameSt := lipgloss.NewStyle().Foreground(theme.ColorFg)
+		nameSt := fgStyle
 		if s.Archived {
 			nameSt = muted // an archived subject: its hours still count
 		}
@@ -615,59 +534,20 @@ func hbar(h, top float64, w int, st lipgloss.Style) string {
 	return st.Render(filled) + trackStyle.Render(strings.Repeat("─", max(0, w-lipgloss.Width(filled)))) + " "
 }
 
-// when: hours by the hour of the day they start, on their own clock.
-func when(p api.UserProfile, w int) []string {
-	start, share, ok := Peak(p.ByHour)
-	if !ok {
-		return nil
+// RecentModule: the latest sessions, on the person's own clock, at most
+// rows of them.
+func RecentModule(p api.UserProfile, today time.Time, inner, rows int) Module {
+	m := Module{Title: "Recent sessions"}
+	if !p.IsMe {
+		m.Note = muted.Render("their time")
 	}
-	title := titleStyle.Render("When") + muted.Render(fmt.Sprintf("  mostly %02d:00–%02d:00 (%d%%)", start, (start+3)%24, int(math.Round(share*100))))
-	cell := 2
-	if w < 2+48 {
-		cell = 1
-	}
-	if w < 2+24 {
-		return []string{title}
-	}
-	top := 0.0
-	for _, h := range p.ByHour {
-		top = max(top, h)
-	}
-	const levels = "▁▂▃▄▅▆▇█"
-	var spark, axis strings.Builder
-	spark.WriteString("  ")
-	axis.WriteString("  ")
-	for _, h := range p.ByHour {
-		var g string
-		st := xpStyle
-		if h > 0 && top > 0 {
-			g = string([]rune(levels)[min(7, int(h/top*7.99))])
-		} else {
-			g, st = "·", trackStyle
-		}
-		spark.WriteString(st.Render(g) + strings.Repeat(" ", cell-1))
-	}
-	ax := []rune(strings.Repeat(" ", 24*cell))
-	for _, hr := range []int{0, 6, 12, 18} {
-		copy(ax[hr*cell:], []rune(fmt.Sprintf("%d", hr)))
-	}
-	axis.WriteString(string(ax))
-	return []string{title, spark.String(), muted.Render(strings.TrimRight(axis.String(), " "))}
-}
-
-// recent: the latest sessions, on the person's own clock.
-func recent(p api.UserProfile, today time.Time, w, most int) []string {
-	title := titleStyle.Render("Recent sessions")
-	if !p.IsMe && w >= 34 {
-		title += muted.Render("  their time")
-	}
-	lines := []string{title}
 	if len(p.Recent) == 0 {
-		return append(lines, muted.Render("No sessions yet."))
+		m.Body = []string{muted.Render("No sessions yet.")}
+		return m
 	}
 	const dayW, lenW = 10, 7
 	for i, s := range p.Recent {
-		if i >= most {
+		if i >= rows {
 			break
 		}
 		day := s.Day
@@ -688,12 +568,11 @@ func recent(p api.UserProfile, today time.Time, w, most int) []string {
 			clock = t.Format("15:04")
 		}
 		col := lipgloss.NewStyle().Foreground(colorOf(s.Color))
-		nameW := max(4, w-(dayW+1+5+2+2+lenW))
-		line := muted.Render(pad(day, dayW)) + " " + muted.Render(clock) + "  " + col.Render("■") + " " +
-			pad(truncate(clean(s.Subject), nameW), nameW) + common.AccentStyle.Render(fmt.Sprintf("%*s", lenW, FormatLength(s.Seconds)))
-		lines = append(lines, line)
+		nameW := max(4, inner-(dayW+1+5+2+2+lenW))
+		m.Body = append(m.Body, muted.Render(pad(day, dayW))+" "+muted.Render(pad(clock, 5))+"  "+col.Render("■")+" "+
+			pad(fgStyle.Render(truncate(clean(s.Subject), nameW)), nameW)+common.AccentStyle.Render(fmt.Sprintf("%*s", lenW, FormatLength(s.Seconds))))
 	}
-	return lines
+	return m
 }
 
 func forLabel(d time.Duration) string {
@@ -705,6 +584,50 @@ func forLabel(d time.Duration) string {
 		return fmt.Sprintf("%dm", m)
 	}
 	return fmt.Sprintf("%dh %dm", m/60, m%60)
+}
+
+// widest is the width of the widest line.
+func widest(lines []string) int {
+	w := 0
+	for _, l := range lines {
+		w = max(w, lipgloss.Width(l))
+	}
+	return w
+}
+
+// join stacks sections with a blank line between them.
+func join(sections ...[]string) []string {
+	var out []string
+	for _, s := range sections {
+		if len(s) == 0 {
+			continue
+		}
+		if len(out) > 0 {
+			out = append(out, "")
+		}
+		out = append(out, s...)
+	}
+	return out
+}
+
+// Join stacks sections with a blank line between them.
+func Join(sections ...[]string) []string { return join(sections...) }
+
+// sideBySide puts two columns next to each other, the left one lw wide.
+func sideBySide(left, right []string, lw, gap int) []string {
+	n := max(len(left), len(right))
+	out := make([]string, n)
+	for i := 0; i < n; i++ {
+		l, r := "", ""
+		if i < len(left) {
+			l = left[i]
+		}
+		if i < len(right) {
+			r = right[i]
+		}
+		out[i] = pad(l, lw) + strings.Repeat(" ", gap) + r
+	}
+	return out
 }
 
 func plural(n int, one, many string) string {

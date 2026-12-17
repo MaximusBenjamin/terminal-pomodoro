@@ -184,11 +184,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		m.timer, cmd = m.timer.Update(inner)
 		cmds = append(cmds, cmd)
-		m.stats, cmd = m.stats.Update(inner)
+		// Stats and the board fill the panel exactly (border and padding
+		// take 6 columns; with the tab bar and separator, 6 lines), so their
+		// pages sit in its middle and the board shows as many people as fit.
+		full := tea.WindowSizeMsg{Width: max(0, msg.Width-6), Height: max(0, msg.Height-6)}
+		m.stats, cmd = m.stats.Update(full)
 		cmds = append(cmds, cmd)
-		// The board fills the panel exactly (border, padding, tab bar and
-		// separator take 6 lines), so it can show as many friends as fit.
-		m.board, cmd = m.board.Update(tea.WindowSizeMsg{Width: inner.Width, Height: max(0, msg.Height-6)})
+		m.board, cmd = m.board.Update(full)
 		cmds = append(cmds, cmd)
 		m.habits, cmd = m.habits.Update(inner)
 		cmds = append(cmds, cmd)

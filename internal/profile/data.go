@@ -199,6 +199,39 @@ func Badges(p api.UserProfile, today time.Time) []Badge {
 
 func tierOf(t int) int { return max(0, min(2, t)) }
 
+// Goal is a badge not unlocked yet, and what is left to do for it.
+type Goal struct {
+	Name, Left string
+}
+
+// NextBadges lists the next badge of each kind not unlocked yet.
+func NextBadges(p api.UserProfile, today time.Time) []Goal {
+	var out []Goal
+	for _, club := range []float64{10, 50, 100, 250, 500, 1000} {
+		if p.TotalHours < club {
+			out = append(out, Goal{fmt.Sprintf("%dh club", int(club)), FormatHours(club-p.TotalHours) + " to go"})
+			break
+		}
+	}
+	for _, run := range []int{7, 30, 100} {
+		if p.BestStreak < run {
+			out = append(out, Goal{fmt.Sprintf("%d days in a row", run), fmt.Sprintf("best %dd", p.BestStreak)})
+			break
+		}
+	}
+	if _, h := BestDay(p, today); h < 8 {
+		name := "5-hour day"
+		if h >= 5 {
+			name = "8-hour day"
+		}
+		out = append(out, Goal{name, "best " + FormatHours(h)})
+	}
+	if n := len(p.Subjects); n < 4 {
+		out = append(out, Goal{"Polymath", fmt.Sprintf("%d of 4 subjects", n)})
+	}
+	return out
+}
+
 // TopSubject is the subject with the most hours this month, or all time.
 func TopSubject(p api.UserProfile) (api.ProfileSubject, bool) {
 	if len(p.Subjects) == 0 {
