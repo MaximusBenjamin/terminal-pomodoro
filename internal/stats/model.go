@@ -171,13 +171,14 @@ func (m Model) weekModule(days [7]profile.DayBar, monday time.Time, inner int) p
 	if m.weekOffset != 0 {
 		note = common.AccentStyle.Render(profile.FormatHours(total))
 	} else if s := m.mine.streak; s.LeewayPerWeek > 0 {
+		// As Settings calls them: streak leeway days.
 		switch left := s.LeewayRemaining; left {
 		case 0:
-			note = usedStyle.Render("no leeway day left")
+			note = usedStyle.Render("no streak leeway left")
 		case 1:
-			note = freeStyle.Render("1 leeway day left")
+			note = common.MutedStyle.Render("1 streak leeway day left")
 		default:
-			note = freeStyle.Render(fmt.Sprintf("%d leeway days left", left))
+			note = common.MutedStyle.Render(fmt.Sprintf("%d streak leeway days left", left))
 		}
 	}
 	return profile.Module{Title: title, Note: note, Body: profile.WeekChart(days, inner)}
@@ -185,7 +186,6 @@ func (m Model) weekModule(days [7]profile.DayBar, monday time.Time, inner int) p
 
 var (
 	usedStyle   = lipgloss.NewStyle().Foreground(theme.ColorWarning)
-	freeStyle   = lipgloss.NewStyle().Foreground(theme.ColorSuccess)
 	todayStyle  = lipgloss.NewStyle().Foreground(theme.ColorAccent).Bold(true)
 	futureStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#2a2b3d"))
 	fgStyle     = lipgloss.NewStyle().Foreground(theme.ColorFg)
@@ -232,7 +232,10 @@ func weekSubjects(subs []subjectWeek, days [7]profile.DayBar, offset, inner, row
 			b.WriteString("  ")
 		}
 	}
-	mod.Body = []string{b.String()}
+	head := b.String()
+	head += strings.Repeat(" ", max(1, numsAt-lipgloss.Width(head))) +
+		common.MutedStyle.Render(fmt.Sprintf("%*s%*s", hoursW, "total", weekW, "week"))
+	mod.Body = []string{head}
 
 	shown := subs
 	if len(shown) > rows-1 {

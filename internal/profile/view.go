@@ -24,6 +24,9 @@ var (
 	todayStyle  = lipgloss.NewStyle().Foreground(theme.ColorAccent).Bold(true)
 	valueStyle  = lipgloss.NewStyle().Foreground(theme.ColorFg).Bold(true)
 	fgStyle     = lipgloss.NewStyle().Foreground(theme.ColorFg)
+	// The profile's week bars: grey, today brighter.
+	pastBarStyle  = lipgloss.NewStyle().Foreground(theme.ColorMuted)
+	todayBarStyle = lipgloss.NewStyle().Foreground(theme.ColorFg)
 	titleStyle  = common.TitleStyle
 	muted       = common.MutedStyle
 	futureStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#2a2b3d"))
@@ -193,9 +196,10 @@ func WeekModule(p api.UserProfile, today time.Time, inner int) Module {
 	var days [7]DayBar
 	for i := range days {
 		d := mon.AddDate(0, 0, i)
-		st := xpStyle
+		// Greys, so no bar looks like a subject's colour.
+		st := pastBarStyle
 		if d.Equal(today) {
-			st = todayStyle
+			st = todayBarStyle
 		}
 		days[i] = DayBar{Name: d.Format("Mon"), Today: d.Equal(today), Future: d.After(today),
 			Segs: []Seg{{p.Days[d.Format(DayKey)], st}}}
@@ -296,7 +300,8 @@ func WeekChart(days [7]DayBar, inner int) []string {
 	return append(lines, strings.TrimRight(names.String(), " "), strings.TrimRight(vals.String(), " "))
 }
 
-// heatW is how wide a heatmap of n weeks is.
+// heatW is how wide a heatmap of n weeks is: a day label, two spaces, and
+// a cell every two columns.
 func heatW(weeks int) int { return 2 + weeks*2 }
 
 // heatLevel matches the iPhone widget: none, under 30 minutes, under an
@@ -359,7 +364,7 @@ func HeatmapModule(p api.UserProfile, today time.Time, inner int) Module {
 		for d := 0; d < 7; d++ {
 			day := start.AddDate(0, 0, c*7+d)
 			if day.Day() == 1 || (c == 0 && d == 0) {
-				at := 2 + c*2
+				at := 3 + c*2
 				name := day.Format("Jan")
 				if c == 0 && day.Day() > 14 {
 					break // too late in the month to name it
@@ -376,7 +381,7 @@ func HeatmapModule(p api.UserProfile, today time.Time, inner int) Module {
 	labels := []string{"M", " ", "W", " ", "F", " ", "S"}
 	for d := 0; d < 7; d++ {
 		var b strings.Builder
-		b.WriteString(muted.Render(labels[d] + " "))
+		b.WriteString(muted.Render(labels[d] + "  "))
 		for c := 0; c < weeks; c++ {
 			day := start.AddDate(0, 0, c*7+d)
 			switch h := p.Days[day.Format(DayKey)]; {

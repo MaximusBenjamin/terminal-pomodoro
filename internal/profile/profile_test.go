@@ -167,7 +167,7 @@ func TestHeatmapFillsItsBox(t *testing.T) {
 	p := sample()
 	today := Today(p, now)
 	year := HeatmapModule(p, today, heatW(53))
-	if got, want := lipgloss.Width(year.Body[1]), heatW(53)-1; got != want {
+	if got, want := lipgloss.Width(year.Body[1]), heatW(53); got != want {
 		t.Errorf("heatmap row is %d wide, want %d (a year)", got, want)
 	}
 	if !strings.Contains(year.Note, "past year · first session 3 Mar") {
