@@ -27,6 +27,8 @@ A minimalist pomodoro timer for the terminal, built with Go. Lazygit-style TUI w
 
 ## Install
 
+Using an AI coding agent (Claude Code, Codex, Cursor, ...)? Paste this repo's link and say "install this": it follows [llms-install.md](llms-install.md).
+
 ### Homebrew (recommended)
 
 ```bash
