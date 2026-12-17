@@ -19,10 +19,9 @@ var (
 	xpStyle     = lipgloss.NewStyle().Foreground(theme.ColorMagenta)
 	trackStyle  = lipgloss.NewStyle().Foreground(theme.ColorBorder)
 	liveStyle   = lipgloss.NewStyle().Foreground(theme.ColorSuccess)
-	fireStyle   = lipgloss.NewStyle().Foreground(theme.ColorOrange).Bold(true)
+	streakStyle = lipgloss.NewStyle().Foreground(theme.ColorOrange)
 	pausedStyle = lipgloss.NewStyle().Foreground(theme.ColorWarning)
 	todayStyle  = lipgloss.NewStyle().Foreground(theme.ColorAccent).Bold(true)
-	valueStyle  = lipgloss.NewStyle().Foreground(theme.ColorFg).Bold(true)
 	fgStyle     = lipgloss.NewStyle().Foreground(theme.ColorFg)
 	// The profile's week bars: grey, today brighter.
 	pastBarStyle  = lipgloss.NewStyle().Foreground(theme.ColorMuted)
@@ -112,7 +111,7 @@ const Rows = 6
 // since the first day across the page, then badges next to the latest
 // sessions.
 func Body(p api.UserProfile, today time.Time, g Grid) []string {
-	return join(g.Cards(ProfileCards(p, today)),
+	return join(g.Headlines(ProfileHeadlines(p, today)),
 		g.Pair(WeekModule(p, today, g.Inner()), SubjectsModule(p, g.Inner(), Rows)),
 		g.Full(HeatmapModule(p, today, g.FullInner())),
 		g.Pair(BadgesModule(p, today, g.Inner(), Rows), RecentModule(p, today, g.Inner(), Rows)))
@@ -176,18 +175,18 @@ func xpBar(frac float64, w int) string {
 	return xpStyle.Render(filled) + trackStyle.Render(strings.Repeat("─", max(0, w-lipgloss.Width(filled))))
 }
 
-// ProfileCards: all time, today, this week, streak, longest streak, best
-// day.
-func ProfileCards(p api.UserProfile, today time.Time) []Card {
+// ProfileHeadlines: the hours all time, in digits twice as wide, with the
+// longest streak and the best day under them; the hours this week, with
+// today and the streak.
+func ProfileHeadlines(p api.UserProfile, today time.Time) (Headline, Headline) {
 	_, best := BestDay(p, today)
-	return []Card{
-		{FormatHours(p.TotalHours), "all time", levelStyle},
-		{FormatHours(p.Days[today.Format(DayKey)]), "today", todayStyle},
-		{FormatHours(WeekHours(p, today)), "this week", valueStyle},
-		{fmt.Sprintf("%dd", p.CurrentStreak), "streak", fireStyle},
-		{fmt.Sprintf("%dd", p.BestStreak), "longest", valueStyle},
-		{FormatHours(best), "best day", valueStyle},
-	}
+	return Headline{Title: "Total hours", Value: FormatHours(p.TotalHours), Style: levelStyle, Scale: 2, More: []Card{
+		{fmt.Sprintf("%dd", p.BestStreak), "longest streak", "longest", fgStyle},
+		{FormatHours(best), "best day", "", fgStyle},
+	}}, Headline{Title: "Hours this week", Value: FormatHours(WeekHours(p, today)), Style: todayStyle, Scale: 1, More: []Card{
+		{FormatHours(p.Days[today.Format(DayKey)]), "today", "", fgStyle},
+		{fmt.Sprintf("%dd", p.CurrentStreak), "streak", "", streakStyle},
+	}}
 }
 
 // WeekModule: this week, Monday to Sunday, today highlighted.
@@ -204,7 +203,7 @@ func WeekModule(p api.UserProfile, today time.Time, inner int) Module {
 		days[i] = DayBar{Name: d.Format("Mon"), Today: d.Equal(today), Future: d.After(today),
 			Segs: []Seg{{p.Days[d.Format(DayKey)], st}}}
 	}
-	// The week's hours and the streak are on the cards above.
+	// The week's hours and the streak are in the headlines above.
 	return Module{Title: "This week", Body: WeekChart(days, inner)}
 }
 

@@ -7,13 +7,13 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// The page grid, shared by profiles and the Stats tab: a header, a row of
-// cards, then modules in boxes. With room, two columns of equal width split
-// the page in the middle; a module either fills one column or spans both,
-// and the two modules of a row have the same height. Without room, one
-// column of full-width modules.
+// The page grid, shared by profiles and the Stats tab: a header, two
+// headline boxes, then modules in boxes. With room, two columns of equal
+// width split the page in the middle; a module either fills one column or
+// spans both, and the two modules of a row have the same height. Without
+// room, one column of full-width modules.
 
-// Gutter is the space between the columns, and between cards.
+// Gutter is the space between the columns, and between boxes side by side.
 const Gutter = 2
 
 // panelPad is what a box adds to its contents: a border and a space on each
@@ -41,8 +41,9 @@ func GridFor(w int) Grid {
 	if col := (pw - Gutter) / 2; col-panelPad >= minColInner {
 		return Grid{W: 2*col + Gutter, Col: col, Two: true}
 	}
-	// One column: as wide as three cards of equal width make it, and an
-	// even number of columns narrower, so it stays centred.
+	// One column: narrower by an even number of columns, so it stays
+	// centred, until what is left after two gutters splits in three; this
+	// leaves the margins a narrow page has always had.
 	w0 := pw
 	for pw > 20 && ((pw-2*Gutter)%3 != 0 || (w0-pw)%2 != 0) {
 		pw--
@@ -116,55 +117,80 @@ func panel(m Module, w, h int) []string {
 	return append(lines, borderStyle.Render("╰"+strings.Repeat("─", w-2)+"╯"))
 }
 
-// Card is one number in the row of cards.
+// Card is a smaller number and what it is; Short is the label when the
+// line is narrow.
 type Card struct {
-	Value, Label string
-	Style        lipgloss.Style
+	Value, Label, Short string
+	Style               lipgloss.Style
 }
 
-// Cards draws the numbers as a row of boxes on the grid: three to a column
-// when there are two columns, so the gap between the third and fourth is
-// the gutter; else six across, or three and three, or plain text when even
-// that does not fit.
-func (g Grid) Cards(cs []Card) []string {
-	const minW = 11 // "this week" and a border
-	if g.Two && len(cs) == 6 {
-		return sideBySide(cardRow(cs[:3], g.Col), cardRow(cs[3:], g.Col), g.Col, Gutter)
-	}
-	n := len(cs)
+// Headline is one of the two numbers that matter most, in a box of its own:
+// in large digits when they fit, Scale times as wide, with the smaller
+// numbers that go with it under it.
+type Headline struct {
+	Title string
+	Value string
+	Style lipgloss.Style
+	Scale int
+	More  []Card
+}
+
+// minHeadline is the narrowest a headline box may be to stand next to the
+// other: room for "1350h" in large digits.
+const minHeadline = 19 + panelPad
+
+// Headlines draws the two headline boxes on the grid: one in each column
+// when there are two, else side by side across the page, else one under
+// the other. Both are the same height.
+func (g Grid) Headlines(a, b Headline) []string {
+	lw, rw := g.Col, g.Col
 	switch {
-	case (g.W-(n-1)*Gutter)/n >= minW:
-		return cardRow(cs, g.W)
-	case n > 3 && (g.W-2*Gutter)/3 >= minW:
-		// Three and three, the second row right under the first.
-		return append(cardRow(cs[:3], g.W), cardRow(cs[3:], g.W)...)
+	case g.Two:
+	case (g.W-Gutter)/2 >= minHeadline:
+		lw = (g.W - Gutter + 1) / 2
+		rw = g.W - Gutter - lw
+	default:
+		lw, rw = g.W, g.W
 	}
-	var pieces []string
-	for _, c := range cs {
-		pieces = append(pieces, c.Style.Render(c.Value)+" "+muted.Render(c.Label))
+	ma, mb := headlineModule(a, lw-panelPad), headlineModule(b, rw-panelPad)
+	if lw == g.W {
+		return join(panel(ma, lw, len(ma.Body)), panel(mb, rw, len(mb.Body)))
 	}
-	return flow(pieces, muted.Render(" · "), g.W)
+	h := max(len(ma.Body), len(mb.Body))
+	return sideBySide(panel(ma, lw, h), panel(mb, rw, h), lw, Gutter)
 }
 
-// cardRow spreads cards over exactly w columns, Gutter apart.
-func cardRow(cs []Card, w int) []string {
-	n := len(cs)
-	base, extra := (w-(n-1)*Gutter)/n, (w-(n-1)*Gutter)%n
-	var boxes []string
-	for i, c := range cs {
-		cw := base
-		if i < extra {
-			cw++
-		}
-		box := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(theme.ColorBorder).
-			Align(lipgloss.Center).Width(cw - 2).
-			Render(c.Style.Render(truncate(c.Value, cw-2)) + "\n" + muted.Render(truncate(c.Label, cw-2)))
-		boxes = append(boxes, box)
-		if i < n-1 {
-			boxes = append(boxes, strings.Repeat(" ", Gutter))
-		}
+// headlineModule is h's box contents, inner wide: a blank line under the
+// title, the number as large as fits, then the smaller numbers.
+func headlineModule(h Headline, inner int) Module {
+	body := []string{""}
+	scale := max(1, h.Scale)
+	for scale > 1 && bigWidth(h.Value, scale) > inner {
+		scale--
 	}
-	return strings.Split(lipgloss.JoinHorizontal(lipgloss.Top, boxes...), "\n")
+	if rows, ok := bigText(h.Value, scale); ok && bigWidth(h.Value, scale) <= inner {
+		for _, r := range rows {
+			body = append(body, h.Style.Render(r))
+		}
+	} else {
+		body = append(body, h.Style.Render(h.Value))
+	}
+	more := func(short bool) []string {
+		var out []string
+		for _, c := range h.More {
+			l := c.Label
+			if short && c.Short != "" {
+				l = c.Short
+			}
+			out = append(out, c.Style.Render(c.Value)+" "+muted.Render(l))
+		}
+		return flow(out, muted.Render(" · "), inner)
+	}
+	line := more(false)
+	if len(line) > 1 {
+		line = more(true)
+	}
+	return Module{Title: h.Title, Body: append(body, line...)}
 }
 
 // Frame lays a page out in exactly w x h: the head stays, the body scrolls

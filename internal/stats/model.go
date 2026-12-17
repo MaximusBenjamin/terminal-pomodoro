@@ -122,7 +122,7 @@ func (m Model) View() string {
 	return out
 }
 
-// render draws the page on the profile's grid: the header, the cards, the
+// render draws the page on the profile's grid: the header, the headlines, the
 // week shown next to its subjects day by day, the heatmap, then badges
 // next to the latest sessions.
 func (m Model) render() (string, int) {
@@ -132,7 +132,7 @@ func (m Model) render() (string, int) {
 	days, subs := weekOf(m.sessions, m.habits, m.mine, monday)
 
 	head := append(profile.Header(p, time.Now(), g.W, m.height >= 30, false), "")
-	body := profile.Join(g.Cards(profile.ProfileCards(p, today)),
+	body := profile.Join(g.Headlines(profile.ProfileHeadlines(p, today)),
 		g.Pair(m.weekModule(days, monday, g.Inner()), weekSubjects(subs, days, m.weekOffset, g.Inner(), profile.Rows)),
 		g.Full(profile.HeatmapModule(p, today, g.FullInner())),
 		g.Pair(profile.BadgesModule(p, today, g.Inner(), profile.Rows), profile.RecentModule(p, today, g.Inner(), profile.Rows)))
@@ -165,7 +165,7 @@ func (m Model) weekModule(days [7]profile.DayBar, monday time.Time, inner int) p
 	default:
 		title = "Week of " + monday.Format("2 Jan 2006")
 	}
-	// This week's hours and the streak are on the cards above; another
+	// This week's hours and the streak are in the headlines above; another
 	// week's hours are not.
 	note := ""
 	if m.weekOffset != 0 {

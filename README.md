@@ -134,7 +134,7 @@ Past days are read-only.
 
 A green dot marks who is studying now. Bars compare each person with the leader.
 
-In a profile: `Esc` goes back, `←` / `→` open the previous / next person, `↑` / `↓` scroll, `p` opens yours. A profile shows a level (from total hours), total, today, this week (per day), streak and longest streak, best day, hours per subject, a heatmap of the past year, badges with the next ones to reach, and their latest sessions on their own clock. A running or paused timer shows at the top.
+In a profile: `Esc` goes back, `←` / `→` open the previous / next person, `↑` / `↓` scroll, `p` opens yours. A profile shows a level (from total hours), total hours and this week's hours in large digits, today, this week per day, streak and longest streak, best day, hours per subject, a heatmap of the past year, badges with the next ones to reach, and their latest sessions on their own clock. A running or paused timer shows at the top.
 
 ### Habits
 
