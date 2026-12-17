@@ -75,7 +75,7 @@ func (m Model) renderProfile() (string, int) {
 		}
 		return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, strings.Join(lines, "\n")), 0
 	}
-	keys := []string{help("esc", "back"), help("←/→", "previous/next"), help("↑/↓", "scroll")}
+	keys := []string{help("esc", "back"), help("←/→", "previous/next person"), help("↑/↓", "scroll")}
 	if !c.profile.IsMe {
 		keys = append(keys, help("p", "your profile"))
 	}

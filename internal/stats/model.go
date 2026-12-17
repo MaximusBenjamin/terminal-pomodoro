@@ -19,6 +19,7 @@ type dataLoadedMsg struct {
 	habits     []common.Habit
 	name       string
 	minMinutes int
+	joined     time.Time
 	loadErr    string
 }
 
@@ -30,6 +31,7 @@ type Model struct {
 	habits     []common.Habit
 	name       string
 	minMinutes int
+	joined     time.Time // when your account was made: read once
 	leeway     int
 	mine       mine
 	width      int
@@ -63,6 +65,7 @@ func (m Model) Init() tea.Cmd {
 func (m *Model) rebuild() {
 	if m.loaded {
 		m.mine = buildMine(m.sessions, m.habits, m.name, m.minMinutes, m.leeway, time.Now())
+		m.mine.profile.JoinedAt = m.joined
 	}
 }
 
@@ -74,6 +77,9 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		m.loadErr = msg.loadErr
 		if msg.loadErr == "" {
 			m.sessions, m.habits, m.name, m.minMinutes = msg.sessions, msg.habits, msg.name, msg.minMinutes
+			if !msg.joined.IsZero() {
+				m.joined = msg.joined
+			}
 			m.rebuild()
 		}
 	case common.StatsRefreshMsg:
@@ -194,29 +200,28 @@ func colorStyle(hex string) lipgloss.Style {
 }
 
 // weekSubjects: each subject's days in the week shown (a full block from
-// five minutes, a light one under that), its hours that week and all
-// time, in at most rows lines.
+// five minutes, a light one under that), then as on a profile its hours
+// all time and in that week, in at most rows lines.
 func weekSubjects(subs []subjectWeek, days [7]profile.DayBar, offset, inner, rows int) profile.Module {
-	note := "this week"
+	note, wkLabel := "this week", " wk"
 	if offset != 0 {
-		note = "that week"
+		note, wkLabel = "that week", ""
 	}
 	mod := profile.Module{Title: "Subjects", Note: common.MutedStyle.Render(note)}
 	if len(subs) == 0 {
 		mod.Body = []string{common.MutedStyle.Render("No subjects yet.")}
 		return mod
 	}
-	const cellsW, weekW, allW = 7*3 - 1, 6, 7
+	const cellsW, hoursW, weekW = 7*3 - 1, 6, 10
 	nameW := 4
 	for _, s := range subs {
 		nameW = max(nameW, lipgloss.Width(s.name))
 	}
-	nameW = max(4, min(nameW, 16, inner-(2+1+cellsW+2+weekW+allW)))
-	left := 2 + nameW + 1
-	numsAt := inner - weekW - allW
+	nameW = max(4, min(nameW, 16, inner-(2+1+cellsW+1+hoursW+weekW)))
+	numsAt := inner - hoursW - weekW
 
 	var b strings.Builder
-	b.WriteString(strings.Repeat(" ", left))
+	b.WriteString(strings.Repeat(" ", 2+nameW+1))
 	for i, d := range days {
 		st := common.MutedStyle
 		if d.Today {
@@ -227,10 +232,7 @@ func weekSubjects(subs []subjectWeek, days [7]profile.DayBar, offset, inner, row
 			b.WriteString("  ")
 		}
 	}
-	head := b.String()
-	head += strings.Repeat(" ", max(1, numsAt-lipgloss.Width(head))) +
-		common.MutedStyle.Render(fmt.Sprintf("%*s%*s", weekW, "week", allW, "all"))
-	mod.Body = []string{head}
+	mod.Body = []string{b.String()}
 
 	shown := subs
 	if len(shown) > rows-1 {
@@ -241,7 +243,7 @@ func weekSubjects(subs []subjectWeek, days [7]profile.DayBar, offset, inner, row
 		col := colorStyle(s.color)
 		nameSt := fgStyle
 		if s.archived {
-			nameSt = common.MutedStyle
+			nameSt = common.MutedStyle // archived: its hours still count
 		}
 		var row strings.Builder
 		row.WriteString(col.Render("■") + " " + nameSt.Render(pad(trunc(s.name, nameW), nameW)) + " ")
@@ -263,23 +265,19 @@ func weekSubjects(subs []subjectWeek, days [7]profile.DayBar, offset, inner, row
 		line := row.String()
 		wk := "–"
 		if s.week > 0 {
-			wk = profile.FormatHours(s.week)
+			wk = profile.FormatHours(s.week) + wkLabel
 		}
 		line += strings.Repeat(" ", max(1, numsAt-lipgloss.Width(line))) +
-			common.AccentStyle.Render(fmt.Sprintf("%*s", weekW, wk)) +
-			common.MutedStyle.Render(fmt.Sprintf("%*s", allW, profile.FormatHours(s.all)))
+			common.AccentStyle.Render(fmt.Sprintf("%*s", hoursW, profile.FormatHours(s.all))) +
+			common.MutedStyle.Render(fmt.Sprintf("%*s", weekW, wk))
 		mod.Body = append(mod.Body, line)
 	}
 	if rest := subs[len(shown):]; len(rest) > 0 {
 		h := 0.0
 		for _, s := range rest {
-			h += s.week
+			h += s.all
 		}
-		more := fmt.Sprintf("  + %d more", len(rest))
-		if h > 0 {
-			more += " · " + profile.FormatHours(h)
-		}
-		mod.Body = append(mod.Body, common.MutedStyle.Render(more))
+		mod.Body = append(mod.Body, common.MutedStyle.Render(fmt.Sprintf("  + %d more · %s", len(rest), profile.FormatHours(h))))
 	}
 	return mod
 }
@@ -313,9 +311,13 @@ func habitLess(a, b string) bool {
 }
 
 func (m Model) loadData() tea.Cmd {
+	needJoined := m.joined.IsZero()
 	return func() tea.Msg {
 		var d dataLoadedMsg
 		var err error
+		if needJoined {
+			d.joined, _ = m.client.JoinedAt()
+		}
 		d.sessions, err = m.client.AllSessionsWithHabits()
 		if err != nil {
 			d.loadErr = "Failed to load stats"

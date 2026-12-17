@@ -158,72 +158,51 @@ type subjectWeek struct {
 	week, all   float64
 }
 
-// weekOf is the week starting monday (a day key): its days as bars stacked
-// by subject, and its subjects: your active ones, and archived ones you
-// studied that week.
+// weekOf is the week starting monday: its days as bars stacked by subject,
+// and every subject in the profile's order (most hours all time first),
+// then active ones never studied.
 func weekOf(ss []api.SessionWithHabit, habits []common.Habit, m mine, monday time.Time) ([7]profile.DayBar, []subjectWeek) {
 	byName := map[string]*subjectWeek{}
 	var order []*subjectWeek
-	add := func(name, color string, archived bool) *subjectWeek {
+	add := func(name, color string, archived bool, all float64) {
 		k := strings.ToLower(name)
-		if s := byName[k]; s != nil {
-			return s
+		if byName[k] != nil {
+			return
 		}
-		s := &subjectWeek{name: name, color: color, archived: archived}
+		s := &subjectWeek{name: name, color: color, archived: archived, all: all}
 		byName[k] = s
 		order = append(order, s)
-		return s
-	}
-	for _, h := range habits {
-		add(h.Name, h.Color, false)
 	}
 	for _, s := range m.profile.Subjects {
-		if sw := byName[strings.ToLower(s.Name)]; sw != nil {
-			sw.all = s.Hours
-		}
+		add(s.Name, s.Color, s.Archived, s.Hours)
+	}
+	for _, h := range habits {
+		add(h.Name, h.Color, false, 0)
 	}
 	active := map[int]common.Habit{}
 	for _, h := range habits {
 		active[h.ID] = h
 	}
 	for _, s := range ss {
-		k := dayOf(s.StartTime)
-		i := int(keyDate(k).Sub(monday).Hours() / 24)
+		i := int(keyDate(dayOf(s.StartTime)).Sub(monday).Hours() / 24)
 		if i < 0 || i > 6 {
 			continue
 		}
-		name, color, archived := s.HabitName, s.HabitColor, true
+		name := s.HabitName
 		if a, ok := active[s.HabitID]; ok {
-			name, color, archived = a.Name, a.Color, false
+			name = a.Name
 		}
-		sw := add(name, color, archived)
-		if archived && sw.all == 0 {
-			for _, p := range m.profile.Subjects {
-				if p.Name == name {
-					sw.all = p.Hours
-				}
-			}
+		if sw := byName[strings.ToLower(name)]; sw != nil {
+			h := float64(s.ActualSecs) / 3600
+			sw.daily[i] += h
+			sw.week += h
 		}
-		h := float64(s.ActualSecs) / 3600
-		sw.daily[i] += h
-		sw.week += h
 	}
-	// Most studied first, in the week and then all time; the bars stack
-	// in the same order, bottom up.
-	sort.SliceStable(order, func(i, j int) bool {
-		a, b := order[i], order[j]
-		if a.week != b.week {
-			return a.week > b.week
-		}
-		if a.all != b.all {
-			return a.all > b.all
-		}
-		return habitLess(a.name, b.name)
-	})
 	var days [7]profile.DayBar
 	for i := range days {
 		d := monday.AddDate(0, 0, i)
 		days[i] = profile.DayBar{Name: d.Format("Mon"), Today: d.Equal(m.today), Future: d.After(m.today)}
+		// Stacked bottom up in the list's order.
 		for _, s := range order {
 			if s.daily[i] > 0 {
 				days[i].Segs = append(days[i].Segs, profile.Seg{Hours: s.daily[i], Style: colorStyle(s.color)})
@@ -235,9 +214,7 @@ func weekOf(ss []api.SessionWithHabit, habits []common.Habit, m mine, monday tim
 	}
 	out := make([]subjectWeek, 0, len(order))
 	for _, s := range order {
-		if !s.archived || s.week > 0 {
-			out = append(out, *s)
-		}
+		out = append(out, *s)
 	}
 	return days, out
 }

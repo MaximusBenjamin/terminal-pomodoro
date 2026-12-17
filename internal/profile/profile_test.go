@@ -170,7 +170,7 @@ func TestHeatmapFillsItsBox(t *testing.T) {
 	if got, want := lipgloss.Width(year.Body[1]), heatW(53)-1; got != want {
 		t.Errorf("heatmap row is %d wide, want %d (a year)", got, want)
 	}
-	if !strings.Contains(year.Note, "past year · first day 3 Mar") {
+	if !strings.Contains(year.Note, "past year · first session 3 Mar") {
 		t.Errorf("a year shows the first day: %q", year.Note)
 	}
 	short := HeatmapModule(p, today, heatW(10))

@@ -112,3 +112,12 @@ func noControl(s string) string {
 		return r
 	}, s)
 }
+
+// JoinedAt is when the signed-in account was made; zero when offline.
+func (c *Client) JoinedAt() (time.Time, error) {
+	if c.local != nil || c.userID == "" {
+		return time.Time{}, nil
+	}
+	p, err := c.UserProfile(c.userID)
+	return p.JoinedAt, err
+}

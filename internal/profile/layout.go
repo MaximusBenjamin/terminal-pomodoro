@@ -41,6 +41,12 @@ func GridFor(w int) Grid {
 	if col := (pw - Gutter) / 2; col-panelPad >= minColInner {
 		return Grid{W: 2*col + Gutter, Col: col, Two: true}
 	}
+	// One column: as wide as three cards of equal width make it, and an
+	// even number of columns narrower, so it stays centred.
+	w0 := pw
+	for pw > 20 && ((pw-2*Gutter)%3 != 0 || (w0-pw)%2 != 0) {
+		pw--
+	}
 	return Grid{W: pw, Col: pw}
 }
 

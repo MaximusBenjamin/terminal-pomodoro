@@ -339,7 +339,7 @@ func HeatmapModule(p api.UserProfile, today time.Time, inner int) Module {
 	}
 	if weeks > history {
 		// Weeks before the first day are dim: the note says where it starts.
-		note += " · first day " + first.Format("2 Jan")
+		note += " · first session " + first.Format("2 Jan")
 	}
 	m.Note = muted.Render(note)
 	legend := muted.Render("less ")
