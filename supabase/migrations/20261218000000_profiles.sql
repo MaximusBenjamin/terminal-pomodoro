@@ -16,7 +16,7 @@
 --      * while a timer runs: since when, and on which subject; while it is
 --        paused: how long it ran, and on which subject.
 --    Hours per subject of everyone are public among signed-in users on
---    purpose (the captain's choice for tpom's small group of friends).
+--    purpose, for tpom's small group of friends.
 --    Never their daily goal, streak settings, time zone, todos or email.
 --    Listed people only: those who finished setup, and the caller.
 

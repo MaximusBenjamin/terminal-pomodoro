@@ -203,7 +203,7 @@ func TestTableFitsEveryWidth(t *testing.T) {
 			t.Errorf("wide table lacks %q:\n%s", s, wide)
 		}
 	}
-	// What the captain asked to remove stays out.
+	// What was removed stays out.
 	for _, s := range []string{"Streak", "M T W T F S S", "Today"} {
 		if strings.Contains(wide, s) {
 			t.Errorf("table still shows %q:\n%s", s, wide)
