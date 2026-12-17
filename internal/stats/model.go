@@ -174,11 +174,11 @@ func (m Model) weekModule(days [7]profile.DayBar, monday time.Time, inner int) p
 		// As Settings calls them: streak leeway days.
 		switch left := s.LeewayRemaining; left {
 		case 0:
-			note = usedStyle.Render("no streak leeway left")
+			note = usedStyle.Render("streak leeway: none left")
 		case 1:
-			note = common.MutedStyle.Render("1 streak leeway day left")
+			note = common.MutedStyle.Render("streak leeway: 1 day left")
 		default:
-			note = common.MutedStyle.Render(fmt.Sprintf("%d streak leeway days left", left))
+			note = common.MutedStyle.Render(fmt.Sprintf("streak leeway: %d days left", left))
 		}
 	}
 	return profile.Module{Title: title, Note: note, Body: profile.WeekChart(days, inner)}
@@ -199,15 +199,11 @@ func colorStyle(hex string) lipgloss.Style {
 	return lipgloss.NewStyle().Foreground(theme.ColorAccent)
 }
 
-// weekSubjects: each subject's days in the week shown (a full mark from
-// five minutes, a low one under that, a dot for none), then its hours all
+// weekSubjects: each subject's days in the week shown (■ from five
+// minutes, ▪ under that, a dot for none), then its hours all
 // time and in that week, in at most rows lines.
 func weekSubjects(subs []subjectWeek, days [7]profile.DayBar, offset, inner, rows int) profile.Module {
-	note := "this week"
-	if offset != 0 {
-		note = "that week"
-	}
-	mod := profile.Module{Title: "Subjects", Note: common.MutedStyle.Render(note)}
+	mod := profile.Module{Title: "Subjects"}
 	if len(subs) == 0 {
 		mod.Body = []string{common.MutedStyle.Render("No subjects yet.")}
 		return mod
@@ -221,7 +217,7 @@ func weekSubjects(subs []subjectWeek, days [7]profile.DayBar, offset, inner, row
 	// to four columns and a space.
 	nameW = max(4, min(nameW, 16, inner-(2+1+7*3-1+1+hoursW+weekW)))
 	avail := inner - (2 + nameW + 1 + 1 + hoursW + weekW)
-	cell := max(2, min(4, (avail+1)/7-1))
+	cell := max(2, min(4, (avail+1)/7-1)) // a mark and room after it
 	numsAt := inner - hoursW - weekW
 
 	var b strings.Builder
@@ -259,9 +255,9 @@ func weekSubjects(subs []subjectWeek, days [7]profile.DayBar, offset, inner, row
 			case days[i].Future:
 				row.WriteString(strings.Repeat(" ", cell))
 			case h >= threshold:
-				row.WriteString(col.Render(strings.Repeat("▄", cell)))
+				row.WriteString(col.Render(pad("■", cell)))
 			case h > 0:
-				row.WriteString(col.Render(strings.Repeat("▁", cell)))
+				row.WriteString(col.Render(pad("▪", cell)))
 			default:
 				row.WriteString(futureStyle.Render(pad("·", cell)))
 			}

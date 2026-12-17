@@ -440,11 +440,11 @@ func BadgesModule(p api.UserProfile, today time.Time, inner, rows int) Module {
 	return m
 }
 
-// SubjectsModule: hours per subject, all time: a bar for its share of all
-// hours, the hours, the share, and this week's hours when there is room;
-// at most rows lines.
+// SubjectsModule: hours per subject under headed columns: a bar for its
+// share of all hours, its hours all time, the share, and this week's hours
+// when there is room; at most rows lines, the heading included.
 func SubjectsModule(p api.UserProfile, inner, rows int) Module {
-	m := Module{Title: "Subjects", Note: muted.Render("all time")}
+	m := Module{Title: "Subjects"}
 	if len(p.Subjects) == 0 {
 		m.Body = []string{muted.Render("No sessions yet.")}
 		return m
@@ -454,10 +454,10 @@ func SubjectsModule(p api.UserProfile, inner, rows int) Module {
 		total += s.Hours
 	}
 	shown := p.Subjects
-	if len(shown) > rows {
-		shown = shown[:rows-1]
+	if len(shown) > rows-1 {
+		shown = shown[:rows-2]
 	}
-	m.Body = subjectRows(shown, total, inner, true)
+	m.Body = subjectRows(shown, total, inner)
 	if rest := p.Subjects[len(shown):]; len(rest) > 0 {
 		h := 0.0
 		for _, s := range rest {
@@ -468,26 +468,30 @@ func SubjectsModule(p api.UserProfile, inner, rows int) Module {
 	return m
 }
 
-// subjectRows draws one line per subject in w columns. With weekCol, this
+// subjectRows draws a heading and one line per subject in w columns; this
 // week's hours follow when they fit.
-func subjectRows(subs []api.ProfileSubject, total float64, w int, weekCol bool) []string {
+func subjectRows(subs []api.ProfileSubject, total float64, w int) []string {
 	nameW := 4
 	for _, s := range subs {
 		nameW = max(nameW, lipgloss.Width(clean(s.Name)))
 	}
-	const hoursW, shareW = 6, 5
+	const hoursW, shareW = 9, 6
 	// Names take what a bar of 6 leaves, up to 16.
-	nameW = min(nameW, 16, max(6, w-(2+1+hoursW+shareW+1+6)))
+	nameW = min(nameW, 16, max(6, w-(2+1+6+1+hoursW+shareW)))
 	weekW := 0
-	if weekCol && w >= 2+nameW+1+12+hoursW+shareW+10 {
-		weekW = 10
+	if w >= 2+nameW+1+10+hoursW+shareW+7 {
+		weekW = 7
 	}
 	// The bar takes the rest, so every row ends at the right edge.
-	barW := w - (2 + nameW + 1 + hoursW + shareW + weekW + 1)
-	if barW < 4 {
+	barW := w - (2 + nameW + 1 + hoursW + shareW + weekW)
+	if barW < 5 {
 		barW = 0
 	}
-	var lines []string
+	head := strings.Repeat(" ", w-hoursW-shareW-weekW) + fmt.Sprintf("%*s%*s", hoursW, "all time", shareW, "share")
+	if weekW > 0 {
+		head += fmt.Sprintf("%*s", weekW, "week")
+	}
+	lines := []string{muted.Render(head)}
 	for _, s := range subs {
 		col := lipgloss.NewStyle().Foreground(colorOf(s.Color))
 		nameSt := fgStyle
@@ -500,14 +504,17 @@ func subjectRows(subs []api.ProfileSubject, total float64, w int, weekCol bool) 
 			share = s.Hours / total
 		}
 		if barW > 0 {
-			line += " " + hbar(share, 1, barW, col)
+			line += " " + hbar(share, 1, barW-1, col)
+		} else {
+			line += " "
 		}
+		line = pad(line, w-hoursW-shareW-weekW)
 		line += common.AccentStyle.Render(fmt.Sprintf("%*s", hoursW, FormatHours(s.Hours))) +
 			muted.Render(fmt.Sprintf("%*s", shareW, fmt.Sprintf("%d%%", int(math.Round(share*100)))))
 		if weekW > 0 {
 			wk := "–"
 			if s.WeekHours > 0 {
-				wk = FormatHours(s.WeekHours) + " wk"
+				wk = FormatHours(s.WeekHours)
 			}
 			line += muted.Render(fmt.Sprintf("%*s", weekW, wk))
 		}

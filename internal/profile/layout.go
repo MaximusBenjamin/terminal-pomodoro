@@ -184,11 +184,19 @@ func Frame(head, body, foot []string, w, h, scroll int) (string, int) {
 	shown := body
 	if len(body) > room {
 		shown = append([]string(nil), body[scroll:scroll+room]...)
+		// The hints keep a blank line from the page, whatever line the
+		// window cuts at.
 		if scroll > 0 {
 			shown[0] = muted.Render("▲ more above: ↑ or k")
+			if room > 6 {
+				shown[1] = ""
+			}
 		}
 		if scroll < maxScroll && room > 1 {
 			shown[len(shown)-1] = muted.Render("▼ more below: ↓ or j")
+			if room > 6 {
+				shown[len(shown)-2] = ""
+			}
 		}
 	}
 	lines := append(append(append([]string{}, head...), shown...), foot...)
