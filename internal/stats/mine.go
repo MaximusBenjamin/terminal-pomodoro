@@ -138,11 +138,14 @@ func longestStreak(daily map[string]int, minMinutes, leeway int, first, today ti
 		}
 		y, w := d.ISOWeek()
 		wk := fmt.Sprintf("%d-W%02d", y, w)
-		if run > 0 && used[wk] < leeway {
+		if used[wk] < leeway {
 			used[wk]++
 			continue
 		}
+		// The run ends, and the next one starts with all its leeway, as
+		// the server works it out for profiles.
 		run = 0
+		used = map[string]int{}
 	}
 	return best
 }

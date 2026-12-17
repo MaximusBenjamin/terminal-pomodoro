@@ -130,7 +130,8 @@ func (g Grid) Cards(cs []Card) []string {
 	case (g.W-(n-1)*Gutter)/n >= minW:
 		return cardRow(cs, g.W)
 	case n > 3 && (g.W-2*Gutter)/3 >= minW:
-		return join(cardRow(cs[:3], g.W), cardRow(cs[3:], g.W))
+		// Three and three, the second row right under the first.
+		return append(cardRow(cs[:3], g.W), cardRow(cs[3:], g.W)...)
 	}
 	var pieces []string
 	for _, c := range cs {

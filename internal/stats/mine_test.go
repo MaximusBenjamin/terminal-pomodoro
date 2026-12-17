@@ -120,7 +120,7 @@ func TestStatsLooksLikeAProfile(t *testing.T) {
 	for _, w := range []int{74, 114, 164} {
 		out := loaded(w, 200).View()
 		for _, s := range []string{"Alex", "Lv ", "all time", "today", "this week", "streak", "longest", "best day",
-			"This week", "leeway", "Subjects", "maths", "Activity", "Badges", "Recent sessions", "←/→ week"} {
+			"This week", "leeway day left", "Subjects", "maths", "Activity", "Badges", "Recent sessions", "←/→ previous/next week"} {
 			if !strings.Contains(out, s) {
 				t.Errorf("width %d: stats lack %q:\n%s", w, s, out)
 			}

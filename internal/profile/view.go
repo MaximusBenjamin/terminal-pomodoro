@@ -187,16 +187,7 @@ func ProfileCards(p api.UserProfile, today time.Time) []Card {
 	}
 }
 
-// StreakNote is "27-day streak", or "no streak".
-func StreakNote(days int) string {
-	if days > 0 {
-		return fireStyle.Render(fmt.Sprintf("%d-day streak", days))
-	}
-	return muted.Render("no streak")
-}
-
-// WeekModule: this week, Monday to Sunday, today highlighted, with the
-// week's hours and the streak in the title.
+// WeekModule: this week, Monday to Sunday, today highlighted.
 func WeekModule(p api.UserProfile, today time.Time, inner int) Module {
 	mon := mondayOf(today)
 	var days [7]DayBar
@@ -209,11 +200,8 @@ func WeekModule(p api.UserProfile, today time.Time, inner int) Module {
 		days[i] = DayBar{Name: d.Format("Mon"), Today: d.Equal(today), Future: d.After(today),
 			Segs: []Seg{{p.Days[d.Format(DayKey)], st}}}
 	}
-	return Module{
-		Title: "This week",
-		Note:  common.AccentStyle.Render(FormatHours(WeekHours(p, today))) + muted.Render(" · ") + StreakNote(p.CurrentStreak),
-		Body:  WeekChart(days, inner),
-	}
+	// The week's hours and the streak are on the cards above.
+	return Module{Title: "This week", Body: WeekChart(days, inner)}
 }
 
 // DayBar is one day of the week chart: its hours, by subject or as one.
@@ -345,9 +333,13 @@ func HeatmapModule(p api.UserProfile, today time.Time, inner int) Module {
 		levels[i] = lipgloss.NewStyle().Foreground(c)
 	}
 
-	note := "since " + first.Format("2 Jan 2006")
-	if weeks < history {
-		note = fmt.Sprintf("last %d weeks", weeks)
+	note := fmt.Sprintf("last %d weeks", weeks)
+	if weeks >= 52 {
+		note = "past year"
+	}
+	if weeks > history {
+		// Weeks before the first day are dim: the note says where it starts.
+		note += " · first day " + first.Format("2 Jan")
 	}
 	m.Note = muted.Render(note)
 	legend := muted.Render("less ")
@@ -388,7 +380,7 @@ func HeatmapModule(p api.UserProfile, today time.Time, inner int) Module {
 		for c := 0; c < weeks; c++ {
 			day := start.AddDate(0, 0, c*7+d)
 			switch h := p.Days[day.Format(DayKey)]; {
-			case day.After(today):
+			case day.After(today) || day.Before(first):
 				b.WriteString(futureStyle.Render("□") + " ")
 			case h <= 0:
 				b.WriteString(levels[0].Render("□") + " ")

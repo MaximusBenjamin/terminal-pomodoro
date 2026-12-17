@@ -130,7 +130,7 @@ func (m Model) render() (string, int) {
 		g.Pair(m.weekModule(days, monday, g.Inner()), weekSubjects(subs, days, m.weekOffset, g.Inner(), profile.Rows)),
 		g.Full(profile.HeatmapModule(p, today, g.FullInner())),
 		g.Pair(profile.BadgesModule(p, today, g.Inner(), profile.Rows), profile.RecentModule(p, today, g.Inner(), profile.Rows)))
-	keys := help("←/→", "week")
+	keys := help("←/→", "previous/next week")
 	if m.weekOffset != 0 {
 		keys += "   " + help("0", "this week")
 	}
@@ -142,8 +142,8 @@ func (m Model) render() (string, int) {
 	return profile.Frame(head, body, foot, m.width, m.height, m.scroll)
 }
 
-// weekModule is the week shown: bars stacked by subject, the week's hours,
-// and for this week the streak and the leeway left.
+// weekModule is the week shown: bars stacked by subject; for this week
+// the leeway left, for another its hours.
 func (m Model) weekModule(days [7]profile.DayBar, monday time.Time, inner int) profile.Module {
 	total := 0.0
 	for _, d := range days {
@@ -159,19 +159,19 @@ func (m Model) weekModule(days [7]profile.DayBar, monday time.Time, inner int) p
 	default:
 		title = "Week of " + monday.Format("2 Jan 2006")
 	}
-	note := common.AccentStyle.Render(profile.FormatHours(total))
-	if m.weekOffset == 0 {
-		note += common.MutedStyle.Render(" · ") + profile.StreakNote(m.mine.streak.CurrentStreak)
-		if s := m.mine.streak; s.LeewayPerWeek > 0 {
-			var pips []string
-			for i := 0; i < s.LeewayPerWeek; i++ {
-				if i < s.LeewayUsedWeek {
-					pips = append(pips, usedStyle.Render("●"))
-				} else {
-					pips = append(pips, freeStyle.Render("○"))
-				}
-			}
-			note += common.MutedStyle.Render(" · leeway ") + strings.Join(pips, "")
+	// This week's hours and the streak are on the cards above; another
+	// week's hours are not.
+	note := ""
+	if m.weekOffset != 0 {
+		note = common.AccentStyle.Render(profile.FormatHours(total))
+	} else if s := m.mine.streak; s.LeewayPerWeek > 0 {
+		switch left := s.LeewayRemaining; left {
+		case 0:
+			note = usedStyle.Render("no leeway day left")
+		case 1:
+			note = freeStyle.Render("1 leeway day left")
+		default:
+			note = freeStyle.Render(fmt.Sprintf("%d leeway days left", left))
 		}
 	}
 	return profile.Module{Title: title, Note: note, Body: profile.WeekChart(days, inner)}
