@@ -27,10 +27,10 @@ var (
 	// The profile's week bars: grey, today brighter.
 	pastBarStyle  = lipgloss.NewStyle().Foreground(theme.ColorMuted)
 	todayBarStyle = lipgloss.NewStyle().Foreground(theme.ColorFg)
-	titleStyle  = common.TitleStyle
-	muted       = common.MutedStyle
-	futureStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#2a2b3d"))
-	tierStyles  = []lipgloss.Style{
+	titleStyle    = common.TitleStyle
+	muted         = common.MutedStyle
+	futureStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("#2a2b3d"))
+	tierStyles    = []lipgloss.Style{
 		lipgloss.NewStyle().Foreground(theme.ColorOrange),
 		lipgloss.NewStyle().Foreground(theme.ColorCyan),
 		lipgloss.NewStyle().Foreground(theme.ColorWarning).Bold(true),

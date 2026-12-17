@@ -18,7 +18,7 @@ A minimalist pomodoro timer for the terminal, built with Go. Lazygit-style TUI w
 - **Todo** - Daily plain-text todo list that resets at the 4 AM day boundary; past days are kept and navigable read-only
 - **Habits** - Track time across your own subjects; archiving a habit keeps its hours
 - **Board** - Everyone using tpom ranked by hours this week and all time, with who is studying right now; open anyone's profile
-- **Stats** - Year-long heatmap, weekly per-category bar chart, today/week/all-time totals
+- **Stats** - Your own profile, laid out like everyone's on the Board: level, totals, streak, the week by subject (page back with ←/→), a year-long heatmap, badges and latest sessions; works offline too
 - **Log** - View, add, edit, and delete sessions with natural language input
 - **Cloud Sync** - Supabase backend with real-time sync across devices
 - **iOS App** - Companion app with WidgetKit widgets for home screen
@@ -59,7 +59,7 @@ The first time, tpom asks whether to sign in, create an account or use it offlin
 
 ### The board
 
-Everyone with a tpom account is on one **Board**, ranked by hours this week and all time, and has a **profile** that every signed-in user can open: hours per day (a heatmap since their first day), hours per subject, streak, when they study, their latest sessions, and what they are studying right now. Daily goals stay private. (tpom is meant for a few friends; there are no groups.)
+Everyone with a tpom account is on one **Board**, ranked by hours this week and all time, and has a **profile** that every signed-in user can open: hours per day (a heatmap since their first day), hours per subject, streak, badges, their latest sessions, and what they are studying right now. Daily goals stay private. (tpom is meant for a few friends; there are no groups.)
 
 To sign out, press `o` in Settings, or:
 
@@ -132,7 +132,7 @@ Past days are read-only.
 
 A green dot marks who is studying now. Bars compare each person with the leader.
 
-In a profile: `Esc` goes back, `←` / `→` open the previous / next person, `↑` / `↓` scroll, `p` opens yours. A profile shows a level (from total hours), total, today, this week (per day), streak and longest streak, best day, hours per subject, a heatmap since the first day studied, badges, the hours of the day they usually study, and their latest sessions on their own clock. A running or paused timer shows at the top.
+In a profile: `Esc` goes back, `←` / `→` open the previous / next person, `↑` / `↓` scroll, `p` opens yours. A profile shows a level (from total hours), total, today, this week (per day), streak and longest streak, best day, hours per subject, a heatmap of the past year, badges with the next ones to reach, and their latest sessions on their own clock. A running or paused timer shows at the top.
 
 ### Habits
 
