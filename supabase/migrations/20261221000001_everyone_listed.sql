@@ -24,6 +24,9 @@
 create or replace function public.make_public_handle(name text, uid uuid)
 returns text
 language plpgsql
+-- Definer: the uniqueness check must see everyone's handles, but row-level
+-- security lets a signed-in user see only their own row.
+security definer
 set search_path = ''
 as $$
 declare
@@ -76,6 +79,7 @@ end $$;
 create or replace function public.user_settings_set_handle()
 returns trigger
 language plpgsql
+security definer
 set search_path = ''
 as $$
 begin
@@ -90,6 +94,12 @@ revoke execute on function public.user_settings_set_handle() from public, anon, 
 create trigger user_settings_set_handle
   before insert or update on public.user_settings
   for each row execute function public.user_settings_set_handle();
+
+-- "board" is the website's leaderboard page: nobody may take it as a handle,
+-- not even by writing their own row.
+alter table public.user_settings
+  add constraint user_settings_handle_not_reserved
+    check (public_handle is distinct from 'board');
 
 -- 4) The handle lookup and the "is public" check no longer ask for a flag.
 create or replace function public.is_user_public(uid uuid)

@@ -69,4 +69,26 @@ begin
   end if;
 end $$;
 
+-- Signed in, under row-level security (the user sees only their own row),
+-- finishing setup with a name somebody else has still gets a free handle.
+insert into auth.users (id, email) values ('00000000-0000-0000-0000-0000000000aa', 'rls@example.com');
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000aa', true);
+set local role authenticated;
+update public.user_settings set display_name = 'Hiroki', setup_done = true
+where user_id = '00000000-0000-0000-0000-0000000000aa';
+reset role;
+do $$
+begin
+  if (select public_handle from public.user_settings where user_id = '00000000-0000-0000-0000-0000000000aa')
+     is distinct from 'hiroki-4' then
+    raise exception 'RLS user got %', (select public_handle from public.user_settings where user_id = '00000000-0000-0000-0000-0000000000aa');
+  end if;
+  -- Nobody can write the reserved handle themselves.
+  begin
+    update public.user_settings set public_handle = 'board' where user_id = '00000000-0000-0000-0000-0000000000aa';
+    raise exception 'board accepted as a handle';
+  exception when check_violation then null;
+  end;
+end $$;
+
 rollback;
