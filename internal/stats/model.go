@@ -144,18 +144,34 @@ func (m Model) render() (string, int) {
 	}
 	// The heatmap stays in view when it can: the by-subject card gets
 	// denser, a level at a time, until the page down to the heatmap fits.
-	var top, body []string
-	for level := 0; level <= lastLevel; level++ {
-		top = profile.Join(g.Headlines(profile.ProfileHeadlines(p, today)),
-			g.Pair(m.weekModule(days, monday, g.Inner()), weekSubjects(subs, m.weekOffset, g.Inner(), level)),
+	subjectCard := func(level int) []string {
+		return g.Pair(m.weekModule(days, monday, g.Inner()), weekSubjects(subs, m.weekOffset, g.Inner(), level))
+	}
+	page := func(level int) (top, body []string) {
+		top = profile.Join(g.Headlines(profile.ProfileHeadlines(p, today)), subjectCard(level),
 			g.Full(profile.HeatmapModule(p, today, g.FullInner())))
-		// Two lines more: the "more below" hint takes the blank line after
-		// the heatmap and one of the next.
-		if len(head)+len(top)+2+len(foot) <= m.height {
+		return top, profile.Join(top, g.Pair(profile.BadgesModule(p, today, g.Inner(), profile.Rows), profile.RecentModule(p, today, g.Inner(), profile.Rows)))
+	}
+	// Best, the whole page fits, no hint to scroll; else the heatmap does,
+	// with two lines to spare, as the "more below" hint takes the blank
+	// line under it and one of the next; else the densest card.
+	body := []string(nil)
+	chosen := lastLevel
+	for level := 0; level <= lastLevel; level++ {
+		if _, b := page(level); len(head)+len(b)+len(foot) <= m.height {
+			chosen = level
 			break
 		}
 	}
-	body = profile.Join(top, g.Pair(profile.BadgesModule(p, today, g.Inner(), profile.Rows), profile.RecentModule(p, today, g.Inner(), profile.Rows)))
+	if _, b := page(chosen); len(head)+len(b)+len(foot) > m.height {
+		for level := 0; level <= lastLevel; level++ {
+			if top, _ := page(level); len(head)+len(top)+2+len(foot) <= m.height {
+				chosen = level
+				break
+			}
+		}
+	}
+	_, body = page(chosen)
 	return profile.Frame(head, body, foot, m.width, m.height, m.scroll)
 }
 
@@ -255,10 +271,13 @@ func barHalves(frac float64, w int) int {
 }
 
 // lastLevel is the densest the by-subject card gets. Level 0 is the card
-// with room between subjects; 1 closes the gaps; 2 drops the line of
-// today and all time, all time moving up beside the name; 3 also drops the
-// thin bar and the legend line.
-const lastLevel = 3
+// with room between subjects; 1 closes the gaps; 2 is one short line per
+// subject with an inline bar for this week and one for all time (on a
+// narrow card, three lines with all time beside the name).
+const lastLevel = 2
+
+// oneLineMin is the narrowest a card gets for subjects on one line each.
+const oneLineMin = 44
 
 // maxSubjects is how many subjects the block shows before "+ n more".
 const maxSubjects = 5
@@ -295,6 +314,10 @@ func weekSubjects(subs []subjectWeek, offset, inner, level int) profile.Module {
 	}
 	mod.Right = common.AccentStyle.Render(label + " " + fmtHM(weekTotal))
 
+	if level >= 2 && inner >= oneLineMin {
+		mod.Body = oneLine(shown, subs[len(shown):], topWeek, topAll, inner)
+		return mod
+	}
 	barW := max(4, inner-2)
 	for i, s := range shown {
 		col := colorStyle(s.color)
@@ -307,7 +330,7 @@ func weekSubjects(subs []subjectWeek, offset, inner, level int) profile.Module {
 		allTime := "all time " + fmtHM(s.all)
 		name := nameSt.Render(trunc(s.name, nameW))
 		if level >= 2 {
-			// All time beside the name, dim, when it fits.
+			// A narrow card: all time beside the name, dim, when it fits.
 			if room := nameW - lipgloss.Width(trunc(s.name, nameW)) - 2; room >= lipgloss.Width(allTime) {
 				name += "  " + common.MutedStyle.Render(allTime)
 			}
@@ -335,7 +358,7 @@ func weekSubjects(subs []subjectWeek, offset, inner, level int) profile.Module {
 			gap := max(1, inner-2-lipgloss.Width(left)-lipgloss.Width(right))
 			mod.Body = append(mod.Body, "  "+common.MutedStyle.Render(left+strings.Repeat(" ", gap)+right))
 		}
-		if level < 3 {
+		{
 			mod.Body = append(mod.Body, "  "+thinBar(frac(s.all, topAll), barW, col))
 		}
 		if level == 0 && i < len(shown)-1 {
@@ -357,13 +380,57 @@ func weekSubjects(subs []subjectWeek, offset, inner, level int) profile.Module {
 	if inner < lipgloss.Width(legend) {
 		legend = "thick: week · thin: all time"
 	}
-	if level < 3 {
+	if level < 2 {
 		if level == 0 {
 			mod.Body = append(mod.Body, "")
 		}
 		mod.Body = append(mod.Body, common.MutedStyle.Render(trunc(legend, inner)))
 	}
 	return mod
+}
+
+// oneLine is the card with a line a subject, under a heading that names
+// the columns: "■ name  <thick bar> week   <thin bar> all time". The week
+// is bold, all time dim; the rest of the subjects are one more line.
+func oneLine(shown, rest []subjectWeek, topWeek, topAll float64, inner int) []string {
+	const numW = 8
+	nameW := 4
+	for _, s := range shown {
+		nameW = max(nameW, lipgloss.Width(s.name))
+	}
+	// 2 for the square, a space after the name, the two numbers, a space
+	// before each bar but the first, and two spaces between the halves.
+	fixed := 2 + 1 + 1 + numW + 2 + 1 + numW
+	nameW = min(nameW, 12, inner-fixed-8)
+	bars := inner - fixed - nameW
+	thickW, thinW := (bars+1)/2, bars/2
+	frac := func(h, top float64) float64 {
+		if top <= 0 {
+			return 0
+		}
+		return h / top
+	}
+	head := strings.Repeat(" ", 2+nameW+1) + pad("this week", thickW+1+numW+2) + "all time"
+	out := []string{common.MutedStyle.Render(head)}
+	for _, s := range shown {
+		col := colorStyle(s.color)
+		nameSt := fgStyle
+		if s.archived {
+			nameSt = common.MutedStyle
+		}
+		out = append(out, col.Render("■")+" "+pad(nameSt.Render(trunc(s.name, nameW)), nameW)+" "+
+			thickBar(frac(s.week, topWeek), thickW, col)+" "+boldFg.Render(fmt.Sprintf("%*s", numW, fmtHM(s.week)))+"  "+
+			thinBar(frac(s.all, topAll), thinW, col)+" "+common.MutedStyle.Render(fmt.Sprintf("%*s", numW, fmtHM(s.all))))
+	}
+	if len(rest) > 0 {
+		week, all := 0.0, 0.0
+		for _, s := range rest {
+			week += s.week
+			all += s.all
+		}
+		out = append(out, common.MutedStyle.Render(trunc(fmt.Sprintf("+ %d more · %s this week · %s all time", len(rest), fmtHM(week), fmtHM(all)), inner)))
+	}
+	return out
 }
 
 func help(key, desc string) string {

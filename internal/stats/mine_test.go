@@ -295,13 +295,46 @@ func lastBoxClosed(out, title string) bool {
 	return false
 }
 
-func TestHeatmapOnScreenAtTheCaptainsTerminal(t *testing.T) {
+func TestWholeTabOnScreenAtTheCaptainsTerminal(t *testing.T) {
 	out := plain(loaded(158, 47).View())
-	if !strings.Contains(out, "By subject") || !lastBoxClosed(out, "Activity") {
-		t.Fatalf("158x47 does not show the whole heatmap:\n%s", out)
+	if !strings.Contains(out, "By subject") {
+		t.Fatalf("no by-subject card:\n%s", out)
+	}
+	// The heatmap's bottom border, and the page after it, are on screen,
+	// with nothing to scroll to.
+	for _, title := range []string{"Activity", "Badges", "Recent sessions"} {
+		if !lastBoxClosed(out, title) {
+			t.Errorf("158x47: %q is not whole on screen:\n%s", title, out)
+		}
+	}
+	for _, hint := range []string{"more below", "more above"} {
+		if strings.Contains(out, hint) {
+			t.Errorf("158x47 shows a scroll hint (%q):\n%s", hint, out)
+		}
 	}
 	if lines := strings.Split(out, "\n"); len(lines) != 47 {
 		t.Errorf("%d lines", len(lines))
+	}
+}
+
+func TestOneLineASubject(t *testing.T) {
+	ss, habits := sampleData()
+	m := buildMine(ss, habits, "Alex", 0, 1, statsNow)
+	_, subs := weekOf(ss, habits, m, m.today.AddDate(0, 0, -2))
+	body := weekSubjects(subs, 0, 51, 2).Body
+	if len(body) != 1+len(subs) {
+		t.Fatalf("%d lines for %d subjects", len(body), len(subs))
+	}
+	text := plain(strings.Join(body, "\n"))
+	for _, s := range []string{"this week", "all time", "maths", "3h 30m", "5h 30m", "physics", "1h 30m", "latin", "4h 35m"} {
+		if !strings.Contains(text, s) {
+			t.Errorf("lacks %q:\n%s", s, text)
+		}
+	}
+	for _, l := range body {
+		if w := lipgloss.Width(l); w > 51 {
+			t.Errorf("%q is %d wide", l, w)
+		}
 	}
 }
 
