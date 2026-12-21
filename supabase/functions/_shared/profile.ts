@@ -2,8 +2,7 @@
 // dependency-free so tests run it without Deno or a database; index.ts only
 // wires it to Supabase.
 //
-// PRIVACY: a profile consents (is_public) to subject names and totals, nothing
-// else. The reply is assembled field by field from the computed numbers below;
+// PRIVACY: a profile shows subject names and totals, nothing else. The reply is assembled field by field from the computed numbers below;
 // no row (session, todo, note, setting) is ever spread into it. The time zone,
 // raw sessions and their start/end times never appear. profile.test.ts pins
 // the exact key set.

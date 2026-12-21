@@ -108,7 +108,7 @@ The script makes one plain `GET` to the stats endpoint,
 `https://dqnvsgtksqhbrmqchlds.supabase.co/functions/v1/stats?handle=maximus`
 (the Supabase Edge Function `stats`, the same one the web dashboard and the
 knowledge hub read). No key is stored on the phone: the endpoint only answers
-for profiles that opted into public sharing (`user_settings.is_public`), and it
+for members who finished setup, and it
 is read-only.
 
 The last good response is cached in Scriptable's local documents folder. When

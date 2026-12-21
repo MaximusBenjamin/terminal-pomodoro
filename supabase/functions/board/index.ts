@@ -4,8 +4,8 @@
 //   GET /functions/v1/board  ->  CORS-open JSON, shape in web/README.md
 //
 // Reads the database at request time through public_leaderboard() (migration
-// 20261221000000_public_leaderboard.sql), which lists only people who turned
-// on user_settings.on_public_board, so the website and every widget read the
+// 20261221000000_public_leaderboard.sql), which lists everyone who finished
+// setup (migration 20261221000001_everyone_listed.sql), so the website and every widget read the
 // same source with no hop between them. Replies may be cached for 5 seconds.
 // Requires verify_jwt = false (supabase/config.toml): plain GETs, no key.
 

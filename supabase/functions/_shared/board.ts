@@ -8,7 +8,7 @@
 // Framework-free: the endpoint uses it to build its reply, the /board page to
 // re-rank with running timers between polls, and widgets may copy it.
 
-/** One row as public_leaderboard() returns it (only opted-in people). */
+/** One row as public_leaderboard() returns it (everyone who finished setup). */
 export interface BoardRow {
 	display_name: string;
 	handle: string | null;

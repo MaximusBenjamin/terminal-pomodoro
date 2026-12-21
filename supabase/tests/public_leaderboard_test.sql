@@ -1,6 +1,6 @@
--- Tests for public_leaderboard() (20261221000000_public_leaderboard.sql):
--- who is listed (the privacy filter), what is shown of them, and who may
--- call it. Run by run-sql-tests.sh in a throwaway container; everything
+-- Tests for public_leaderboard() (20261221000000_public_leaderboard.sql, as
+-- changed by 20261221000001_everyone_listed.sql): who is listed (everyone who
+-- finished setup, nobody else), what is shown of them, and who may call it. Run by run-sql-tests.sh in a throwaway container; everything
 -- happens in one transaction that is rolled back.
 
 begin;
@@ -10,27 +10,23 @@ alter table public.sessions disable trigger sessions_check_time;
 
 create temp table t_people (key text primary key, id uuid not null, tz text not null) on commit drop;
 insert into t_people values
-  ('alice', gen_random_uuid(), 'America/Los_Angeles'), -- listed, no public page
-  ('bob',   gen_random_uuid(), 'Europe/Amsterdam'),    -- public page, NOT on the board
-  ('carol', gen_random_uuid(), 'Europe/Amsterdam'),    -- on the board, setup not done
-  ('dave',  gen_random_uuid(), 'Asia/Tokyo'),          -- listed, public page, studying now
+  ('alice', gen_random_uuid(), 'America/Los_Angeles'), -- listed
+  ('bob',   gen_random_uuid(), 'Europe/Amsterdam'),    -- listed, studying now
+  ('carol', gen_random_uuid(), 'Europe/Amsterdam'),    -- setup not done: never listed
+  ('dave',  gen_random_uuid(), 'Asia/Tokyo'),          -- listed, studying now
   ('erin',  gen_random_uuid(), 'Europe/Amsterdam'),    -- listed, crashed client (stale status)
-  ('frank', gen_random_uuid(), 'Europe/Amsterdam');    -- default settings: never opted in
+  ('frank', gen_random_uuid(), 'Europe/Amsterdam');    -- default settings: setup not done
 
 insert into auth.users (id, email, created_at)
 select id, key || '@example.com', now() - interval '30 days' + (row_number() over (order by key)) * interval '1 hour'
 from t_people;
 
 update public.user_settings s
-set display_name    = initcap(p.key),
-    timezone        = p.tz,
-    setup_done      = p.key <> 'carol',
-    on_public_board = p.key in ('alice', 'carol', 'dave', 'erin'),
-    is_public       = p.key in ('bob', 'dave'),
-    public_handle   = case when p.key in ('bob', 'dave') then p.key
-                           when p.key = 'alice' then 'alice-private' end
+set display_name = initcap(p.key),
+    timezone     = p.tz,
+    setup_done   = p.key not in ('carol', 'frank')
 from t_people p
-where s.user_id = p.id;
+where s.user_id = p.id and p.key <> 'frank';
 
 insert into public.habits (user_id, name)
 select id, 'secret-subject-' || key from t_people;
@@ -57,34 +53,40 @@ set studying_since = now() - interval '25 minutes',
 from t_people p
 where ls.user_id = p.id and p.key in ('bob', 'dave', 'erin');
 
--- 1. Only people who opted in AND finished setup are listed.
+-- 1. Everyone who finished setup is listed; half-made accounts never are.
 do $$
 declare names text[];
 begin
   select array_agg(display_name order by display_name) into names from public.public_leaderboard();
-  if names is distinct from array['Alice', 'Dave', 'Erin'] then
-    raise exception 'listed %, want {Alice,Dave,Erin}', names;
+  if names is distinct from array['Alice', 'Bob', 'Dave', 'Erin'] then
+    raise exception 'listed %, want {Alice,Bob,Dave,Erin}', names;
   end if;
 end $$;
 
--- 2. Turning the flag off takes you off the board at once.
-update public.user_settings set on_public_board = false
-where user_id = (select id from t_people where key = 'alice');
+-- 2. Finishing setup lists you at once, with no flag to set.
+update public.user_settings set display_name = 'Frank', setup_done = true
+where user_id = (select id from t_people where key = 'frank');
 do $$
 begin
-  if exists (select 1 from public.public_leaderboard() where display_name = 'Alice') then
-    raise exception 'Alice is still listed after opting out';
+  if not exists (select 1 from public.public_leaderboard() where display_name = 'Frank') then
+    raise exception 'Frank finished setup but is not listed';
   end if;
 end $$;
-update public.user_settings set on_public_board = true
-where user_id = (select id from t_people where key = 'alice');
+update public.user_settings set setup_done = false
+where user_id = (select id from t_people where key = 'frank');
+do $$
+begin
+  if exists (select 1 from public.public_leaderboard() where display_name = 'Frank') then
+    raise exception 'Frank is listed without finished setup';
+  end if;
+end $$;
 
--- 3. The handle only when the public page is on; hours, days, streak.
+-- 3. Everyone listed has a handle; hours, days, streak.
 do $$
 declare r record;
 begin
   select * into r from public.public_leaderboard() where display_name = 'Alice';
-  if r.handle is not null then raise exception 'Alice handle %, want null (is_public off)', r.handle; end if;
+  if r.handle is distinct from 'alice' then raise exception 'Alice handle %, want alice', r.handle; end if;
   if r.total_hours <> 6 then raise exception 'Alice total %, want 6', r.total_hours; end if;
   if r.today_key <> ((now() at time zone 'America/Los_Angeles') - interval '4 hours')::date then
     raise exception 'Alice today_key % is not her own 4:00 day', r.today_key;
@@ -134,27 +136,18 @@ begin
   if not has_function_privilege('service_role', 'public.public_leaderboard()', 'execute') then
     raise exception 'service_role cannot call public_leaderboard';
   end if;
-  if has_column_privilege('anon', 'public.user_settings', 'on_public_board', 'select') then
-    raise exception 'anon can read on_public_board';
+  if has_table_privilege('anon', 'public.user_settings', 'select') then
+    raise exception 'anon can read user_settings';
   end if;
 end $$;
 
--- 6. A signed-in user can turn their own flag on, and nobody else's.
-do $$ begin
-  perform set_config('request.jwt.claim.sub', (select id::text from t_people where key = 'frank'), true);
-end $$;
-set local role authenticated;
--- The filter matches every other row too: RLS must narrow it to Frank's.
-update public.user_settings set on_public_board = true where not on_public_board;
-reset role;
+-- 6. The opt-in flags are gone for good.
 do $$
 begin
-  if (select count(*) from public.user_settings where on_public_board) <> 5 then
-    raise exception 'want 5 flags on (4 + Frank), got %',
-      (select count(*) from public.user_settings where on_public_board);
-  end if;
-  if not exists (select 1 from public.public_leaderboard() where display_name = 'Frank') then
-    raise exception 'Frank opted in but is not listed';
+  if exists (select 1 from information_schema.columns
+             where table_schema = 'public' and table_name = 'user_settings'
+               and column_name in ('on_public_board', 'is_public')) then
+    raise exception 'an opt-in column is still there';
   end if;
 end $$;
 

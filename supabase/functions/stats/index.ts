@@ -6,7 +6,7 @@
 // privacy rules: subject names and totals only).
 //
 // Resolves the handle to a user_id via the user_id_for_handle RPC (which only
-// returns public users), then reads that user's data with the service role and
+// returns members who finished setup), then reads that user's data with the service role and
 // computes the same stats the website shows. Requires verify_jwt = false (see
 // supabase/config.toml) so plain unauthenticated GETs work.
 

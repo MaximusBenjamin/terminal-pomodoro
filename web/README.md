@@ -2,13 +2,13 @@
 
 Public pages for [tpom](../). A read-only SvelteKit SPA with two pages:
 
-- `/<handle>`: one person's opt-in (`is_public`) profile: what they study right
+- `/<handle>`: one member's profile (everyone who finished setup has one): what they study right
   now, totals, current and longest streak, daily-goal progress, average per day
   and best day, a year heatmap, this week per day split by subject, and hours
   per subject (today, this week, all time). Only subject names and totals; never
   todos, notes, sessions, their times or time zone. Board names link here when
   the person has a handle; the page links back to `/board`.
-- `/board`: the public leaderboard of everyone who opted in: who is studying
+- `/board`: the public leaderboard of everyone who finished setup: who is studying
   now, and rankings for today, this week and all time. Its JSON is also the
   access point for friends' own widgets (see [Leaderboard JSON](#leaderboard-json-for-widgets)).
 
@@ -20,19 +20,11 @@ every 30 seconds and runs the live clock locally in between.
 ## Prerequisites (one-time, in Supabase)
 
 1. Apply the migrations and deploy the `stats` function.
-2. Make your row public:
-   ```sql
-   update user_settings
-   set is_public = true, public_handle = 'maximus'
-   where user_id = auth.uid();
-   ```
-
-3. For the leaderboard: apply `20261221000000_public_leaderboard.sql`, deploy
-   the `board` function, and each person who wants to be listed turns it on
-   for their own row (off by default; there is no app or terminal toggle yet):
-   ```sql
-   update user_settings set on_public_board = true where user_id = auth.uid();
-   ```
+2. For the leaderboard: apply `20261221000000_public_leaderboard.sql` and
+   `20261221000001_everyone_listed.sql`, and deploy the `board` function.
+   There is nothing to switch on: everyone who finished setup is listed and
+   has a public handle, made from their display name when setup is done
+   (`maximus`, then `maximus-2` for a second one).
 
 ## Develop
 
@@ -97,9 +89,8 @@ GET https://dqnvsgtksqhbrmqchlds.supabase.co/functions/v1/board
 - `503` with `{"error": "read failed"}` when the database could not be read:
   keep showing what you had.
 
-Only people who turned on `on_public_board` are ever in it. Of them it shows
-their display name, their public handle (only if they also have a public
-`/<handle>` page), hours per day for their last 7 days, all-time hours, their
+Everyone who finished setup is in it; half-made accounts never are. It shows
+their display name, their public handle, hours per day for their last 7 days, all-time hours, their
 current streak, and since when their running timer runs. Never sessions,
 subject names, todos, time zones or user ids.
 
