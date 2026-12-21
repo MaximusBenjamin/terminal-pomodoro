@@ -132,18 +132,21 @@ func (m Model) render() (string, int) {
 	monday := today.AddDate(0, 0, -((int(today.Weekday())+6)%7)+7*m.weekOffset)
 	days, subs := weekOf(m.sessions, m.habits, m.mine, monday)
 
-	head := append(profile.Header(p, time.Now(), g.W, m.height >= 30, false), "")
 	keys := help("←/→", "previous/next week")
 	if m.weekOffset != 0 {
 		keys += "   " + help("0", "this week")
 	}
 	keys += "   " + help("↑/↓", "scroll")
-	foot := []string{"", keys}
-	if m.height < 30 {
-		foot = foot[1:]
+	// tight drops the "since" line of the header and the blank line over
+	// the keys: two lines more for the page.
+	frame := func(tight bool) (head, foot []string) {
+		head = append(profile.Header(p, time.Now(), g.W, m.height >= 30 && !tight, false), "")
+		foot = []string{"", keys}
+		if m.height < 30 || tight {
+			foot = foot[1:]
+		}
+		return head, foot
 	}
-	// The heatmap stays in view when it can: the by-subject card gets
-	// denser, a level at a time, until the page down to the heatmap fits.
 	subjectCard := func(level int) []string {
 		return g.Pair(m.weekModule(days, monday, g.Inner()), weekSubjects(subs, m.weekOffset, g.Inner(), level))
 	}
@@ -152,26 +155,41 @@ func (m Model) render() (string, int) {
 			g.Full(profile.HeatmapModule(p, today, g.FullInner())))
 		return top, profile.Join(top, g.Pair(profile.BadgesModule(p, today, g.Inner(), profile.Rows), profile.RecentModule(p, today, g.Inner(), profile.Rows)))
 	}
-	// Best, the whole page fits, no hint to scroll; else the heatmap does,
-	// with two lines to spare, as the "more below" hint takes the blank
-	// line under it and one of the next; else the densest card.
-	body := []string(nil)
-	chosen := lastLevel
-	for level := 0; level <= lastLevel; level++ {
-		if _, b := page(level); len(head)+len(b)+len(foot) <= m.height {
-			chosen = level
+	// The best page is the whole of it on screen, with no hint to scroll:
+	// the roomiest by-subject card that does it, then the same with a
+	// tight frame. Failing that, the heatmap in view, with two lines to
+	// spare, as the "more below" hint takes the blank line under it and one
+	// of the next; failing that, the densest everything.
+	type option struct {
+		tight bool
+		level int
+	}
+	var options []option
+	for _, tight := range []bool{false, true} {
+		for level := 0; level <= lastLevel; level++ {
+			options = append(options, option{tight, level})
+		}
+	}
+	chosen := options[len(options)-1]
+	found := false
+	for _, o := range options {
+		head, foot := frame(o.tight)
+		if _, b := page(o.level); len(head)+len(b)+len(foot) <= m.height {
+			chosen, found = o, true
 			break
 		}
 	}
-	if _, b := page(chosen); len(head)+len(b)+len(foot) > m.height {
-		for level := 0; level <= lastLevel; level++ {
-			if top, _ := page(level); len(head)+len(top)+2+len(foot) <= m.height {
-				chosen = level
-				break
-			}
+	for _, o := range options {
+		if found {
+			break
+		}
+		head, foot := frame(o.tight)
+		if top, _ := page(o.level); len(head)+len(top)+2+len(foot) <= m.height {
+			chosen, found = o, true
 		}
 	}
-	_, body = page(chosen)
+	head, foot := frame(chosen.tight)
+	_, body := page(chosen.level)
 	return profile.Frame(head, body, foot, m.width, m.height, m.scroll)
 }
 

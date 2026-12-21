@@ -269,7 +269,7 @@ func TestCaptureStatsTab(t *testing.T) {
 	if dir == "" {
 		t.Skip("CAPTURE_DIR not set")
 	}
-	for _, c := range []struct{ w, h int }{{158, 47}, {158, 36}, {114, 60}, {60, 90}, {36, 90}} {
+	for _, c := range []struct{ w, h int }{{152, 41}, {158, 47}, {158, 36}, {114, 60}, {60, 90}, {36, 90}} {
 		out := plain(loaded(c.w, c.h).View())
 		os.WriteFile(fmt.Sprintf("%s/stats-%dx%d.txt", dir, c.w, c.h), []byte(out), 0o644)
 	}
@@ -295,8 +295,17 @@ func lastBoxClosed(out, title string) bool {
 	return false
 }
 
+// The app hands the Stats tab its panel: the terminal less 6 rows and 6
+// columns, so a 158x47 terminal is 152x41 here, and the tab must fit that.
 func TestWholeTabOnScreenAtTheCaptainsTerminal(t *testing.T) {
-	out := plain(loaded(158, 47).View())
+	for _, size := range []struct{ w, h int }{{152, 41}, {158, 47}} {
+		wholeTabOnScreen(t, size.w, size.h)
+	}
+}
+
+func wholeTabOnScreen(t *testing.T, w, h int) {
+	t.Helper()
+	out := plain(loaded(w, h).View())
 	if !strings.Contains(out, "By subject") {
 		t.Fatalf("no by-subject card:\n%s", out)
 	}
@@ -304,16 +313,16 @@ func TestWholeTabOnScreenAtTheCaptainsTerminal(t *testing.T) {
 	// with nothing to scroll to.
 	for _, title := range []string{"Activity", "Badges", "Recent sessions"} {
 		if !lastBoxClosed(out, title) {
-			t.Errorf("158x47: %q is not whole on screen:\n%s", title, out)
+			t.Errorf("%dx%d: %q is not whole on screen:\n%s", w, h, title, out)
 		}
 	}
 	for _, hint := range []string{"more below", "more above"} {
 		if strings.Contains(out, hint) {
-			t.Errorf("158x47 shows a scroll hint (%q):\n%s", hint, out)
+			t.Errorf("%dx%d shows a scroll hint (%q):\n%s", w, h, hint, out)
 		}
 	}
-	if lines := strings.Split(out, "\n"); len(lines) != 47 {
-		t.Errorf("%d lines", len(lines))
+	if lines := strings.Split(out, "\n"); len(lines) != h {
+		t.Errorf("%d lines, want %d", len(lines), h)
 	}
 }
 
