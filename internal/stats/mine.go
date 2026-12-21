@@ -156,6 +156,7 @@ type subjectWeek struct {
 	archived    bool
 	daily       [7]float64
 	week, all   float64
+	today       float64 // hours on today's effective day
 }
 
 // weekOf is the week starting monday: its days as bars stacked by subject,
@@ -196,6 +197,9 @@ func weekOf(ss []api.SessionWithHabit, habits []common.Habit, m mine, monday tim
 			h := float64(s.ActualSecs) / 3600
 			sw.daily[i] += h
 			sw.week += h
+			if keyDate(dayOf(s.StartTime)).Equal(m.today) {
+				sw.today += h
+			}
 		}
 	}
 	var days [7]profile.DayBar

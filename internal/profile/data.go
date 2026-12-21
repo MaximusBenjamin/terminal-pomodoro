@@ -115,6 +115,13 @@ func WeekHours(p api.UserProfile, today time.Time) float64 {
 	return sum
 }
 
+// WeekAverage is this week's hours a day: Monday to today, today counted
+// as a day however little of it is gone.
+func WeekAverage(p api.UserProfile, today time.Time) float64 {
+	days := int(today.Sub(mondayOf(today)).Hours()/24) + 1
+	return WeekHours(p, today) / float64(days)
+}
+
 // LastDays sums the last n days, today included.
 func LastDays(p api.UserProfile, today time.Time, n int) float64 {
 	sum := 0.0

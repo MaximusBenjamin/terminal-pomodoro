@@ -1,12 +1,16 @@
 package stats
 
 import (
+	"fmt"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/profile"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -120,7 +124,7 @@ func TestStatsLooksLikeAProfile(t *testing.T) {
 	for _, w := range []int{74, 114, 164} {
 		out := loaded(w, 200).View()
 		for _, s := range []string{"Alex", "Lv ", "all time", "today", "this week", "streak", "longest", "best day",
-			"This week", "streak leeway: 1 day left", "Subjects", "maths", "Activity", "Badges", "Recent sessions", "←/→ previous/next week"} {
+			"This week", "streak leeway: 1 day left", "By subject", "avg", "thick bar: this week", "maths", "Activity", "Badges", "Recent sessions", "←/→ previous/next week"} {
 			if !strings.Contains(out, s) {
 				t.Errorf("width %d: stats lack %q:\n%s", w, s, out)
 			}
@@ -147,5 +151,124 @@ func TestStatsPagesThroughWeeks(t *testing.T) {
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRight})
 	if m.weekOffset != 0 {
 		t.Errorf("no weeks after this one: offset %d", m.weekOffset)
+	}
+}
+
+func TestSubjectNumbersMatchTheProfile(t *testing.T) {
+	ss, habits := sampleData()
+	m := buildMine(ss, habits, "Alex", 0, 1, statsNow)
+	monday := m.today.AddDate(0, 0, -2) // Monday 14 December
+	_, subs := weekOf(ss, habits, m, monday)
+	want := map[string][3]float64{ // week, today, all time
+		"maths":        {3.5, 1.5, 5.5},
+		"physics":      {1.5, 1.5, 1.5},
+		"side project": {0, 0, 2},
+		"latin":        {0, 0, 11 * 25.0 / 60},
+	}
+	for _, s := range subs {
+		w, ok := want[s.name]
+		if !ok {
+			t.Errorf("unexpected subject %q", s.name)
+			continue
+		}
+		for i, got := range [3]float64{s.week, s.today, s.all} {
+			if d := got - w[i]; d < -0.001 || d > 0.001 {
+				t.Errorf("%s: column %d = %v, want %v", s.name, i, got, w[i])
+			}
+		}
+	}
+	// The week column is the profile's own this-week number per subject.
+	for _, ps := range m.profile.Subjects {
+		for _, s := range subs {
+			if s.name == ps.Name && (s.week-ps.WeekHours > 0.001 || ps.WeekHours-s.week > 0.001) {
+				t.Errorf("%s: week %v differs from the profile's %v", s.name, s.week, ps.WeekHours)
+			}
+		}
+	}
+}
+
+func TestWeekAverageIsPerDayOfTheWeekSoFar(t *testing.T) {
+	ss, habits := sampleData()
+	m := buildMine(ss, habits, "Alex", 0, 1, statsNow)
+	// Mon-Wed: 3.5h maths + 1.5h physics = 5h over 3 days.
+	if got := profile.WeekAverage(m.profile, m.today); got < 1.666 || got > 1.667 {
+		t.Errorf("average = %v, want 1.67h a day", got)
+	}
+}
+
+func TestFmtHM(t *testing.T) {
+	for h, want := range map[float64]string{0: "0m", 0.4: "24m", 4: "4h 00m", 1.4333333: "1h 26m", 204.5667: "204h 34m"} {
+		if got := fmtHM(h); got != want {
+			t.Errorf("fmtHM(%v) = %q, want %q", h, got, want)
+		}
+	}
+}
+
+func plain(s string) string { return ansiRe.ReplaceAllString(s, "") }
+
+var ansiRe = regexp.MustCompile("\x1b\\[[0-9;]*m")
+
+func TestSubjectBlockBars(t *testing.T) {
+	ss, habits := sampleData()
+	m := buildMine(ss, habits, "Alex", 0, 1, statsNow)
+	_, subs := weekOf(ss, habits, m, m.today.AddDate(0, 0, -2))
+	text := plain(strings.Join(weekSubjects(subs, 0, 44).Body, "\n"))
+	for _, s := range []string{"3h 30m", "today 1h 30m", "all time 5h 30m", "thick bar: this week · thin bar: all time"} {
+		if !strings.Contains(text, s) {
+			t.Errorf("block lacks %q:\n%s", s, text)
+		}
+	}
+	lines := strings.Split(text, "\n")
+	// The top subject's thick bar is full: no track left.
+	if strings.Contains(lines[1], "░") || !strings.Contains(lines[1], "█") {
+		t.Errorf("top subject's thick bar is not full: %q", lines[1])
+	}
+	// A subject with no hours this week has an empty thick bar.
+	if !strings.Contains(text, strings.Repeat("░", 38)) {
+		t.Errorf("no empty bar:\n%s", text)
+	}
+}
+
+func TestSubjectBlockNarrow(t *testing.T) {
+	ss, habits := sampleData()
+	m := buildMine(ss, habits, "Alex", 0, 1, statsNow)
+	_, subs := weekOf(ss, habits, m, m.today.AddDate(0, 0, -2))
+	for inner := 12; inner <= 44; inner++ {
+		for _, l := range weekSubjects(subs, 0, inner).Body {
+			if w := lipgloss.Width(l); w > inner {
+				t.Fatalf("inner %d: line %q is %d wide", inner, l, w)
+			}
+		}
+	}
+	// On a narrow terminal the whole tab keeps the block and its numbers.
+	out := plain(loaded(40, 200).View())
+	for _, s := range []string{"By subject", "maths", "3h 30m", "thick: week · thin: all time"} {
+		if !strings.Contains(out, s) {
+			t.Errorf("40 columns lack %q:\n%s", s, out)
+		}
+	}
+}
+
+func TestSubjectBlockOtherWeekHasNoToday(t *testing.T) {
+	ss, habits := sampleData()
+	m := buildMine(ss, habits, "Alex", 0, 1, statsNow)
+	_, subs := weekOf(ss, habits, m, m.today.AddDate(0, 0, -9))
+	for _, l := range weekSubjects(subs, -1, 40).Body {
+		if strings.Contains(l, "today") {
+			t.Errorf("an earlier week shows today: %q", l)
+		}
+	}
+}
+
+// TestCaptureStatsTab writes the plain text of the tab when CAPTURE_DIR is
+// set, for review.
+func TestCaptureStatsTab(t *testing.T) {
+	dir := os.Getenv("CAPTURE_DIR")
+	if dir == "" {
+		t.Skip("CAPTURE_DIR not set")
+	}
+	for _, c := range []struct{ w, h int }{{114, 60}, {60, 90}, {36, 90}} {
+		out := plain(loaded(c.w, c.h).View())
+		os.WriteFile(fmt.Sprintf("%s/stats-%dx%d.txt", dir, c.w, c.h), []byte(out), 0o644)
 	}
 }

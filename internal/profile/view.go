@@ -176,7 +176,8 @@ func xpBar(frac float64, w int) string {
 }
 
 // ProfileHeadlines: the hours all time, with the longest streak and the
-// best day under them; the hours this week, with today and the streak.
+// best day under them; the hours this week, with today, the average a day
+// so far this week and the streak.
 func ProfileHeadlines(p api.UserProfile, today time.Time) (Headline, Headline) {
 	_, best := BestDay(p, today)
 	return Headline{Title: "Total hours", Value: FormatHours(p.TotalHours), Style: levelStyle, More: []Card{
@@ -184,6 +185,7 @@ func ProfileHeadlines(p api.UserProfile, today time.Time) (Headline, Headline) {
 		{FormatHours(best), "best day", "", fgStyle},
 	}}, Headline{Title: "Hours this week", Value: FormatHours(WeekHours(p, today)), Style: todayStyle, More: []Card{
 		{FormatHours(p.Days[today.Format(DayKey)]), "today", "", fgStyle},
+		{FormatHours(WeekAverage(p, today)), "avg/day", "avg", fgStyle},
 		{fmt.Sprintf("%dd", p.CurrentStreak), "streak", "", streakStyle},
 	}}
 }

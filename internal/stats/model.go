@@ -2,6 +2,7 @@ package stats
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -133,7 +134,7 @@ func (m Model) render() (string, int) {
 
 	head := append(profile.Header(p, time.Now(), g.W, m.height >= 30, false), "")
 	body := profile.Join(g.Headlines(profile.ProfileHeadlines(p, today)),
-		g.Pair(m.weekModule(days, monday, g.Inner()), weekSubjects(subs, days, m.weekOffset, g.Inner(), profile.Rows)),
+		g.Pair(m.weekModule(days, monday, g.Inner()), weekSubjects(subs, m.weekOffset, g.Inner())),
 		g.Full(profile.HeatmapModule(p, today, g.FullInner())),
 		g.Pair(profile.BadgesModule(p, today, g.Inner(), profile.Rows), profile.RecentModule(p, today, g.Inner(), profile.Rows)))
 	keys := help("←/→", "previous/next week")
@@ -199,89 +200,134 @@ func colorStyle(hex string) lipgloss.Style {
 	return lipgloss.NewStyle().Foreground(theme.ColorAccent)
 }
 
-// weekSubjects: each subject's days in the week shown (■ from five
-// minutes, ▪ under that, a dot for none), then its hours all
-// time and in that week, in at most rows lines.
-func weekSubjects(subs []subjectWeek, days [7]profile.DayBar, offset, inner, rows int) profile.Module {
-	mod := profile.Module{Title: "Subjects"}
+// fmtHM is a duration as the website's subject card writes it: "0m",
+// "22m", "4h 00m", "204h 34m".
+func fmtHM(h float64) string {
+	m := int(math.Round(h * 60))
+	if m < 60 {
+		return fmt.Sprintf("%dm", max(0, m))
+	}
+	return fmt.Sprintf("%dh %02dm", m/60, m%60)
+}
+
+var (
+	trackStyle = lipgloss.NewStyle().Foreground(theme.ColorBorder)
+	boldFg     = lipgloss.NewStyle().Foreground(theme.ColorFg).Bold(true)
+)
+
+// thickBar is a block bar w wide, frac of it filled in half blocks.
+func thickBar(frac float64, w int, st lipgloss.Style) string {
+	halves := barHalves(frac, w)
+	filled := strings.Repeat("█", halves/2)
+	if halves%2 == 1 {
+		filled += "▌"
+	}
+	return st.Render(filled) + trackStyle.Render(strings.Repeat("░", max(0, w-lipgloss.Width(filled))))
+}
+
+// thinBar is a thin line bar w wide.
+func thinBar(frac float64, w int, st lipgloss.Style) string {
+	halves := barHalves(frac, w)
+	filled := strings.Repeat("━", halves/2)
+	if halves%2 == 1 {
+		filled += "╸"
+	}
+	return st.Render(filled) + trackStyle.Render(strings.Repeat("─", max(0, w-lipgloss.Width(filled))))
+}
+
+// barHalves is how many half cells of w frac fills: at least one for any
+// hours at all, so a little time still shows.
+func barHalves(frac float64, w int) int {
+	if frac <= 0 || w <= 0 {
+		return 0
+	}
+	return min(w*2, max(1, int(math.Round(frac*float64(w*2)))))
+}
+
+// maxSubjects is how many subjects the block shows before "+ n more".
+const maxSubjects = 5
+
+// weekSubjects is the by-subject card: this week's hours, bold, with a
+// thick bar, then today (this week only) and all time, dim, with a thin
+// bar. Bars are scaled to the subject with the most hours in that period,
+// and a subject's colour is the one it has everywhere else.
+func weekSubjects(subs []subjectWeek, offset, inner int) profile.Module {
+	mod := profile.Module{Title: "By subject"}
 	if len(subs) == 0 {
 		mod.Body = []string{common.MutedStyle.Render("No subjects yet.")}
 		return mod
 	}
-	const hoursW, weekW = 9, 7
-	nameW := 4
-	for _, s := range subs {
-		nameW = max(nameW, lipgloss.Width(s.name))
-	}
-	// Names up to 16, then days as wide as the rest allows: a mark of two
-	// to four columns and a space.
-	nameW = max(4, min(nameW, 16, inner-(2+1+7*3-1+1+hoursW+weekW)))
-	avail := inner - (2 + nameW + 1 + 1 + hoursW + weekW)
-	cell := max(2, min(4, (avail+1)/7-1)) // a mark and room after it
-	numsAt := inner - hoursW - weekW
-
-	var b strings.Builder
-	b.WriteString(strings.Repeat(" ", 2+nameW+1))
-	for i, d := range days {
-		st := common.MutedStyle
-		if d.Today {
-			st = todayStyle
-		}
-		b.WriteString(st.Render(pad(d.Name[:1], cell)))
-		if i < 6 {
-			b.WriteString(" ")
-		}
-	}
-	head := strings.TrimRight(b.String(), " ")
-	head += strings.Repeat(" ", max(1, numsAt-lipgloss.Width(head))) +
-		common.MutedStyle.Render(fmt.Sprintf("%*s%*s", hoursW, "all time", weekW, "week"))
-	mod.Body = []string{head}
-
 	shown := subs
-	if len(shown) > rows-1 {
-		shown = shown[:rows-2]
+	if len(shown) > maxSubjects {
+		shown = shown[:maxSubjects-1]
 	}
-	const threshold = 5.0 / 60.0
+	weekTotal, topWeek, topAll := 0.0, 0.0, 0.0
+	for _, s := range subs {
+		weekTotal += s.week
+	}
 	for _, s := range shown {
+		topWeek = max(topWeek, s.week)
+		topAll = max(topAll, s.all)
+	}
+	label := "this week"
+	switch offset {
+	case 0:
+	case -1:
+		label = "last week"
+	default:
+		label = "that week"
+	}
+	mod.Right = common.AccentStyle.Render(label + " " + fmtHM(weekTotal))
+
+	barW := max(4, inner-2)
+	for i, s := range shown {
 		col := colorStyle(s.color)
 		nameSt := fgStyle
 		if s.archived {
 			nameSt = common.MutedStyle // archived: its hours still count
 		}
-		var row strings.Builder
-		row.WriteString(col.Render("■") + " " + nameSt.Render(pad(trunc(s.name, nameW), nameW)) + " ")
-		for i, h := range s.daily {
-			switch {
-			case days[i].Future:
-				row.WriteString(strings.Repeat(" ", cell))
-			case h >= threshold:
-				row.WriteString(col.Render(pad("■", cell)))
-			case h > 0:
-				row.WriteString(col.Render(pad("▪", cell)))
-			default:
-				row.WriteString(futureStyle.Render(pad("·", cell)))
-			}
-			if i < 6 {
-				row.WriteString(" ")
+		week := fmtHM(s.week)
+		nameW := max(1, inner-2-1-lipgloss.Width(week))
+		head := col.Render("■") + " " + pad(nameSt.Render(trunc(s.name, nameW)), nameW) + " " + boldFg.Render(week)
+		left := ""
+		if offset == 0 {
+			left = "today " + fmtHM(s.today)
+		}
+		right := "all time " + fmtHM(s.all)
+		if gap := inner - 2 - lipgloss.Width(left) - lipgloss.Width(right); gap < 1 {
+			right = fmtHM(s.all) // too narrow for the words
+			if lipgloss.Width(left)+lipgloss.Width(right)+1 > inner-2 {
+				left = "" // ...or for today
 			}
 		}
-		line := row.String()
-		wk := "–"
-		if s.week > 0 {
-			wk = profile.FormatHours(s.week)
+		gap := max(1, inner-2-lipgloss.Width(left)-lipgloss.Width(right))
+		frac := func(h, top float64) float64 {
+			if top <= 0 {
+				return 0
+			}
+			return h / top
 		}
-		line += strings.Repeat(" ", max(1, numsAt-lipgloss.Width(line))) +
-			common.MutedStyle.Render(fmt.Sprintf("%*s", hoursW, profile.FormatHours(s.all))) +
-			common.AccentStyle.Render(fmt.Sprintf("%*s", weekW, wk))
-		mod.Body = append(mod.Body, line)
+		mod.Body = append(mod.Body, head,
+			"  "+thickBar(frac(s.week, topWeek), barW, col),
+			"  "+common.MutedStyle.Render(left+strings.Repeat(" ", gap)+right),
+			"  "+thinBar(frac(s.all, topAll), barW, col))
+		if i < len(shown)-1 {
+			mod.Body = append(mod.Body, "")
+		}
 	}
 	if rest := subs[len(shown):]; len(rest) > 0 {
-		h := 0.0
+		week, all := 0.0, 0.0
 		for _, s := range rest {
-			h += s.all
+			week += s.week
+			all += s.all
 		}
-		mod.Body = append(mod.Body, common.MutedStyle.Render(fmt.Sprintf("  + %d more · %s", len(rest), profile.FormatHours(h))))
+		mod.Body = append(mod.Body, "", common.MutedStyle.Render(fmt.Sprintf("+ %d more · %s this week · %s all time", len(rest), fmtHM(week), fmtHM(all))))
 	}
+	legend := "thick bar: this week · thin bar: all time"
+	if inner < lipgloss.Width(legend) {
+		legend = "thick: week · thin: all time"
+	}
+	mod.Body = append(mod.Body, "", common.MutedStyle.Render(trunc(legend, inner)))
 	return mod
 }
 
