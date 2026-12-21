@@ -133,10 +133,6 @@ func (m Model) render() (string, int) {
 	days, subs := weekOf(m.sessions, m.habits, m.mine, monday)
 
 	head := append(profile.Header(p, time.Now(), g.W, m.height >= 30, false), "")
-	body := profile.Join(g.Headlines(profile.ProfileHeadlines(p, today)),
-		g.Pair(m.weekModule(days, monday, g.Inner()), weekSubjects(subs, m.weekOffset, g.Inner())),
-		g.Full(profile.HeatmapModule(p, today, g.FullInner())),
-		g.Pair(profile.BadgesModule(p, today, g.Inner(), profile.Rows), profile.RecentModule(p, today, g.Inner(), profile.Rows)))
 	keys := help("←/→", "previous/next week")
 	if m.weekOffset != 0 {
 		keys += "   " + help("0", "this week")
@@ -146,6 +142,20 @@ func (m Model) render() (string, int) {
 	if m.height < 30 {
 		foot = foot[1:]
 	}
+	// The heatmap stays in view when it can: the by-subject card gets
+	// denser, a level at a time, until the page down to the heatmap fits.
+	var top, body []string
+	for level := 0; level <= lastLevel; level++ {
+		top = profile.Join(g.Headlines(profile.ProfileHeadlines(p, today)),
+			g.Pair(m.weekModule(days, monday, g.Inner()), weekSubjects(subs, m.weekOffset, g.Inner(), level)),
+			g.Full(profile.HeatmapModule(p, today, g.FullInner())))
+		// Two lines more: the "more below" hint takes the blank line after
+		// the heatmap and one of the next.
+		if len(head)+len(top)+2+len(foot) <= m.height {
+			break
+		}
+	}
+	body = profile.Join(top, g.Pair(profile.BadgesModule(p, today, g.Inner(), profile.Rows), profile.RecentModule(p, today, g.Inner(), profile.Rows)))
 	return profile.Frame(head, body, foot, m.width, m.height, m.scroll)
 }
 
@@ -244,6 +254,12 @@ func barHalves(frac float64, w int) int {
 	return min(w*2, max(1, int(math.Round(frac*float64(w*2)))))
 }
 
+// lastLevel is the densest the by-subject card gets. Level 0 is the card
+// with room between subjects; 1 closes the gaps; 2 drops the line of
+// today and all time, all time moving up beside the name; 3 also drops the
+// thin bar and the legend line.
+const lastLevel = 3
+
 // maxSubjects is how many subjects the block shows before "+ n more".
 const maxSubjects = 5
 
@@ -251,7 +267,7 @@ const maxSubjects = 5
 // thick bar, then today (this week only) and all time, dim, with a thin
 // bar. Bars are scaled to the subject with the most hours in that period,
 // and a subject's colour is the one it has everywhere else.
-func weekSubjects(subs []subjectWeek, offset, inner int) profile.Module {
+func weekSubjects(subs []subjectWeek, offset, inner, level int) profile.Module {
 	mod := profile.Module{Title: "By subject"}
 	if len(subs) == 0 {
 		mod.Body = []string{common.MutedStyle.Render("No subjects yet.")}
@@ -288,30 +304,41 @@ func weekSubjects(subs []subjectWeek, offset, inner int) profile.Module {
 		}
 		week := fmtHM(s.week)
 		nameW := max(1, inner-2-1-lipgloss.Width(week))
-		head := col.Render("■") + " " + pad(nameSt.Render(trunc(s.name, nameW)), nameW) + " " + boldFg.Render(week)
-		left := ""
-		if offset == 0 {
-			left = "today " + fmtHM(s.today)
-		}
-		right := "all time " + fmtHM(s.all)
-		if gap := inner - 2 - lipgloss.Width(left) - lipgloss.Width(right); gap < 1 {
-			right = fmtHM(s.all) // too narrow for the words
-			if lipgloss.Width(left)+lipgloss.Width(right)+1 > inner-2 {
-				left = "" // ...or for today
+		allTime := "all time " + fmtHM(s.all)
+		name := nameSt.Render(trunc(s.name, nameW))
+		if level >= 2 {
+			// All time beside the name, dim, when it fits.
+			if room := nameW - lipgloss.Width(trunc(s.name, nameW)) - 2; room >= lipgloss.Width(allTime) {
+				name += "  " + common.MutedStyle.Render(allTime)
 			}
 		}
-		gap := max(1, inner-2-lipgloss.Width(left)-lipgloss.Width(right))
+		head := col.Render("■") + " " + pad(name, nameW) + " " + boldFg.Render(week)
 		frac := func(h, top float64) float64 {
 			if top <= 0 {
 				return 0
 			}
 			return h / top
 		}
-		mod.Body = append(mod.Body, head,
-			"  "+thickBar(frac(s.week, topWeek), barW, col),
-			"  "+common.MutedStyle.Render(left+strings.Repeat(" ", gap)+right),
-			"  "+thinBar(frac(s.all, topAll), barW, col))
-		if i < len(shown)-1 {
+		mod.Body = append(mod.Body, head, "  "+thickBar(frac(s.week, topWeek), barW, col))
+		if level < 2 {
+			left := ""
+			if offset == 0 {
+				left = "today " + fmtHM(s.today)
+			}
+			right := allTime
+			if gap := inner - 2 - lipgloss.Width(left) - lipgloss.Width(right); gap < 1 {
+				right = fmtHM(s.all) // too narrow for the words
+				if lipgloss.Width(left)+lipgloss.Width(right)+1 > inner-2 {
+					left = "" // ...or for today
+				}
+			}
+			gap := max(1, inner-2-lipgloss.Width(left)-lipgloss.Width(right))
+			mod.Body = append(mod.Body, "  "+common.MutedStyle.Render(left+strings.Repeat(" ", gap)+right))
+		}
+		if level < 3 {
+			mod.Body = append(mod.Body, "  "+thinBar(frac(s.all, topAll), barW, col))
+		}
+		if level == 0 && i < len(shown)-1 {
 			mod.Body = append(mod.Body, "")
 		}
 	}
@@ -321,13 +348,21 @@ func weekSubjects(subs []subjectWeek, offset, inner int) profile.Module {
 			week += s.week
 			all += s.all
 		}
-		mod.Body = append(mod.Body, "", common.MutedStyle.Render(fmt.Sprintf("+ %d more · %s this week · %s all time", len(rest), fmtHM(week), fmtHM(all))))
+		if level == 0 {
+			mod.Body = append(mod.Body, "")
+		}
+		mod.Body = append(mod.Body, common.MutedStyle.Render(fmt.Sprintf("+ %d more · %s this week · %s all time", len(rest), fmtHM(week), fmtHM(all))))
 	}
 	legend := "thick bar: this week · thin bar: all time"
 	if inner < lipgloss.Width(legend) {
 		legend = "thick: week · thin: all time"
 	}
-	mod.Body = append(mod.Body, "", common.MutedStyle.Render(trunc(legend, inner)))
+	if level < 3 {
+		if level == 0 {
+			mod.Body = append(mod.Body, "")
+		}
+		mod.Body = append(mod.Body, common.MutedStyle.Render(trunc(legend, inner)))
+	}
 	return mod
 }
 

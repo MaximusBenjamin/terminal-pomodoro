@@ -212,7 +212,7 @@ func TestSubjectBlockBars(t *testing.T) {
 	ss, habits := sampleData()
 	m := buildMine(ss, habits, "Alex", 0, 1, statsNow)
 	_, subs := weekOf(ss, habits, m, m.today.AddDate(0, 0, -2))
-	text := plain(strings.Join(weekSubjects(subs, 0, 44).Body, "\n"))
+	text := plain(strings.Join(weekSubjects(subs, 0, 44, 0).Body, "\n"))
 	for _, s := range []string{"3h 30m", "today 1h 30m", "all time 5h 30m", "thick bar: this week · thin bar: all time"} {
 		if !strings.Contains(text, s) {
 			t.Errorf("block lacks %q:\n%s", s, text)
@@ -233,10 +233,12 @@ func TestSubjectBlockNarrow(t *testing.T) {
 	ss, habits := sampleData()
 	m := buildMine(ss, habits, "Alex", 0, 1, statsNow)
 	_, subs := weekOf(ss, habits, m, m.today.AddDate(0, 0, -2))
-	for inner := 12; inner <= 44; inner++ {
-		for _, l := range weekSubjects(subs, 0, inner).Body {
-			if w := lipgloss.Width(l); w > inner {
-				t.Fatalf("inner %d: line %q is %d wide", inner, l, w)
+	for level := 0; level <= lastLevel; level++ {
+		for inner := 12; inner <= 44; inner++ {
+			for _, l := range weekSubjects(subs, 0, inner, level).Body {
+				if w := lipgloss.Width(l); w > inner {
+					t.Fatalf("level %d, inner %d: line %q is %d wide", level, inner, l, w)
+				}
 			}
 		}
 	}
@@ -253,7 +255,7 @@ func TestSubjectBlockOtherWeekHasNoToday(t *testing.T) {
 	ss, habits := sampleData()
 	m := buildMine(ss, habits, "Alex", 0, 1, statsNow)
 	_, subs := weekOf(ss, habits, m, m.today.AddDate(0, 0, -9))
-	for _, l := range weekSubjects(subs, -1, 40).Body {
+	for _, l := range weekSubjects(subs, -1, 40, 0).Body {
 		if strings.Contains(l, "today") {
 			t.Errorf("an earlier week shows today: %q", l)
 		}
@@ -267,8 +269,70 @@ func TestCaptureStatsTab(t *testing.T) {
 	if dir == "" {
 		t.Skip("CAPTURE_DIR not set")
 	}
-	for _, c := range []struct{ w, h int }{{114, 60}, {60, 90}, {36, 90}} {
+	for _, c := range []struct{ w, h int }{{158, 47}, {158, 36}, {114, 60}, {60, 90}, {36, 90}} {
 		out := plain(loaded(c.w, c.h).View())
 		os.WriteFile(fmt.Sprintf("%s/stats-%dx%d.txt", dir, c.w, c.h), []byte(out), 0o644)
+	}
+}
+
+// heatmapShown reports whether the whole heatmap card is on screen at the
+// first view.
+func heatmapShown(out string) bool {
+	return strings.Contains(out, "Activity") && strings.Contains(out, " Dec ") && !strings.Contains(out, "more above") &&
+		lastBoxClosed(out, "Activity")
+}
+
+// lastBoxClosed is true when the box titled title has its bottom border.
+func lastBoxClosed(out, title string) bool {
+	in := false
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "╭─ "+title) {
+			in = true
+		} else if in && strings.Contains(l, "╰") {
+			return true
+		}
+	}
+	return false
+}
+
+func TestHeatmapOnScreenAtTheCaptainsTerminal(t *testing.T) {
+	out := plain(loaded(158, 47).View())
+	if !strings.Contains(out, "By subject") || !lastBoxClosed(out, "Activity") {
+		t.Fatalf("158x47 does not show the whole heatmap:\n%s", out)
+	}
+	if lines := strings.Split(out, "\n"); len(lines) != 47 {
+		t.Errorf("%d lines", len(lines))
+	}
+}
+
+func TestHeatmapStaysWhenSubjectsPileUp(t *testing.T) {
+	ss, habits := sampleData()
+	for i := 0; i < 6; i++ {
+		h := common.Habit{ID: 20 + i, Name: fmt.Sprintf("extra %d", i), Color: "#9ece6a", CountsForStreak: true}
+		habits = append(habits, h)
+		ss = append(ss, api.SessionWithHabit{HabitID: h.ID, HabitName: h.Name, HabitColor: h.Color, StartTime: at(0, 8), ActualSecs: 600})
+	}
+	for _, size := range []struct{ w, h int }{{158, 47}, {130, 44}, {114, 42}} {
+		m := New(nil, 1)
+		m, _ = m.Update(tea.WindowSizeMsg{Width: size.w, Height: size.h})
+		m.loaded, m.sessions, m.habits, m.name = true, ss, habits, "Alex"
+		m.mine = buildMine(ss, habits, "Alex", 0, 1, statsNow)
+		if out := plain(m.View()); !lastBoxClosed(out, "Activity") {
+			t.Errorf("%dx%d with many subjects loses the heatmap:\n%s", size.w, size.h, out)
+		}
+	}
+}
+
+func TestSmallHeightsKeepTheHeatmapInTheBody(t *testing.T) {
+	// Too short to show everything: the heatmap is still on the page, a
+	// scroll away, and the by-subject card is at its densest.
+	m := loaded(158, 20)
+	if _, most := m.render(); most == 0 {
+		t.Fatal("nothing to scroll at 158x20")
+	}
+	m.scroll = 1000
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if !strings.Contains(plain(m.View()), "Badges") {
+		t.Errorf("scrolled to the end, the page's last card is not there")
 	}
 }
