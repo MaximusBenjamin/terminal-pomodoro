@@ -373,6 +373,9 @@ deno_version = 2
 [functions.stats]
 verify_jwt = false
 
+[functions.board]
+verify_jwt = false
+
 [analytics]
 enabled = true
 port = 54327
