@@ -2,8 +2,12 @@
 
 Public pages for [tpom](../). A read-only SvelteKit SPA with two pages:
 
-- `/<handle>`: one person's opt-in public stats: totals, a year heatmap,
-  current streak, per-habit week, and a "working right now" card.
+- `/<handle>`: one person's opt-in (`is_public`) profile: what they study right
+  now, totals, current and longest streak, daily-goal progress, average per day
+  and best day, a year heatmap, this week per day split by subject, and hours
+  per subject (today, this week, all time). Only subject names and totals; never
+  todos, notes, sessions, their times or time zone. Board names link here when
+  the person has a handle; the page links back to `/board`.
 - `/board`: the public leaderboard of everyone who opted in: who is studying
   now, and rankings for today, this week and all time. Its JSON is also the
   access point for friends' own widgets (see [Leaderboard JSON](#leaderboard-json-for-widgets)).

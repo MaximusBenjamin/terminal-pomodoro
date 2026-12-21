@@ -15,7 +15,7 @@
 
 <div class="card">
 	<div class="head">
-		<span class="title">This week by habit</span>
+		<span class="title">This week by subject</span>
 		<span class="muted">{weekTotal.toFixed(1)}h</span>
 	</div>
 	<div class="chart">
@@ -33,6 +33,7 @@
 						{/if}
 					{/each}
 				</div>
+				<div class="val muted">{dayTotals[d] > 0 ? dayTotals[d].toFixed(1) : ''}</div>
 				<div class="day muted">{day}</div>
 			</div>
 		{/each}
@@ -64,7 +65,7 @@
 		grid-template-columns: repeat(7, 1fr);
 		gap: 10px;
 		align-items: end;
-		height: 160px;
+		height: 190px;
 	}
 	.col {
 		display: flex;
@@ -84,6 +85,12 @@
 	}
 	.seg {
 		width: 100%;
+	}
+	.val {
+		order: -1;
+		font-size: 0.65rem;
+		margin-bottom: 4px;
+		min-height: 1em;
 	}
 	.day {
 		margin-top: 8px;

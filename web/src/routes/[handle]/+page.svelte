@@ -7,6 +7,8 @@
 	import TotalsRow from '$lib/components/TotalsRow.svelte';
 	import StreakCard from '$lib/components/StreakCard.svelte';
 	import Heatmap from '$lib/components/Heatmap.svelte';
+	import SubjectBreakdown from '$lib/components/SubjectBreakdown.svelte';
+	import WeekFacts from '$lib/components/WeekFacts.svelte';
 	import WeekByHabit from '$lib/components/WeekByHabit.svelte';
 
 	const handle = $derived($page.params.handle);
@@ -80,6 +82,7 @@
 	<div class="state">
 		<h1>Not found</h1>
 		<p class="muted">No public stats for “{handle}”.</p>
+		<p><a href="/board">← leaderboard</a></p>
 	</div>
 {:else if data}
 	{#if widget === 'now'}
@@ -88,7 +91,7 @@
 	{:else}
 		<main>
 			<header>
-				<div class="brand">tpom</div>
+				<div class="brand"><a href="/board" class="back" title="back to the leaderboard">← leaderboard</a></div>
 				<div class="who">@{data.handle}</div>
 			</header>
 
@@ -96,11 +99,13 @@
 			<TotalsRow today={data.today} week={data.week} allTime={data.allTime} />
 
 			<div class="row">
-				<StreakCard {streak} />
+				<StreakCard {streak} longest={data.streak.longest ?? null} />
 			</div>
+			<WeekFacts {data} />
 
 			<Heatmap entries={data.heatmap} />
 			<WeekByHabit weeks={toWeeks(data)} />
+			{#if data.subjects}<SubjectBreakdown subjects={data.subjects} />{/if}
 
 			<footer class="muted">
 				updates every 30&nbsp;s · days start at 4&nbsp;AM in their time zone
@@ -128,6 +133,9 @@
 		font-size: 1.3rem;
 		font-weight: 700;
 		color: var(--accent);
+	}
+	.back {
+		font-size: 1rem;
 	}
 	.who {
 		color: var(--muted);

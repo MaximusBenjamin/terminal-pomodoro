@@ -21,14 +21,14 @@
 <style>
 	.totals {
 		display: grid;
-		grid-template-columns: repeat(3, 1fr);
+		grid-template-columns: repeat(3, minmax(0, 1fr));
 		gap: 14px;
 	}
 	.tile {
 		background: var(--bg-elev);
 		border: 1px solid var(--border);
 		border-radius: 14px;
-		padding: 18px;
+		padding: 18px 8px;
 		text-align: center;
 	}
 	.num {

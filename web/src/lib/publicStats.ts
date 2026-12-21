@@ -19,15 +19,35 @@ export interface EndpointNow {
 	source?: string;
 }
 
+export interface Subject {
+	habit: string;
+	color: string;
+	today: number;
+	week: number;
+	allTime: number;
+	/** Hours Monday..Sunday of this week. */
+	daily: number[];
+}
+export type BestDay = { date: string; hours: number };
+
 export interface PublicStats {
 	handle: string;
 	now: EndpointNow;
 	today: number;
 	week: number;
 	allTime: number;
-	streak: { current: number; leewayUsedWeek?: number; leewayRemaining: number; leewayPerWeek: number };
+	streak: { current: number; longest?: number; leewayUsedWeek?: number; leewayRemaining: number; leewayPerWeek: number };
 	heatmap: DailyEntry[];
 	weekByHabit: { habit: string; color: string; daily: number[] }[];
+	// The fuller profile. Optional: an endpoint deployed before it lacks them,
+	// and the page then shows only what it has.
+	todayKey?: string;
+	weekStart?: string;
+	weekDays?: { date: string; hours: number }[];
+	subjects?: Subject[];
+	averagePerDay?: number;
+	bestDay?: { week: BestDay | null; allTime: BestDay | null };
+	goal?: { minutes: number; todayHours: number; progress: number; daysHitThisWeek: number };
 	generatedAt: string;
 }
 
@@ -77,4 +97,20 @@ export function liveAt(s: PublicStats, now: Date): LiveDerived | null {
 		progress: isOvertime ? 1 : Math.min(1, Math.max(0, elapsed / planned)),
 		plannedMinutes: n.plannedMinutes
 	};
+}
+
+/** Hours as 1h 05m / 45m, the board's style. */
+export function hm(h: number): string {
+	const m = Math.floor(h * 60 + 1e-9);
+	return m >= 60 ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` : `${m}m`;
+}
+
+/** 'Thu 17 Dec' from a YYYY-MM-DD day key (no time zone involved). */
+export function dayLabel(key: string): string {
+	return new Date(`${key}T00:00:00Z`).toLocaleDateString('en-GB', {
+		weekday: 'short',
+		day: 'numeric',
+		month: 'short',
+		timeZone: 'UTC'
+	});
 }
