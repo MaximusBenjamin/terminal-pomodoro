@@ -583,7 +583,11 @@ func (m Model) View() string {
 		extra += "\n\n" + common.SuccessStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(m.notice)
 	}
 	if m.updateLine != "" {
-		extra += "\n\n" + common.MutedStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(m.updateLine)
+		red := lipgloss.Color("196")
+		box := lipgloss.NewStyle().Bold(true).Foreground(red).
+			Border(lipgloss.RoundedBorder()).BorderForeground(red).Padding(0, 1).
+			MaxWidth(max(10, innerWidth-2)).Render(m.updateLine)
+		extra += "\n\n" + lipgloss.NewStyle().PaddingLeft(2).Render(box)
 	}
 	if m.quitConfirm {
 		extra += "\n\n" + common.WarningStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(
