@@ -50,6 +50,10 @@ if (";$p;" -notlike "*;$dir;*") { [Environment]::SetEnvironmentVariable('Path', 
 
 Open a new terminal and run `tpom`. Windows Terminal (the default on Windows 11) shows it best. With Go installed, `go install` below works too: it installs `terminal-pomodoro.exe`, so copy it to `tpom.exe` in the same folder (`Copy-Item "$(go env GOPATH)\bin\terminal-pomodoro.exe" "$(go env GOPATH)\bin\tpom.exe"`, again after each update). WSL works as well, the same as Linux.
 
+### Updating
+
+Once a day tpom checks GitHub in the background for a newer release and, if there is one, shows `tpom vX.Y.Z available - run: ...` under the tabs. Homebrew installs update with `brew upgrade tpom`; any other install (the Windows zip, a downloaded binary) with `tpom update`, which downloads the release, verifies its checksum and replaces `tpom.exe`/`tpom` in place. Set `TPOM_NO_UPDATE_CHECK=1` to turn the check off.
+
 ### From source
 
 ```bash

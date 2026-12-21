@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/signal"
@@ -13,6 +14,7 @@ import (
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/board"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/setup"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/update"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/welcome"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
@@ -38,6 +40,7 @@ var rootCmd = &cobra.Command{
 // computer and it is not used offline, then the app. Signing in from the
 // app (offline use) comes back here for the welcome screen.
 func runApp() error {
+	update.CleanupOld()
 	notice := ""
 	wantSignIn := false
 	tab := common.TimerTab // back from sign-in: the tab it was asked from
@@ -97,6 +100,7 @@ func runApp() error {
 		m.StartOn(tab)
 		notice, tab = "", common.TimerTab
 		p := tea.NewProgram(m, tea.WithAltScreen())
+		checkForUpdate(p)
 		// Closing the terminal window sends SIGHUP, which would end tpom at
 		// once. End the program instead, so a session in progress is saved
 		// below. (On Windows closing the window arrives as SIGTERM, which
@@ -162,6 +166,19 @@ func runApp() error {
 		}
 		wantSignIn, tab = true, am.Tab()
 	}
+}
+
+// checkForUpdate looks for a newer release in the background (at most once
+// a day, silent on any error) and tells the running app about it.
+func checkForUpdate(p *tea.Program) {
+	if update.Disabled() || update.IsDev(appVersion) {
+		return
+	}
+	go func() {
+		if line := update.Banner(appVersion, update.Check(context.Background())); line != "" {
+			p.Send(app.UpdateMsg(line))
+		}
+	}()
 }
 
 // runWelcome shows the welcome screen: sign in, create an account or use

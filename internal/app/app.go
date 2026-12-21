@@ -71,6 +71,8 @@ type Model struct {
 	// notice is a one-time message under the tab (such as "Signed in as
 	// ..."); the next key press clears it.
 	notice string
+	// updateLine says a newer tpom is out (shown under the tab, always).
+	updateLine string
 	// signIn is set when the app quit to show the sign-in screen; signOut
 	// when it quit to sign out; editProfile to change name, goal and time
 	// zone.
@@ -101,6 +103,9 @@ func (m Model) SessionToSave() (habitID, plannedMinutes, seconds int, start time
 // SaveRequested reports that the person chose "save and quit": the session
 // is saved however short it is.
 func (m Model) SaveRequested() bool { return m.saveOnQuit }
+
+// UpdateMsg carries the line telling that a newer release exists.
+type UpdateMsg string
 
 // SetNotice shows a one-time message under the tab.
 func (m *Model) SetNotice(text string) { m.notice = text }
@@ -169,6 +174,10 @@ func (m Model) Init() tea.Cmd {
 // Update handles messages and routes them to the appropriate sub-model.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+
+	case UpdateMsg:
+		m.updateLine = string(msg)
+		return m, nil
 
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
@@ -572,6 +581,9 @@ func (m Model) View() string {
 	extra := ""
 	if m.notice != "" {
 		extra += "\n\n" + common.SuccessStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(m.notice)
+	}
+	if m.updateLine != "" {
+		extra += "\n\n" + common.MutedStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(m.updateLine)
 	}
 	if m.quitConfirm {
 		extra += "\n\n" + common.WarningStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(
