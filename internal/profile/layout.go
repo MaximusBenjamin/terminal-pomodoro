@@ -117,8 +117,8 @@ func panel(m Module, w, h int) []string {
 	return append(lines, borderStyle.Render("╰"+strings.Repeat("─", w-2)+"╯"))
 }
 
-// Card is a smaller number and what it is; Short is the label when the
-// line is narrow.
+// Card is a smaller number and what it is; Short is the label when it
+// saves a line.
 type Card struct {
 	Value, Label, Short string
 	Style               lipgloss.Style
@@ -182,8 +182,9 @@ func headlineModule(h Headline, inner int) Module {
 		return flow(out, muted.Render(" · "), inner)
 	}
 	line := more(false)
-	if len(line) > 1 {
-		line = more(true)
+	// The short labels only when they save a line.
+	if short := more(true); len(short) < len(line) {
+		line = short
 	}
 	return Module{Title: h.Title, Body: append(body, line...)}
 }

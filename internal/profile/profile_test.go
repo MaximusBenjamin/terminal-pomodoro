@@ -1,6 +1,8 @@
 package profile
 
 import (
+	"fmt"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -212,7 +214,7 @@ func TestGrid(t *testing.T) {
 	}
 }
 
-// TestHeadlines: the hours all time and this week are drawn in large digits
+// TestHeadlines: the hours all time and today are drawn in large digits
 // whenever the page has room, the other numbers under them, and both boxes
 // are the same height.
 func TestHeadlines(t *testing.T) {
@@ -223,14 +225,22 @@ func TestHeadlines(t *testing.T) {
 	}
 	p := WithLive(sample(), now)
 	a, b := ProfileHeadlines(p, Today(p, now))
+	// Today's hours are the large number, this week's the first under it.
+	if want := FormatHours(p.Days["2026-12-16"]); b.Title != "Hours today" || b.Value != want {
+		t.Errorf("headline %q = %s, want Hours today = %s", b.Title, b.Value, want)
+	}
+	if c, want := b.More[0], FormatHours(WeekHours(p, Today(p, now))); c.Label != "this week" || c.Value != want || want == b.Value {
+		t.Errorf("first small number = %s %s, want %s this week (not today's %s)", c.Value, c.Label, want, b.Value)
+	}
 	for _, w := range []int{60, 72, 94, 112} {
 		lines := GridFor(w).Headlines(a, b)
 		out := ansiRe.ReplaceAllString(strings.Join(lines, "\n"), "")
-		big, _ := bigText(a.Value)
-		if !strings.Contains(out, big[0]) {
-			t.Errorf("width %d: %s is not in large digits:\n%s", w, a.Value, out)
+		for _, h := range []Headline{a, b} {
+			if big, _ := bigText(h.Value); !strings.Contains(out, big[0]) {
+				t.Errorf("width %d: %s is not in large digits:\n%s", w, h.Value, out)
+			}
 		}
-		for _, s := range []string{"Total hours", "Hours this week", "longest", "best day", "today", "streak"} {
+		for _, s := range []string{"Total hours", "Hours today", "longest", "best day", b.More[0].Value + " ", "week", "avg", "streak"} {
 			if !strings.Contains(out, s) {
 				t.Errorf("width %d: headlines lack %q:\n%s", w, s, out)
 			}
@@ -242,5 +252,112 @@ func TestHeadlines(t *testing.T) {
 	// Too narrow for two boxes: one under the other, the numbers plain.
 	if lines := GridFor(44).Headlines(a, b); len(lines) < 8 {
 		t.Errorf("width 44: %d lines, want the boxes stacked", len(lines))
+	}
+}
+
+// spans are the [start, end) columns of the runs of non-spaces in l.
+func spans(l string) [][2]int {
+	var out [][2]int
+	in := false
+	for i, r := range []rune(l) {
+		if r != ' ' && !in {
+			out = append(out, [2]int{i, i})
+		}
+		if in = r != ' '; in {
+			out[len(out)-1][1] = i + 1
+		}
+	}
+	return out
+}
+
+// TestWeekChartFillsItsCard: seven equal bars from the card's left edge to
+// its right one, gaps even to a column, names and hours at their bars.
+func TestWeekChartFillsItsCard(t *testing.T) {
+	names := [7]string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}
+	week := func(hours float64) (days [7]DayBar) {
+		for i := range days {
+			days[i] = DayBar{Name: names[i], Today: i == 6, Segs: []Seg{{hours, fgStyle}}}
+		}
+		return days
+	}
+	for _, hours := range []float64{0, 0.75, 4.5, 10.5} {
+		for inner := 41; inner <= 160; inner++ {
+			lines := WeekChart(week(hours), inner)
+			for i := range lines {
+				lines[i] = ansiRe.ReplaceAllString(lines[i], "")
+				if w := lipgloss.Width(lines[i]); w > inner {
+					t.Fatalf("inner %d: %q is %d wide", inner, lines[i], w)
+				}
+			}
+			bars, days, vals := spans(lines[3]), spans(lines[4]), spans(lines[5])
+			if len(bars) != 7 || len(days) != 7 || len(vals) != 7 {
+				t.Fatalf("inner %d, %vh: want seven of each:\n%s", inner, hours, strings.Join(lines, "\n"))
+			}
+			if bars[0][0] != 0 || bars[6][1] != inner {
+				t.Errorf("inner %d: bars span %d to %d", inner, bars[0][0], bars[6][1])
+			}
+			least, most := inner, 0
+			for i, b := range bars {
+				if b[1]-b[0] != bars[0][1] {
+					t.Errorf("inner %d: bar %d is %d wide, the first %d", inner, i, b[1]-b[0], bars[0][1])
+				}
+				if i > 0 {
+					gap := b[0] - bars[i-1][1]
+					least, most = min(least, gap), max(most, gap)
+				}
+				if days[i][0] != b[0] {
+					t.Errorf("inner %d: %s starts at %d, its bar at %d", inner, names[i], days[i][0], b[0])
+				}
+				// Sunday's hours may be wider than its bar: they end with it.
+				if vals[i][0] != b[0] && !(i == 6 && vals[i][1] == inner) {
+					t.Errorf("inner %d: %s's hours start at %d, its bar at %d", inner, names[i], vals[i][0], b[0])
+				}
+			}
+			if least < 2 || most-least > 1 {
+				t.Errorf("inner %d: gaps from %d to %d", inner, least, most)
+			}
+		}
+		// Under the narrowest chart nothing moves: the end is cut off.
+		narrowest := WeekChart(week(hours), 40)
+		for inner := 16; inner < 40; inner++ {
+			for i, l := range WeekChart(week(hours), inner) {
+				full := []rune(pad(ansiRe.ReplaceAllString(narrowest[i], ""), 40))
+				if got := pad(ansiRe.ReplaceAllString(l, ""), inner); got != string(full[:inner]) {
+					t.Fatalf("inner %d: %q, want %q", inner, got, string(full[:inner]))
+				}
+			}
+		}
+	}
+	// Days to come have no bar; those before keep their place.
+	days := week(3)
+	for i := range days {
+		days[i].Today, days[i].Future = i == 2, i > 2
+	}
+	lines := WeekChart(days, 70)
+	if bars, n := spans(ansiRe.ReplaceAllString(lines[3], "")), spans(ansiRe.ReplaceAllString(lines[4], "")); len(bars) != 3 || len(n) != 7 || bars[2][0] != n[2][0] {
+		t.Errorf("a week half gone:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+// TestCaptureProfile writes the plain text of a Board profile when
+// CAPTURE_DIR is set, for review.
+func TestCaptureProfile(t *testing.T) {
+	dir := os.Getenv("CAPTURE_DIR")
+	if dir == "" {
+		t.Skip("CAPTURE_DIR not set")
+	}
+	for _, c := range []struct{ w, h int }{{152, 41}, {112, 60}, {60, 90}, {36, 90}} {
+		out, _ := Render(Screen{Profile: sample(), Now: now, Width: c.w, Height: c.h, Hint: "esc back"})
+		os.WriteFile(fmt.Sprintf("%s/profile-%dx%d.txt", dir, c.w, c.h), []byte(ansiRe.ReplaceAllString(out, "")), 0o644)
+	}
+	// A finished week, seen on its Sunday.
+	p, sunday := sample(), now.AddDate(0, 0, 4)
+	p.TodayKey, p.StudyingSince = "2026-12-20", nil
+	for i, h := range []float64{2.5, 1, 4.1, 3.2, 0.5, 6, 10.5} {
+		p.Days[sunday.AddDate(0, 0, i-6).Format(DayKey)] = h
+	}
+	for _, c := range []struct{ w, h int }{{152, 41}, {94, 60}, {60, 90}} {
+		out, _ := Render(Screen{Profile: p, Now: sunday, Width: c.w, Height: c.h, Hint: "esc back"})
+		os.WriteFile(fmt.Sprintf("%s/profile-sunday-%dx%d.txt", dir, c.w, c.h), []byte(ansiRe.ReplaceAllString(out, "")), 0o644)
 	}
 }

@@ -176,15 +176,15 @@ func xpBar(frac float64, w int) string {
 }
 
 // ProfileHeadlines: the hours all time, with the longest streak and the
-// best day under them; the hours this week, with today, the average a day
+// best day under them; the hours today, with this week's, the average a day
 // so far this week and the streak.
 func ProfileHeadlines(p api.UserProfile, today time.Time) (Headline, Headline) {
 	_, best := BestDay(p, today)
 	return Headline{Title: "Total hours", Value: FormatHours(p.TotalHours), Style: levelStyle, More: []Card{
 		{fmt.Sprintf("%dd", p.BestStreak), "longest streak", "longest", fgStyle},
 		{FormatHours(best), "best day", "", fgStyle},
-	}}, Headline{Title: "Hours this week", Value: FormatHours(WeekHours(p, today)), Style: todayStyle, More: []Card{
-		{FormatHours(p.Days[today.Format(DayKey)]), "today", "", fgStyle},
+	}}, Headline{Title: "Hours today", Value: FormatHours(p.Days[today.Format(DayKey)]), Style: todayStyle, More: []Card{
+		{FormatHours(WeekHours(p, today)), "this week", "week", fgStyle},
 		{FormatHours(WeekAverage(p, today)), "avg/day", "avg", fgStyle},
 		{fmt.Sprintf("%dd", p.CurrentStreak), "streak", "", streakStyle},
 	}}
@@ -204,7 +204,7 @@ func WeekModule(p api.UserProfile, today time.Time, inner int) Module {
 		days[i] = DayBar{Name: d.Format("Mon"), Today: d.Equal(today), Future: d.After(today),
 			Segs: []Seg{{p.Days[d.Format(DayKey)], st}}}
 	}
-	// The week's hours and the streak are in the headlines above.
+	// The week's hours and the streak are under today's hours, above.
 	return Module{Title: "This week", Body: WeekChart(days, inner)}
 }
 
@@ -229,12 +229,50 @@ func (d DayBar) total() float64 {
 	return t
 }
 
+// minBar and minGap are the narrowest a bar of the week chart and the space
+// after it get.
+const minBar, minGap = 4, 2
+
+// weekSlots splits inner columns over the seven bars: all equally wide,
+// the first at the left edge and the last ending at the right one, with
+// gaps that differ by a column at most. Under the narrowest chart it
+// returns that chart, for the caller to clip.
+func weekSlots(inner int) (starts [7]int, barW int) {
+	w := max(inner, 7*minBar+6*minGap)
+	barW = (w - 6*minGap) / 7
+	for i := range starts {
+		// Rounded down, so a wider gap comes before Sunday: its hours may
+		// be wider than its bar, and then need the room.
+		starts[i] = i * (w - barW) / 6
+	}
+	return starts, barW
+}
+
 // WeekChart draws seven bars four lines high, the day names and the hours
-// under them, as wide as fits in inner (up to nine columns a day). A bar
-// of several subjects is stacked in their colours.
+// under them, across the whole of inner. A bar of several subjects is
+// stacked in their colours.
 func WeekChart(days [7]DayBar, inner int) []string {
-	slot := max(6, min(9, (inner+2)/7))
-	barW := slot - 2
+	starts, barW := weekSlots(inner)
+	clip := lipgloss.NewStyle().MaxWidth(inner)
+	// line puts a cell at each bar's left edge. One that would pass the
+	// chart's right edge moves left, a space from its neighbour. A chart
+	// wider than inner is cut off there.
+	right := starts[6] + barW
+	line := func(cells [7]string) string {
+		out, end := "", 0
+		for i, c := range cells {
+			if c == "" {
+				continue
+			}
+			at := min(starts[i], right-lipgloss.Width(c))
+			if i > 0 {
+				at = max(at, end+1)
+			}
+			out = pad(out, at) + c
+			end = lipgloss.Width(out)
+		}
+		return clip.Render(out)
+	}
 	const rows = 4
 	const levels = "▁▂▃▄▅▆▇█"
 	top := 1.0
@@ -263,41 +301,34 @@ func WeekChart(days [7]DayBar, inner int) []string {
 	}
 	var lines []string
 	for r := rows - 1; r >= 0; r-- {
-		var b strings.Builder
+		var cells [7]string
 		for i, d := range days {
 			cell := fill[i] - r*8
 			switch {
 			case d.Future:
-				b.WriteString(strings.Repeat(" ", barW))
 			case cell >= 8:
-				b.WriteString(styleAt(d, fill[i], r*8+7).Render(strings.Repeat("█", barW)))
+				cells[i] = styleAt(d, fill[i], r*8+7).Render(strings.Repeat("█", barW))
 			case cell > 0:
-				b.WriteString(styleAt(d, fill[i], r*8+cell-1).Render(strings.Repeat(string([]rune(levels)[cell-1]), barW)))
+				cells[i] = styleAt(d, fill[i], r*8+cell-1).Render(strings.Repeat(string([]rune(levels)[cell-1]), barW))
 			case r == 0:
-				b.WriteString(trackStyle.Render(strings.Repeat("─", barW)))
-			default:
-				b.WriteString(strings.Repeat(" ", barW))
+				cells[i] = trackStyle.Render(strings.Repeat("─", barW))
 			}
-			b.WriteString("  ")
 		}
-		lines = append(lines, strings.TrimRight(b.String(), " "))
+		lines = append(lines, line(cells))
 	}
-	var names, vals strings.Builder
-	for _, d := range days {
+	var names, vals [7]string
+	for i, d := range days {
 		val := FormatHours(d.total())
 		switch {
 		case d.Today:
-			names.WriteString(todayStyle.Render(pad(d.Name, slot)))
-			vals.WriteString(common.AccentStyle.Render(pad(val, slot)))
+			names[i], vals[i] = todayStyle.Render(d.Name), common.AccentStyle.Render(val)
 		case d.Future:
-			names.WriteString(muted.Render(pad(d.Name, slot)))
-			vals.WriteString(pad("", slot))
+			names[i] = muted.Render(d.Name)
 		default:
-			names.WriteString(muted.Render(pad(d.Name, slot)))
-			vals.WriteString(fgStyle.Render(pad(val, slot)))
+			names[i], vals[i] = muted.Render(d.Name), fgStyle.Render(val)
 		}
 	}
-	return append(lines, strings.TrimRight(names.String(), " "), strings.TrimRight(vals.String(), " "))
+	return append(lines, line(names), line(vals))
 }
 
 // heatW is how wide a heatmap of n weeks is: a day label, two spaces, and

@@ -210,8 +210,8 @@ func (m Model) weekModule(days [7]profile.DayBar, monday time.Time, inner int) p
 	default:
 		title = "Week of " + monday.Format("2 Jan 2006")
 	}
-	// This week's hours and the streak are in the headlines above; another
-	// week's hours are not.
+	// This week's hours and the streak are above, under today's hours;
+	// another week's hours are not.
 	note := ""
 	if m.weekOffset != 0 {
 		note = common.AccentStyle.Render(profile.FormatHours(total))
