@@ -75,6 +75,14 @@ func (m Model) handleEntry(msg tea.KeyMsg) (Model, tea.Cmd) {
 // maxSession is the longest session the database accepts (sessions_sane).
 const maxSession = 16 * time.Hour
 
+// clampPlan brings planned minutes within 5 and the longest session.
+func clampPlan(minutes int) int {
+	return min(max(minutes, 5), int(maxSession/time.Minute))
+}
+
+// offlineText says that a saved session is still waiting for the server.
+const offlineText = "Offline: session kept on this computer, will save when back online"
+
 // parseStudyTime accepts minutes ("90"), a duration ("1h30m") or h:mm ("1:30")
 // and returns seconds. Anything under a minute or over 16 hours (the longest
 // session the database accepts) is rejected.
@@ -116,16 +124,14 @@ func (m Model) save(seconds int) (Model, tea.Cmd) {
 	overtime := max(0, seconds-planned*60)
 	completed := seconds >= planned*60
 
-	if err := m.client.CreateSession(m.habit.ID, planned, seconds, overtime, completed, m.startedAt); errors.Is(err, api.ErrQueued) {
-		m.lastErr = "Offline: session kept on this computer, will save when back online"
-	} else if err != nil {
+	err := m.client.CreateSession(m.habit.ID, planned, seconds, overtime, completed, m.startedAt)
+	queued := errors.Is(err, api.ErrQueued)
+	if err != nil && !queued {
 		// Refused by the server: keep the session on screen so it is not
 		// lost; the same keys try again, x discards it.
 		m.entering = false
 		m.lastErr = "Could not save session (try again, or x to discard): " + err.Error()
 		return m, nil
-	} else {
-		m.lastErr = ""
 	}
 
 	endMsg := common.SessionEndMsg{
@@ -137,6 +143,9 @@ func (m Model) save(seconds int) (Model, tea.Cmd) {
 	}
 
 	m.reset()
+	if queued {
+		m.lastErr = offlineText
+	}
 	return m, func() tea.Msg { return endMsg }
 }
 

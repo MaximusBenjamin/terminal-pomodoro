@@ -69,6 +69,7 @@ func (m Model) handleIdle(msg idleMsg) (Model, tea.Cmd) {
 func (m Model) resume() (Model, tea.Cmd) {
 	m.answered()
 	now := time.Now()
+	m.secondStart = now.Add(-m.spent)
 	m.segmentStart = now
 	m.segmentBaseElapsed = m.elapsed
 	state := "running"
@@ -80,7 +81,7 @@ func (m Model) resume() (Model, tea.Cmd) {
 	}
 	m.tickGen++
 	client, base := m.client, m.elapsed
-	return m, tea.Batch(tickCmd(m.tickGen), writeLiveStateCmd(func() error {
+	return m, tea.Batch(tickCmd(time.Second-m.spent, m.tickGen), writeLiveStateCmd(func() error {
 		return client.PatchLiveState(state, &now, base)
 	}))
 }

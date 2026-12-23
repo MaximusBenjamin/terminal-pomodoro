@@ -48,6 +48,12 @@ type Model struct {
 	elapsed        int // total seconds counted
 	startedAt      time.Time
 
+	// The second being counted: when it began, and how much of it had passed at
+	// the last pause. secondStart keeps Go's monotonic reading, so setting the
+	// computer's clock changes nothing.
+	secondStart time.Time
+	spent       time.Duration
+
 	// "Still studying?" check (see checkin.go)
 	lastAnswer int  // elapsed when the user last showed they were there
 	asking     bool // a question is open
@@ -118,9 +124,16 @@ func (m *Model) reset() {
 	m.missed = false
 	m.entering = false
 	m.entry = ""
+	m.lastErr = ""
 	if m.habitGone {
 		m.firstHabit()
 	}
+}
+
+// pause stops the count, keeping the part of a second not yet counted.
+func (m *Model) pause() {
+	m.state = Paused
+	m.spent = min(time.Since(m.secondStart), 999*time.Millisecond)
 }
 
 // firstHabit puts the first subject on the timer, or none.
@@ -188,7 +201,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			return m.handleStop()
 		case "+", "=":
 			if m.state == Idle {
-				m.plannedMinutes += 5
+				m.plannedMinutes = clampPlan(m.plannedMinutes + 5)
 			}
 		case "-":
 			if m.state == Idle && m.plannedMinutes > 5 {
@@ -221,6 +234,11 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		m.progress.Width = min(msg.Width-10, 40)
+
+	case common.PendingMsg:
+		if msg.Left == 0 && m.lastErr == offlineText {
+			m.lastErr = ""
+		}
 
 	case common.HabitSelectedMsg:
 		m.setHabitByID(msg.ID)
@@ -266,17 +284,18 @@ func (m Model) handleStartPause() (Model, tea.Cmd) {
 		m.state = Running
 		m.startedAt = now
 		m.tickCount = 0
+		m.secondStart, m.spent = time.Now(), 0 // not now: Local drops the monotonic reading
 		m.segmentStart = now
 		m.segmentBaseElapsed = 0
 		m.remote = nil // a local run takes over the display from any mirrored one
 		m.tickGen++
 		client, habitID, planned := m.client, m.habit.ID, m.plannedMinutes
-		return m, tea.Batch(tickCmd(m.tickGen), writeLiveStateCmd(func() error {
+		return m, tea.Batch(tickCmd(time.Second, m.tickGen), writeLiveStateCmd(func() error {
 			return client.StartLiveState(habitID, planned, now)
 		}))
 	case Running, Overtime:
 		m.answered()
-		m.state = Paused
+		m.pause()
 		client, base := m.client, m.elapsed
 		return m, writeLiveStateCmd(func() error {
 			return client.PatchLiveState("paused", nil, base)
@@ -321,6 +340,7 @@ func (m Model) handleTick() (Model, tea.Cmd) {
 		return m, nil
 	}
 
+	m.secondStart = time.Now()
 	m.elapsed++
 	m.tickCount++
 	cmds := []tea.Cmd{}
@@ -340,7 +360,7 @@ func (m Model) handleTick() (Model, tea.Cmd) {
 		if m.askedFor >= secs(answerWindow) {
 			m.asking = false
 			m.missed = true
-			m.state = Paused
+			m.pause()
 			client, base := m.client, m.elapsed
 			return m, tea.Batch(playBells(), writeLiveStateCmd(func() error {
 				return client.PatchLiveState("paused", nil, base)
@@ -357,7 +377,7 @@ func (m Model) handleTick() (Model, tea.Cmd) {
 		cmds = append(cmds, writeLiveStateCmd(m.client.HeartbeatLiveState))
 	}
 
-	return m, tea.Batch(append(cmds, tickCmd(m.tickGen))...)
+	return m, tea.Batch(append(cmds, tickCmd(time.Second, m.tickGen))...)
 }
 
 // handleRemoteTick re-arms the once-a-second remote ticker (which advances the
@@ -423,7 +443,7 @@ func (m Model) recoverClosedRun(ls *common.LiveState) (Model, bool) {
 		m.setHabitByID(ls.HabitID)
 	}
 	if ls.PlannedMinutes > 0 {
-		m.plannedMinutes = ls.PlannedMinutes
+		m.plannedMinutes = clampPlan(ls.PlannedMinutes)
 	}
 	m.elapsed = seconds
 	m.startedAt = ls.UpdatedAt.Add(-time.Duration(seconds) * time.Second)
@@ -573,17 +593,9 @@ func (m Model) viewRemote() string {
 	isOver := r.State == "overtime" || elapsed >= planned
 	isPaused := r.State == "paused"
 
-	var minutes, seconds int
-	if isOver {
-		minutes = elapsed / 60
-		seconds = elapsed % 60
-	} else {
-		rem := planned - elapsed
-		if rem < 0 {
-			rem = 0
-		}
-		minutes = rem / 60
-		seconds = rem % 60
+	shown := elapsed
+	if !isOver {
+		shown = planned - elapsed
 	}
 
 	var timeStyle lipgloss.Style
@@ -631,7 +643,7 @@ func (m Model) viewRemote() string {
 	}
 
 	sections := []string{
-		bigTime(minutes, seconds, timeStyle),
+		bigTime(shown, timeStyle),
 		"",
 		m.progress.ViewAs(pct),
 		"",
@@ -644,23 +656,19 @@ func (m Model) viewRemote() string {
 }
 
 func (m Model) renderBigTime() string {
-	var minutes, seconds int
+	var shown int
 	isOvertime := m.state == Overtime
 
 	isPausedOvertime := m.state == Paused && m.overtime() > 0
 
 	if m.state == Confirming {
 		// Show total elapsed time during confirmation
-		minutes = m.elapsed / 60
-		seconds = m.elapsed % 60
+		shown = m.elapsed
 	} else if isOvertime || isPausedOvertime {
 		// Show total elapsed time (planned + overtime)
-		total := m.elapsed
-		minutes = total / 60
-		seconds = total % 60
+		shown = m.elapsed
 	} else {
-		minutes = m.remaining() / 60
-		seconds = m.remaining() % 60
+		shown = m.remaining()
 	}
 
 	// Style the time based on state
@@ -674,40 +682,31 @@ func (m Model) renderBigTime() string {
 		timeStyle = lipgloss.NewStyle().Foreground(theme.ColorAccent).Bold(true)
 	}
 
-	return bigTime(minutes, seconds, timeStyle)
+	return bigTime(shown, timeStyle)
 }
 
-// bigTime renders mm:ss as the 3-line tall ASCII display in the given style.
-// minutes is clamped to two digits.
-func bigTime(minutes, seconds int, style lipgloss.Style) string {
-	if minutes > 99 {
-		minutes = 99
+// bigTime renders a time in the 3-line tall ASCII display in the given style:
+// mm:ss below 100 minutes, h:mm:ss from there.
+func bigTime(seconds int, style lipgloss.Style) string {
+	seconds = max(0, seconds)
+	text := fmt.Sprintf("%02d:%02d", seconds/60, seconds%60)
+	if seconds >= 100*60 {
+		text = fmt.Sprintf("%d:%02d:%02d", seconds/3600, seconds/60%60, seconds%60)
 	}
-	if minutes < 0 {
-		minutes = 0
-	}
-	d1 := minutes / 10
-	d2 := minutes % 10
-	d3 := seconds / 10
-	d4 := seconds % 10
 
 	var lines [3]string
-	for row := 0; row < 3; row++ {
-		parts := []string{
-			bigDigits[d1][row], " ",
-			bigDigits[d2][row], " ",
-			bigColon[row], " ",
-			bigDigits[d3][row], " ",
-			bigDigits[d4][row],
+	for row := range lines {
+		parts := make([]string, 0, len(text))
+		for _, r := range text {
+			if r == ':' {
+				parts = append(parts, bigColon[row])
+			} else {
+				parts = append(parts, bigDigits[r-'0'][row])
+			}
 		}
-		lines[row] = strings.Join(parts, "")
+		lines[row] = style.Render(strings.Join(parts, " "))
 	}
-
-	styled := make([]string, 3)
-	for i, line := range lines {
-		styled[i] = style.Render(line)
-	}
-	return lipgloss.JoinVertical(lipgloss.Center, styled...)
+	return lipgloss.JoinVertical(lipgloss.Center, lines[:]...)
 }
 
 func (m Model) renderProgress() string {

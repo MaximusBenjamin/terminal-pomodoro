@@ -21,6 +21,13 @@ type HabitSelectedMsg struct {
 // StatsRefreshMsg triggers a stats data reload.
 type StatsRefreshMsg struct{}
 
+// PendingMsg reports on the sessions kept on this computer after a try at
+// sending them.
+type PendingMsg struct {
+	Sent int // saved to the account just now
+	Left int // still waiting
+}
+
 // Habit represents a study habit.
 type Habit struct {
 	ID              int

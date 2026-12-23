@@ -13,9 +13,10 @@ type TickMsg struct {
 	gen  int // tick chain this tick belongs to (see Model.tickGen)
 }
 
-// tickCmd returns a command that ticks every second for tick chain gen.
-func tickCmd(gen int) tea.Cmd {
-	return tea.Tick(time.Second, func(t time.Time) tea.Msg {
+// tickCmd returns a command that ticks once after d, for tick chain gen. d is a
+// second, or what is left of one after a pause.
+func tickCmd(d time.Duration, gen int) tea.Cmd {
+	return tea.Tick(d, func(t time.Time) tea.Msg {
 		return TickMsg{Time: t, gen: gen}
 	})
 }

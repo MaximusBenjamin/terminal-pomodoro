@@ -36,16 +36,15 @@ func statsPollCmd() tea.Cmd {
 }
 
 // flushPendingCmd sends timer sessions that were kept offline after a failed
-// save (see api.FlushPendingSessions). When any went through, stats refresh.
+// save (see api.FlushPendingSessions) and reports what was sent and what waits.
+// With nothing waiting it still reports: another window may have sent it.
 func flushPendingCmd(c *api.Client) tea.Cmd {
-	if c.PendingSessions() == 0 {
-		return nil
-	}
 	return func() tea.Msg {
-		if n, _ := c.FlushPendingSessions(); n > 0 {
-			return common.StatsRefreshMsg{}
+		if c.PendingSessions() == 0 {
+			return common.PendingMsg{}
 		}
-		return nil
+		sent, _ := c.FlushPendingSessions()
+		return common.PendingMsg{Sent: sent, Left: c.PendingSessions()}
 	}
 }
 
@@ -351,6 +350,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, cmd)
 		m.log, cmd = m.log.Update(common.LogRefreshMsg{})
 		cmds = append(cmds, cmd)
+		return m, tea.Batch(cmds...)
+
+	case common.PendingMsg:
+		var cmds []tea.Cmd
+		var cmd tea.Cmd
+		m.timer, cmd = m.timer.Update(msg)
+		cmds = append(cmds, cmd)
+		if msg.Sent > 0 {
+			cmds = append(cmds, m.board.SessionChanged())
+			m.stats, cmd = m.stats.Update(common.StatsRefreshMsg{})
+			cmds = append(cmds, cmd)
+			m.log, cmd = m.log.Update(common.LogRefreshMsg{})
+			cmds = append(cmds, cmd)
+		}
 		return m, tea.Batch(cmds...)
 
 	case statsPollMsg:
