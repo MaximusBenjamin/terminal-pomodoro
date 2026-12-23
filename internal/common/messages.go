@@ -1,15 +1,9 @@
 package common
 
-import "time"
-
-// SessionEndMsg is sent when a timer session ends (user stops or timer completes).
-type SessionEndMsg struct {
-	HabitID         int
-	PlannedMinutes  int
-	ActualSeconds   int
-	OvertimeSeconds int
-	Completed       bool
-}
+import (
+	"fmt"
+	"time"
+)
 
 // HabitSelectedMsg is sent when the user selects a habit.
 type HabitSelectedMsg struct {
@@ -24,8 +18,32 @@ type StatsRefreshMsg struct{}
 // PendingMsg reports on the sessions kept on this computer after a try at
 // sending them.
 type PendingMsg struct {
-	Sent int // saved to the account just now
-	Left int // still waiting
+	Sent     int       // saved just now
+	Left     int       // still waiting
+	Refused  []Refused // refused by the server just now
+	SetAside []string  // damaged files set aside since the last report
+	Saved    bool      // the answer to a session just saved on the timer
+}
+
+// Refused is a session the server would not take. It stays on this computer
+// and is tried again at the next start.
+type Refused struct {
+	Start   time.Time
+	Seconds int
+	Reason  string
+}
+
+// Text says so to the person.
+func (r Refused) Text() string {
+	length := fmt.Sprintf("%ds", r.Seconds)
+	switch {
+	case r.Seconds >= 3600:
+		length = fmt.Sprintf("%dh %dm", r.Seconds/3600, r.Seconds/60%60)
+	case r.Seconds >= 60:
+		length = fmt.Sprintf("%dm", r.Seconds/60)
+	}
+	return fmt.Sprintf("The server refused a session (%s, %s): %s. It is kept on this computer and tried again at the next start.",
+		r.Start.Local().Format("15:04"), length, r.Reason)
 }
 
 // Habit represents a study habit.

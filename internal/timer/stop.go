@@ -1,14 +1,12 @@
 package timer
 
 import (
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
-	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -83,6 +81,14 @@ func clampPlan(minutes int) int {
 // offlineText says that a saved session is still waiting for the server.
 const offlineText = "Offline: session kept on this computer, will save when back online"
 
+// offline is offlineText for n waiting sessions.
+func offline(n int) string {
+	if n > 1 {
+		return fmt.Sprintf("Offline: %d sessions kept on this computer, will save when back online", n)
+	}
+	return offlineText
+}
+
 // parseStudyTime accepts minutes ("90"), a duration ("1h30m") or h:mm ("1:30")
 // and returns seconds. Anything under a minute or over 16 hours (the longest
 // session the database accepts) is rejected.
@@ -113,40 +119,37 @@ func parseStudyTime(s string) (int, bool) {
 	return secs(d), true
 }
 
-// save records a session of the given length, starting when the timer did.
+// save keeps a session of the given length, starting when the timer did, on
+// this computer, and returns a command that sends it.
 func (m Model) save(seconds int) (Model, tea.Cmd) {
 	if seconds <= 0 {
 		m.reset()
 		return m, nil
 	}
 
-	planned := m.plannedMinutes
-	overtime := max(0, seconds-planned*60)
-	completed := seconds >= planned*60
-
-	err := m.client.CreateSession(m.habit.ID, planned, seconds, overtime, completed, m.startedAt)
-	queued := errors.Is(err, api.ErrQueued)
-	if err != nil && !queued {
-		// Refused by the server: keep the session on screen so it is not
-		// lost; the same keys try again, x discards it.
+	err := m.client.KeepSessions([]api.NewSession{{
+		HabitID:         m.habit.ID,
+		PlannedMinutes:  m.plannedMinutes,
+		ActualSeconds:   seconds,
+		OvertimeSeconds: max(0, seconds-m.plannedMinutes*60),
+		Completed:       seconds >= m.plannedMinutes*60,
+		Start:           m.startedAt,
+	}})
+	if err != nil {
+		// Neither this computer nor the server took it: keep the session on
+		// screen so it is not lost; the same keys try again, x discards it.
 		m.entering = false
 		m.lastErr = "Could not save session (try again, or x to discard): " + err.Error()
 		return m, nil
 	}
 
-	endMsg := common.SessionEndMsg{
-		HabitID:         m.habit.ID,
-		PlannedMinutes:  planned,
-		ActualSeconds:   seconds,
-		OvertimeSeconds: overtime,
-		Completed:       completed,
-	}
-
 	m.reset()
-	if queued {
-		m.lastErr = offlineText
+	client := m.client
+	return m, func() tea.Msg {
+		msg := client.SendPending().Msg()
+		msg.Saved = true
+		return msg
 	}
-	return m, func() tea.Msg { return endMsg }
 }
 
 // clock formats seconds as m:ss or h:mm:ss.

@@ -35,16 +35,19 @@ func statsPollCmd() tea.Cmd {
 	})
 }
 
-// flushPendingCmd sends timer sessions that were kept offline after a failed
-// save (see api.FlushPendingSessions) and reports what was sent and what waits.
-// With nothing waiting it still reports: another window may have sent it.
-func flushPendingCmd(c *api.Client) tea.Cmd {
+// sendPendingCmd sends the timer sessions kept on this computer (see
+// api.SendPending) and reports what was sent and what waits. With nothing
+// waiting it still reports: another window may have sent it.
+func sendPendingCmd(c *api.Client) tea.Cmd {
+	return func() tea.Msg { return c.SendPending().Msg() }
+}
+
+// startPendingCmd is sendPendingCmd at the start of the app: refused sessions
+// are tried once more.
+func startPendingCmd(c *api.Client) tea.Cmd {
 	return func() tea.Msg {
-		if c.PendingSessions() == 0 {
-			return common.PendingMsg{}
-		}
-		sent, _ := c.FlushPendingSessions()
-		return common.PendingMsg{Sent: sent, Left: c.PendingSessions()}
+		_ = c.RequeueRefused() // if not, they stay where they are until next time
+		return c.SendPending().Msg()
 	}
 }
 
@@ -70,6 +73,9 @@ type Model struct {
 	// notice is a one-time message under the tab (such as "Signed in as
 	// ..."); the next key press clears it.
 	notice string
+	// warnings are about sessions and files (a refused session, a damaged
+	// file), shown under the tab until the next key press.
+	warnings []string
 	// updateLine says a newer tpom is out (shown under the tab, always).
 	updateLine string
 	// signIn is set when the app quit to show the sign-in screen; signOut
@@ -108,6 +114,11 @@ type UpdateMsg string
 
 // SetNotice shows a one-time message under the tab.
 func (m *Model) SetNotice(text string) { m.notice = text }
+
+// AddWarning shows a warning under the tab. The latest three are kept.
+func (m *Model) AddWarning(text string) {
+	m.warnings = append(m.warnings[max(0, len(m.warnings)-2):len(m.warnings):len(m.warnings)], text)
+}
 
 // Tab is the tab showing; StartOn opens the app on t.
 func (m Model) Tab() common.Tab       { return m.activeTab }
@@ -163,7 +174,7 @@ func (m Model) Init() tea.Cmd {
 		m.settings.Init(),
 		m.todo.Init(),
 		statsPollCmd(),
-		flushPendingCmd(m.client),
+		startPendingCmd(m.client),
 	)
 }
 
@@ -236,7 +247,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 
 	case tea.KeyMsg:
-		m.notice = ""
+		m.notice, m.warnings = "", nil
 		if m.quitConfirm {
 			m.quitConfirm = false
 			switch msg.String() {
@@ -330,18 +341,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.setTab(common.TimerTab)
 		return m, nil
 
-	case common.SessionEndMsg:
-		// Session ended; refresh stats, log and the board (your hours and
-		// your profile changed).
-		var cmds []tea.Cmd
-		var cmd tea.Cmd
-		cmds = append(cmds, m.board.SessionChanged())
-		m.stats, cmd = m.stats.Update(common.StatsRefreshMsg{})
-		cmds = append(cmds, cmd)
-		m.log, cmd = m.log.Update(common.LogRefreshMsg{})
-		cmds = append(cmds, cmd)
-		return m, tea.Batch(cmds...)
-
 	case common.StatsRefreshMsg:
 		// Refresh both stats and log when stats refresh is triggered (e.g. from log edits)
 		var cmds []tea.Cmd
@@ -357,6 +356,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.timer, cmd = m.timer.Update(msg)
 		cmds = append(cmds, cmd)
+		for _, r := range msg.Refused {
+			m.AddWarning(r.Text())
+		}
+		for _, path := range msg.SetAside {
+			m.AddWarning("A damaged file with unsent sessions was set aside: " + path)
+		}
+		// Your hours and your profile changed.
 		if msg.Sent > 0 {
 			cmds = append(cmds, m.board.SessionChanged())
 			m.stats, cmd = m.stats.Update(common.StatsRefreshMsg{})
@@ -370,7 +376,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Background safety net: pull sessions/log/todos created on another device.
 		// Always re-arm; skip refreshing a view whose editor is mid-edit so an
 		// in-flight reload never clobbers what the user is typing.
-		cmds := []tea.Cmd{statsPollCmd(), flushPendingCmd(m.client)}
+		cmds := []tea.Cmd{statsPollCmd(), sendPendingCmd(m.client)}
 		var cmd tea.Cmd
 		m.stats, cmd = m.stats.Update(common.StatsRefreshMsg{})
 		cmds = append(cmds, cmd)
@@ -590,6 +596,9 @@ func (m Model) View() string {
 	extra := ""
 	if m.notice != "" {
 		extra += "\n\n" + common.SuccessStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(m.notice)
+	}
+	for _, w := range m.warnings {
+		extra += "\n\n" + common.WarningStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(w)
 	}
 	if m.updateLine != "" {
 		red := lipgloss.Color("196")

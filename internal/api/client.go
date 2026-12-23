@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
@@ -33,6 +34,12 @@ type Client struct {
 	// local is set when tpom is used without an account: everything is kept
 	// in the offline file instead (see offline.go).
 	local *offlineStore
+	// queue is what this client remembers about the sessions it queued (see
+	// outbox.go).
+	queue queueState
+	// ahead is how far this computer's clock was ahead of the server's at the
+	// last reply, in nanoseconds (see clockAhead).
+	ahead atomic.Int64
 }
 
 // NewClient creates a new Supabase API client with the stored auth token.
@@ -107,6 +114,17 @@ func (c *Client) Close() error {
 	return nil
 }
 
+// noteClock remembers the difference between the server's clock, from the
+// Date header of a reply, and this computer's.
+func (c *Client) noteClock(resp *http.Response) {
+	if t, err := http.ParseTime(resp.Header.Get("Date")); err == nil {
+		c.ahead.Store(int64(time.Since(t)))
+	}
+}
+
+// clockAhead is how far this computer's clock is ahead of the server's.
+func (c *Client) clockAhead() time.Duration { return time.Duration(c.ahead.Load()) }
+
 // doRequest performs an HTTP request to the Supabase REST API.
 func (c *Client) doRequest(method, path string, body interface{}, headers map[string]string) ([]byte, error) {
 	if c.local != nil {
@@ -139,6 +157,7 @@ func (c *Client) doRequest(method, path string, body interface{}, headers map[st
 		return nil, fmt.Errorf("executing request: %w", err)
 	}
 	defer resp.Body.Close()
+	c.noteClock(resp)
 
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -178,6 +197,7 @@ func (c *Client) doRequest(method, path string, body interface{}, headers map[st
 			return nil, fmt.Errorf("executing retry request: %w", err)
 		}
 		defer retryResp.Body.Close()
+		c.noteClock(retryResp)
 
 		data, err = io.ReadAll(retryResp.Body)
 		if err != nil {
@@ -335,27 +355,6 @@ type SessionWithHabit struct {
 	ActualSecs int
 	Overtime   int // overtime_seconds
 	Completed  bool
-}
-
-// CreateSession saves a timed session. start is when the timer was started, so
-// that saving less than the measured time keeps the session on the right day.
-func (c *Client) CreateSession(habitID, plannedMinutes, actualSeconds, overtimeSeconds int, completed bool, start time.Time) error {
-	if c.local != nil {
-		return c.local.createSession(habitID, plannedMinutes, actualSeconds, overtimeSeconds, completed, start)
-	}
-
-	body := map[string]interface{}{
-		"habit_id":         habitID,
-		"planned_minutes":  plannedMinutes,
-		"actual_seconds":   actualSeconds,
-		"overtime_seconds": overtimeSeconds,
-		"completed":        completed,
-		"start_time":       start.Format(time.RFC3339),
-	}
-	// A failed timer save must not lose the hours: insertSession keeps the row
-	// in the local outbox and returns ErrQueued when the server is unreachable.
-	_, _ = c.FlushPendingSessions()
-	return c.insertSession(body)
 }
 
 func (c *Client) CreateManualSession(habitID int, startTime, endTime time.Time, actualSeconds int) error {

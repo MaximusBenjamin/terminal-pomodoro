@@ -98,7 +98,8 @@ type Model struct {
 
 // sessionClient is the part of api.Client the timer uses.
 type sessionClient interface {
-	CreateSession(habitID, plannedMinutes, actualSeconds, overtimeSeconds int, completed bool, start time.Time) error
+	KeepSessions([]api.NewSession) error
+	SendPending() api.PendingResult
 
 	// live_state: the published state of the run, for other devices.
 	GetLiveState() (*common.LiveState, error)
@@ -236,8 +237,14 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		m.progress.Width = min(msg.Width-10, 40)
 
 	case common.PendingMsg:
-		if msg.Left == 0 && m.lastErr == offlineText {
-			m.lastErr = ""
+		shown := strings.HasPrefix(m.lastErr, "Offline: ")
+		switch {
+		case msg.Left == 0:
+			if shown {
+				m.lastErr = ""
+			}
+		case shown || (msg.Saved && m.state == Idle && m.lastErr == ""):
+			m.lastErr = offline(msg.Left)
 		}
 
 	case common.HabitSelectedMsg:

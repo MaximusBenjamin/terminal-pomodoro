@@ -123,9 +123,7 @@ func TestB13PlanFromTheServerIsBroughtWithinRange(t *testing.T) {
 // offlineClient keeps every session for later, as with no connection.
 type offlineClient struct{ fakeClient }
 
-func (c *offlineClient) CreateSession(int, int, int, int, bool, time.Time) error {
-	return api.ErrQueued
-}
+func (c *offlineClient) SendPending() api.PendingResult { return api.PendingResult{Left: 1} }
 
 // B14: no warning is left after Esc at the question and then discarding, nor in
 // the next run.
@@ -144,7 +142,7 @@ func TestB14DiscardAndStartLeaveNoWarning(t *testing.T) {
 // not.
 func TestB14OfflineWarningShowsAfterSavingAndNotInTheNextRun(t *testing.T) {
 	m := Model{client: &offlineClient{}, plannedMinutes: 25, habit: common.Habit{ID: 1}}
-	m = press(press(run(press(m, " "), time.Minute), "s"), "y")
+	m = send(press(run(press(m, " "), time.Minute), "s"), "y")
 	if m.state != Idle || !strings.Contains(m.View(), "Offline: session kept on this computer") {
 		t.Fatalf("after an offline save: state=%v %q", m.state, m.lastErr)
 	}

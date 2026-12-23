@@ -96,8 +96,8 @@ type flakyClient struct {
 	r *rand.Rand
 }
 
-func (c *flakyClient) CreateSession(int, int, int, int, bool, time.Time) error {
-	return [...]error{nil, api.ErrQueued, errors.New("refused")}[c.r.IntN(3)]
+func (c *flakyClient) KeepSessions([]api.NewSession) error {
+	return [...]error{nil, errors.New("refused")}[c.r.IntN(2)]
 }
 
 // B14 and B13 over generated key presses: a run in progress never shows a

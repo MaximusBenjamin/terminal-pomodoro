@@ -7,10 +7,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 )
 
 // APIError is a non-2xx reply from Supabase. A 4xx means the server refused
@@ -24,10 +26,10 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("API error %d: %s", e.Status, e.Body)
 }
 
-// ErrQueued means a timer session could not be saved now (offline, server
-// error) and was kept in the local outbox instead. It is sent again by
-// FlushPendingSessions; the hours are not lost.
-var ErrQueued = errors.New("session kept offline, will retry")
+// A timed session is safe on this computer before anything is sent:
+// KeepSessions writes it to the queue (the pending file), and SendPending
+// posts what is queued. A row the server refuses for good moves to the refused
+// file, and is queued again at the next start (RequeueRefused).
 
 // outboxMu and sendMu do within this process what the file locks of the outbox
 // do between windows, for a file system that cannot lock. outboxMu guards a
@@ -97,6 +99,18 @@ func readOutbox(userID string) ([]map[string]interface{}, error) {
 	return rows, nil
 }
 
+// setAsidePaths are the damaged files set aside and not yet reported. They are
+// guarded by outboxMu, which every reader of the queue holds (withOutbox).
+var setAsidePaths []string
+
+func takeSetAside() []string {
+	outboxMu.Lock()
+	defer outboxMu.Unlock()
+	paths := setAsidePaths
+	setAsidePaths = nil
+	return paths
+}
+
 // setAsideDamaged renames path to <name>.damaged-<date-time>.json, never over
 // an earlier one.
 func setAsideDamaged(path string) error {
@@ -108,7 +122,11 @@ func setAsideDamaged(path string) error {
 		}
 		name = fmt.Sprintf("%s-%d.json", base, n)
 	}
-	return renameFile(path, name)
+	if err := renameFile(path, name); err != nil {
+		return err
+	}
+	setAsidePaths = append(setAsidePaths, name)
+	return nil
 }
 
 func writeOutbox(userID string, rows []map[string]interface{}) error {
@@ -130,33 +148,270 @@ func writeOutbox(userID string, rows []map[string]interface{}) error {
 	return writeFileAtomic(path, data, true)
 }
 
-// isRetryable reports whether a failed save is worth keeping for later: a
-// network failure or a 5xx. A 4xx (for example a database limit refusing the
-// row) would fail the same way forever.
+// isRetryable reports whether a failed save stays in the queue: no
+// connection, a 5xx, or a reply that passes by itself (401, 408, 429). Any
+// other reply means the server refuses the row.
 func isRetryable(err error) bool {
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
-		return apiErr.Status >= 500 || apiErr.Status == 408 || apiErr.Status == 429
+		return apiErr.Status >= 500 || apiErr.Status == 401 || apiErr.Status == 408 || apiErr.Status == 429
 	}
 	return true
 }
 
-// insertSession posts one session row. On a retryable failure it stores the
-// row in the outbox and returns ErrQueued.
-func (c *Client) insertSession(body map[string]interface{}) error {
-	_, err := c.doRequest("POST", "/rest/v1/sessions", body, nil)
-	if err == nil || !isRetryable(err) {
-		return err
-	}
-	if kerr := withOutbox(c.userID, func(rows []map[string]interface{}) error {
-		return writeOutbox(c.userID, append(rows, body))
-	}); kerr != nil {
-		return fmt.Errorf("%v; and could not keep it offline: %w", err, kerr)
-	}
-	return ErrQueued
+// NewSession is a timed session to be saved. Start is when the timer was
+// started, so that saving less than the measured time keeps the session on the
+// right day.
+type NewSession struct {
+	HabitID, PlannedMinutes, ActualSeconds, OvertimeSeconds int
+	Completed                                               bool
+	Start                                                   time.Time
 }
 
-// PendingSessions returns how many of this user's sessions wait in the outbox.
+func (s NewSession) row() map[string]interface{} {
+	return map[string]interface{}{
+		"habit_id":         s.HabitID,
+		"planned_minutes":  s.PlannedMinutes,
+		"actual_seconds":   s.ActualSeconds,
+		"overtime_seconds": s.OvertimeSeconds,
+		"completed":        s.Completed,
+		"start_time":       s.Start.Format(time.RFC3339),
+	}
+}
+
+// Refused is a session the server would not take.
+type Refused = common.Refused
+
+// PendingResult says what a try at sending the queue did.
+type PendingResult struct {
+	Sent     int       // saved just now
+	Left     int       // still waiting
+	Refused  []Refused // moved to the refused file just now
+	SetAside []string  // damaged files set aside since the last report
+}
+
+// Msg is the result as the app's tabs get it.
+func (r PendingResult) Msg() common.PendingMsg {
+	return common.PendingMsg{Sent: r.Sent, Left: r.Left, Refused: r.Refused, SetAside: r.SetAside}
+}
+
+// slot is what tells two sessions apart: the subject and the second of the
+// start. sessionExists asks the server for the same two.
+type slot struct {
+	habit string
+	start int64
+}
+
+func slotOf(row map[string]interface{}) slot {
+	start, _ := row["start_time"].(string)
+	t, err := time.Parse(time.RFC3339, start)
+	if err != nil {
+		return slot{habitOf(row), 0}
+	}
+	return slot{habitOf(row), t.Unix()}
+}
+
+// habitOf is the row's subject id as written in a query. A row read from a
+// file holds it as a float64, which fmt prints as 1e+06 from a million on.
+func habitOf(row map[string]interface{}) string {
+	if f, ok := row["habit_id"].(float64); ok {
+		return strconv.FormatFloat(f, 'f', -1, 64)
+	}
+	return fmt.Sprint(row["habit_id"])
+}
+
+// rowKey is the row exactly as the queue holds it.
+func rowKey(row map[string]interface{}) string {
+	data, _ := json.Marshal(row) // a map of numbers, strings and bools
+	return string(data)
+}
+
+func rowIndex(rows []map[string]interface{}, key string) int {
+	for i := range rows {
+		if rowKey(rows[i]) == key {
+			return i
+		}
+	}
+	return -1
+}
+
+func slotTaken(rows []map[string]interface{}, s slot) bool {
+	for _, row := range rows {
+		if slotOf(row) == s {
+			return true
+		}
+	}
+	return false
+}
+
+// withStart is row with another start, written in layout.
+func withStart(row map[string]interface{}, start time.Time, layout string) map[string]interface{} {
+	out := make(map[string]interface{}, len(row))
+	for k, v := range row {
+		out[k] = v
+	}
+	out["start_time"] = start.Format(layout)
+	return out
+}
+
+// millis writes a start with a fraction of a second: the same moment as the
+// whole second a row is queued with, but another row (see marked). Only the
+// queue holds it: the server is sent the whole second (see posted).
+const millis = "2006-01-02T15:04:05.000Z07:00"
+
+// marked is row as a window other than its own leaves it in the queue just
+// before posting it: the start written another way. The window that added it then no longer
+// finds the row it wrote, and looks on the server before posting it itself.
+func marked(row map[string]interface{}) map[string]interface{} {
+	start, _ := row["start_time"].(string)
+	t, err := time.Parse(time.RFC3339, start)
+	if err != nil || strings.Contains(start, ".") {
+		return row
+	}
+	return withStart(row, t, millis)
+}
+
+// posted is the queued row as the server gets it.
+func posted(row map[string]interface{}) map[string]interface{} {
+	start, _ := row["start_time"].(string)
+	t, err := time.Parse(time.RFC3339, start)
+	if err != nil {
+		return row
+	}
+	return withStart(row, t, time.RFC3339)
+}
+
+// queueState is what a client remembers about the sessions it queued.
+type queueState struct {
+	mu sync.Mutex
+	// fresh holds the rows this client queued and nobody has posted: the only
+	// ones posted without looking first.
+	fresh map[string]bool
+	// moved says where a session went whose start was moved back (see send).
+	moved map[slot]slot
+	// direct counts the sessions saved without the queue (offline use, or
+	// straight to the server), for the next SendPending to report.
+	direct int
+}
+
+func (q *queueState) addFresh(rows []map[string]interface{}) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.fresh == nil {
+		q.fresh = map[string]bool{}
+	}
+	for _, row := range rows {
+		q.fresh[rowKey(row)] = true
+	}
+}
+
+// takeFresh reports whether row is this client's own and untried, and counts
+// it as tried from now on.
+func (q *queueState) takeFresh(row map[string]interface{}) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	key := rowKey(row)
+	fresh := q.fresh[key]
+	delete(q.fresh, key)
+	return fresh
+}
+
+func (q *queueState) hasFresh() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.fresh) > 0
+}
+
+func (q *queueState) move(from, to slot) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.moved == nil {
+		q.moved = map[slot]slot{}
+	}
+	q.moved[from] = to
+}
+
+func (q *queueState) now(s slot) slot {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if to, ok := q.moved[s]; ok {
+		return to
+	}
+	return s
+}
+
+func (q *queueState) addDirect(n int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.direct += n
+}
+
+func (q *queueState) takeDirect() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	n := q.direct
+	q.direct = 0
+	return n
+}
+
+// KeepSessions makes the sessions safe on this computer, all in one write,
+// without touching the network: in the queue, or in offline use in the offline
+// file. A session with the same subject and start as one already there starts
+// a second later, and its Start in sessions is changed to match. Only if the
+// local write fails are they posted to the server at once, and the error is
+// then the server's.
+func (c *Client) KeepSessions(sessions []NewSession) error {
+	rows, err := c.keep(sessions)
+	if err == nil && rows == nil {
+		c.queue.addDirect(len(sessions))
+	}
+	return err
+}
+
+// keep is KeepSessions, returning the rows now in the queue: none when the
+// sessions are saved already.
+func (c *Client) keep(sessions []NewSession) ([]map[string]interface{}, error) {
+	if len(sessions) == 0 {
+		return nil, nil
+	}
+	if c.local != nil {
+		return nil, c.local.keepSessions(sessions)
+	}
+	var added []map[string]interface{}
+	kerr := withOutbox(c.userID, func(rows []map[string]interface{}) error {
+		added = nil
+		for i := range sessions {
+			for slotTaken(rows, slotOf(sessions[i].row())) {
+				sessions[i].Start = sessions[i].Start.Add(time.Second)
+			}
+			row := sessions[i].row()
+			rows, added = append(rows, row), append(added, row)
+		}
+		if err := writeOutbox(c.userID, rows); err != nil {
+			return err
+		}
+		// Before the lock is freed, so no send here sees them as another's.
+		c.queue.addFresh(added)
+		return nil
+	})
+	if kerr == nil {
+		return added, nil
+	}
+	body := make([]map[string]interface{}, len(sessions))
+	for i, s := range sessions {
+		body[i] = s.row()
+	}
+	var post interface{} = body
+	if len(body) == 1 {
+		post = body[0]
+	}
+	if _, err := c.doRequest("POST", "/rest/v1/sessions", post, nil); err != nil {
+		return nil, fmt.Errorf("%w (and could not keep it on this computer: %v)", rpcError(err), kerr)
+	}
+	return nil, nil
+}
+
+// PendingSessions returns how many of this user's sessions wait in the queue.
 func (c *Client) PendingSessions() int {
 	if c.local != nil {
 		return 0
@@ -169,82 +424,349 @@ func (c *Client) PendingSessions() int {
 	return n
 }
 
-// FlushPendingSessions sends the sessions kept in the outbox. A row the
-// server refuses outright is dropped (it can never succeed); rows that still
-// fail for a retryable reason stay. Before posting, it checks for an existing
-// row with the same habit and start time, so a save whose reply was lost is
-// not stored twice. Returns how many rows were saved.
-//
-// Only one window uploads at a time; while another does, this does nothing.
-// Sessions can be added meanwhile: each row that is done is taken out of the
-// file as it is then, not as it was when the upload began.
-func (c *Client) FlushPendingSessions() (int, error) {
-	if c.local != nil {
-		return 0, nil
-	}
+// lockSending keeps every other sender, in this window and in others, off the
+// queue until unlock is called. Without wait it gives errLocked when one is at
+// work.
+func (c *Client) lockSending(wait bool) (unlock func(), err error) {
 	path, err := outboxPath(c.userID)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	if !sendMu.TryLock() {
-		return 0, nil
+	lock := tryLockFile
+	if wait {
+		lock = lockFile
+		sendMu.Lock()
+	} else if !sendMu.TryLock() {
+		return nil, errLocked
 	}
-	defer sendMu.Unlock()
-	sending, err := tryLockFile(lockPath(path, ".send.lock"))
-	if errors.Is(err, errLocked) {
-		return 0, nil
-	}
+	l, err := lock(lockPath(path, ".send.lock"))
 	if err != nil {
-		return 0, err
+		sendMu.Unlock()
+		return nil, err
 	}
-	defer sending.Unlock()
+	return func() {
+		l.Unlock()
+		sendMu.Unlock()
+	}, nil
+}
 
+// SendPending posts the queued sessions. A row this client has just queued is
+// posted as it is; any other, and every later try, is first looked for on the
+// server, so a save whose reply was lost is not stored twice. A row the server
+// refuses moves to the refused file. In offline use there is nothing to send.
+//
+// Only one window uploads at a time. While another does, this does nothing,
+// unless it has a session of its own that is not sent yet: then it waits.
+// Sessions can be added meanwhile: each row that is done is taken out of the
+// file as it is then, not as it was when the upload began.
+func (c *Client) SendPending() PendingResult {
+	res := PendingResult{Sent: c.queue.takeDirect()}
+	if c.local != nil {
+		return res
+	}
+	if c.PendingSessions() > 0 {
+		c.sendQueued(&res)
+	}
+	res.Left = c.PendingSessions()
+	res.SetAside = takeSetAside()
+	return res
+}
+
+func (c *Client) sendQueued(res *PendingResult) {
+	unlock, err := c.lockSending(c.queue.hasFresh())
+	if err != nil {
+		return // another window is sending, or the lock cannot be had
+	}
+	defer unlock()
 	var rows []map[string]interface{}
-	if err := withOutbox(c.userID, func(queued []map[string]interface{}) error {
+	if withOutbox(c.userID, func(queued []map[string]interface{}) error {
 		rows = queued
 		return nil
-	}); err != nil {
-		return 0, err
+	}) != nil {
+		return
 	}
-	saved := 0
-	var lastErr error
 	for _, row := range rows {
-		exists, err := c.sessionExists(row)
-		if err == nil && !exists {
-			_, err = c.doRequest("POST", "/rest/v1/sessions", row, nil)
-		}
+		row, err := c.send(row)
 		switch {
 		case err == nil:
-			saved++
-		case isRetryable(err):
-			lastErr = err
-			continue
-		default:
-			lastErr = err // refused for good: drop it
-		}
-		if err := removeFromOutbox(c.userID, row); err != nil {
-			return saved, err
+			res.Sent++
+			_ = removeFromOutbox(c.userID, row) // left behind, it is found on the server
+		case !isRetryable(err):
+			if r, err := c.refuse(row, Reason(err)); err == nil {
+				res.Refused = append(res.Refused, r)
+			}
 		}
 	}
-	return saved, lastErr
+}
+
+// send tries one queued row, and returns it as the queue now holds it. Call it
+// while holding lockSending.
+func (c *Client) send(row map[string]interface{}) (map[string]interface{}, error) {
+	if !c.queue.takeFresh(row) {
+		if there, err := c.sessionExists(row); err != nil || there {
+			return row, err
+		}
+		next := marked(row)
+		if err := replaceInOutbox(c.userID, row, next); err != nil {
+			return row, errors.New(err.Error()) // try again later
+		}
+		row = next
+	}
+	_, err := c.doRequest("POST", "/rest/v1/sessions", posted(row), nil)
+	ahead := c.clockAhead()
+	if !endsInFuture(err) || ahead <= time.Minute {
+		return row, err
+	}
+	// This computer's clock is fast. Move the session back by the difference,
+	// in the file first, so that a reply lost now does not store it twice.
+	// Only when that makes it fit: by this computer's clock it is then over.
+	// Otherwise it waits in the queue, and fits later.
+	start, perr := time.Parse(time.RFC3339, fmt.Sprint(row["start_time"]))
+	actual := seconds(row["actual_seconds"])
+	if perr == nil && !start.Add(actual).After(time.Now().Add(5*time.Minute)) {
+		next := withStart(row, start.Add(-ahead.Round(time.Second)), millis)
+		if werr := replaceInOutbox(c.userID, row, next); werr != nil {
+			return row, errors.New(werr.Error())
+		}
+		c.queue.move(slotOf(row), slotOf(next))
+		row = next
+		_, err = c.doRequest("POST", "/rest/v1/sessions", posted(row), nil)
+	}
+	if endsInFuture(err) {
+		err = fmt.Errorf("kept until it fits: %v", err) // %v: not a refusal
+	}
+	return row, err
+}
+
+func seconds(v interface{}) time.Duration {
+	return time.Duration(toInt(v)) * time.Second
+}
+
+func endsInFuture(err error) bool {
+	return err != nil && strings.Contains(Reason(err), "session ends in the future")
 }
 
 // removeFromOutbox takes the first row equal to row out of the queue.
 func removeFromOutbox(userID string, row map[string]interface{}) error {
 	return withOutbox(userID, func(rows []map[string]interface{}) error {
-		for i := range rows {
-			if reflect.DeepEqual(rows[i], row) {
-				return writeOutbox(userID, append(rows[:i], rows[i+1:]...))
-			}
+		if i := rowIndex(rows, rowKey(row)); i >= 0 {
+			return writeOutbox(userID, append(rows[:i], rows[i+1:]...))
 		}
 		return nil
 	})
 }
 
+// replaceInOutbox changes the queued row old into next.
+func replaceInOutbox(userID string, old, next map[string]interface{}) error {
+	if rowKey(old) == rowKey(next) {
+		return nil
+	}
+	return withOutbox(userID, func(rows []map[string]interface{}) error {
+		if i := rowIndex(rows, rowKey(old)); i >= 0 {
+			rows[i] = next
+			return writeOutbox(userID, rows)
+		}
+		return nil
+	})
+}
+
+// SaveNow keeps one session and sends it. kept means it still waits for the
+// network. When the server refuses it, it is taken off this computer again and
+// err is the server's reason.
+func (c *Client) SaveNow(s NewSession) (kept bool, err error) {
+	one := []NewSession{s}
+	rows, err := c.keep(one)
+	if err != nil || rows == nil {
+		return false, err
+	}
+	unlock, err := c.lockSending(true)
+	if err != nil {
+		return true, nil
+	}
+	defer unlock()
+	// Another window may have sent or refused it while this one waited.
+	row, refused := c.find(slotOf(rows[0]))
+	if refused != nil {
+		_ = withOutbox(c.userID, func([]map[string]interface{}) error {
+			return dropRefused(c.userID, slotOf(rows[0]))
+		})
+		return false, errors.New(refused.Reason)
+	}
+	if row == nil {
+		return false, nil
+	}
+	row, err = c.send(row)
+	if err != nil && isRetryable(err) {
+		return true, nil
+	}
+	_ = removeFromOutbox(c.userID, row)
+	return false, rpcError(err)
+}
+
+// Waiting reports whether a session that KeepSessions kept is still only on
+// this computer: in the queue, or, with refused set, in the refused file.
+func (c *Client) Waiting(s NewSession) (waiting bool, refused *Refused) {
+	if c.local != nil {
+		return false, nil
+	}
+	row, refused := c.find(c.queue.now(slotOf(s.row())))
+	return row != nil || refused != nil, refused
+}
+
+// find looks up a session in the queue and in the refused file.
+func (c *Client) find(s slot) (queued map[string]interface{}, refused *Refused) {
+	_ = withOutbox(c.userID, func(rows []map[string]interface{}) error {
+		for _, row := range rows {
+			if slotOf(row) == s {
+				queued = row
+				return nil
+			}
+		}
+		entries, err := readRefused(c.userID)
+		for _, e := range entries {
+			if slotOf(e.Row) == s {
+				r := e.refused()
+				refused = &r
+			}
+		}
+		return err
+	})
+	return queued, refused
+}
+
+// --- the refused file ---
+
+// refusedRow is one entry of refused_sessions_<user>.json.
+type refusedRow struct {
+	Row    map[string]interface{} `json:"row"`
+	Reason string                 `json:"reason"`
+	At     time.Time              `json:"at"`
+}
+
+func (e refusedRow) refused() Refused {
+	start, _ := time.Parse(time.RFC3339, fmt.Sprint(e.Row["start_time"]))
+	return Refused{Start: start.Local(), Seconds: toInt(e.Row["actual_seconds"]), Reason: e.Reason}
+}
+
+func refusedPath(userID string) (string, error) {
+	path, err := outboxPath(userID)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(path), "refused_sessions_"+userID+".json"), nil
+}
+
+// readRefused, writeRefused and dropRefused are used under the outbox lock
+// (withOutbox), which guards both files.
+func readRefused(userID string) ([]refusedRow, error) {
+	path, err := refusedPath(userID)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var entries []refusedRow
+	if err := json.Unmarshal(data, &entries); err != nil {
+		return nil, setAsideDamaged(path)
+	}
+	return entries, nil
+}
+
+func writeRefused(userID string, entries []refusedRow) error {
+	path, err := refusedPath(userID)
+	if err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		err := os.Remove(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	data, err := json.MarshalIndent(entries, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(path, data, true)
+}
+
+func dropRefused(userID string, s slot) error {
+	entries, err := readRefused(userID)
+	if err != nil {
+		return err
+	}
+	keep := entries[:0]
+	for _, e := range entries {
+		if slotOf(e.Row) != s {
+			keep = append(keep, e)
+		}
+	}
+	return writeRefused(userID, keep)
+}
+
+// refuse moves a queued row to the refused file: written there first, so that
+// it is never in neither.
+func (c *Client) refuse(row map[string]interface{}, reason string) (Refused, error) {
+	entry := refusedRow{Row: row, Reason: reason, At: time.Now()}
+	err := withOutbox(c.userID, func(rows []map[string]interface{}) error {
+		entries, err := readRefused(c.userID)
+		if err != nil {
+			return err
+		}
+		if err := writeRefused(c.userID, append(entries, entry)); err != nil {
+			return err
+		}
+		if i := rowIndex(rows, rowKey(row)); i >= 0 {
+			return writeOutbox(c.userID, append(rows[:i], rows[i+1:]...))
+		}
+		return nil
+	})
+	return entry.refused(), err
+}
+
+// RequeueRefused puts the refused sessions back in the queue, to be tried once
+// more. The app does this at each start.
+func (c *Client) RequeueRefused() error {
+	if c.local != nil {
+		return nil
+	}
+	return withOutbox(c.userID, func(rows []map[string]interface{}) error {
+		entries, err := readRefused(c.userID)
+		if err != nil || len(entries) == 0 {
+			return err
+		}
+	entry:
+		for _, e := range entries {
+			row := e.Row
+			for _, queued := range rows {
+				// Already back: a window stopped between the two writes.
+				if rowKey(marked(queued)) == rowKey(marked(row)) {
+					continue entry
+				}
+			}
+			start, err := time.Parse(time.RFC3339, fmt.Sprint(row["start_time"]))
+			for err == nil && slotTaken(rows, slotOf(row)) {
+				start = start.Add(time.Second)
+				row = withStart(row, start, time.RFC3339)
+			}
+			rows = append(rows, row)
+		}
+		if err := writeOutbox(c.userID, rows); err != nil {
+			return err
+		}
+		return writeRefused(c.userID, nil)
+	})
+}
+
 func (c *Client) sessionExists(row map[string]interface{}) (bool, error) {
-	start, _ := row["start_time"].(string)
-	habit := fmt.Sprint(row["habit_id"])
-	path := "/rest/v1/sessions?select=id&limit=1&habit_id=eq." + url.QueryEscape(habit) +
+	start, _ := posted(row)["start_time"].(string)
+	path := "/rest/v1/sessions?select=id&limit=1&habit_id=eq." + url.QueryEscape(habitOf(row)) +
 		"&start_time=eq." + url.QueryEscape(start)
 	data, err := c.doRequest("GET", path, nil, nil)
 	if err != nil {

@@ -38,6 +38,19 @@ type offlineData struct {
 type offlineStore struct {
 	path string
 	mu   sync.Mutex
+	// seen holds every subject this window has listed, by id, so that it can
+	// still save on one after another window has moved the file to an account.
+	seen map[int]apiHabit
+}
+
+// remember notes the subjects in d. Call it while holding mu.
+func (s *offlineStore) remember(d offlineData) {
+	if s.seen == nil {
+		s.seen = map[int]apiHabit{}
+	}
+	for _, h := range d.Habits {
+		s.seen[h.ID] = h
+	}
 }
 
 func offlinePath() (string, error) {
@@ -77,8 +90,12 @@ func NewOfflineClient() (*Client, error) {
 		if err := s.write(offlineData{NextID: 1, Profile: Profile{DailyGoalMinutes: 240}}); err != nil {
 			return nil, err
 		}
-	} else if _, err := s.read(); err != nil {
-		return nil, err
+	} else {
+		d, err := s.read()
+		if err != nil {
+			return nil, err
+		}
+		s.remember(d)
 	}
 	return &Client{local: s}, nil
 }
@@ -180,6 +197,7 @@ func (d *offlineData) habit(id int) *apiHabit {
 func (s *offlineStore) listHabits() ([]common.Habit, error) {
 	var out []common.Habit
 	err := s.view(func(d *offlineData) error {
+		s.remember(*d)
 		for _, h := range d.Habits {
 			if !h.Archived {
 				out = append(out, h.toCommon())
@@ -260,6 +278,63 @@ func (s *offlineStore) createSession(habitID, planned, actual, overtime int, com
 		})
 		return nil
 	})
+}
+
+// keepSessions adds timed sessions in one write, all or none. A session with
+// the same subject and start as one in the file starts a second later.
+func (s *offlineStore) keepSessions(sessions []NewSession) error {
+	return s.update(func(d *offlineData) error {
+		for i := range sessions {
+			n := &sessions[i]
+			habit := s.restoreSubject(d, n.HabitID)
+			for d.hasSession(habit, n.Start) {
+				n.Start = n.Start.Add(time.Second)
+			}
+			if err := checkSession(d, habit, n.Start, n.ActualSeconds, n.OvertimeSeconds, n.PlannedMinutes); err != nil {
+				return err
+			}
+			d.Sessions = append(d.Sessions, apiSession{
+				ID: d.newID(), HabitID: habit, PlannedMinutes: n.PlannedMinutes, ActualSeconds: n.ActualSeconds,
+				OvertimeSeconds: n.OvertimeSeconds, Completed: n.Completed, StartTime: n.Start.UTC(), CreatedAt: time.Now().UTC(),
+			})
+		}
+		return nil
+	})
+}
+
+func (d *offlineData) hasSession(habit int, start time.Time) bool {
+	for _, se := range d.Sessions {
+		if se.HabitID == habit && se.StartTime.Unix() == start.Unix() {
+			return true
+		}
+	}
+	return false
+}
+
+// restoreSubject returns the id to save under for the subject this window
+// knows as id. Another window may have moved the file to an account since: the
+// subject is then put back, under its id or a new one if that is taken. Call it
+// from update.
+func (s *offlineStore) restoreSubject(d *offlineData, id int) int {
+	was, ok := s.seen[id]
+	if !ok {
+		return id
+	}
+	if h := d.habit(id); h != nil && strings.EqualFold(h.Name, was.Name) {
+		return id
+	}
+	for _, h := range d.Habits {
+		if strings.EqualFold(h.Name, was.Name) {
+			return h.ID
+		}
+	}
+	if d.habit(was.ID) != nil {
+		was.ID = d.newID()
+	} else {
+		d.NextID = max(d.NextID, was.ID+1)
+	}
+	d.Habits = append(d.Habits, was)
+	return was.ID
 }
 
 func (s *offlineStore) updateSession(id, habitID int, start time.Time, actual, overtime int) error {

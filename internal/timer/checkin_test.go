@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -14,7 +15,13 @@ type saved struct {
 	start                     time.Time
 }
 
-type fakeClient struct{ sessions []saved }
+type fakeClient struct {
+	sessions []saved
+	habits   []int // the subject of each of sessions
+	keepErr  error // KeepSessions fails with this
+	result   api.PendingResult
+	sends    int
+}
 
 func (f *fakeClient) ListHabits() ([]common.Habit, error) { return nil, nil }
 
@@ -24,9 +31,20 @@ func (f *fakeClient) PatchLiveState(string, *time.Time, int) error { return nil 
 func (f *fakeClient) HeartbeatLiveState() error                    { return nil }
 func (f *fakeClient) ClearLiveState() error                        { return nil }
 
-func (f *fakeClient) CreateSession(_, planned, actual, overtime int, completed bool, start time.Time) error {
-	f.sessions = append(f.sessions, saved{planned, actual, overtime, completed, start})
+func (f *fakeClient) KeepSessions(sessions []api.NewSession) error {
+	if f.keepErr != nil {
+		return f.keepErr
+	}
+	for _, s := range sessions {
+		f.habits = append(f.habits, s.HabitID)
+		f.sessions = append(f.sessions, saved{s.PlannedMinutes, s.ActualSeconds, s.OvertimeSeconds, s.Completed, s.Start})
+	}
 	return nil
+}
+
+func (f *fakeClient) SendPending() api.PendingResult {
+	f.sends++
+	return f.result
 }
 
 func press(m Model, key string) Model {

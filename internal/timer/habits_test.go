@@ -75,9 +75,9 @@ func TestB9RunKeepsItsArchivedSubject(t *testing.T) {
 			}
 			m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(end)})
 			if end == "y" {
-				msg, ok := cmd().(common.SessionEndMsg)
-				if !ok || msg.HabitID != maths.ID || len(f.sessions) != 1 {
-					t.Fatalf("%s: saved %+v (%d sessions), want one on Maths", name, msg, len(f.sessions))
+				msg, ok := cmd().(common.PendingMsg)
+				if !ok || !msg.Saved || len(f.sessions) != 1 || f.habits[0] != maths.ID {
+					t.Fatalf("%s: answered %+v (%d sessions on %v), want one on Maths", name, msg, len(f.sessions), f.habits)
 				}
 			}
 			if m.state != Idle || m.habit != art {
