@@ -2,8 +2,11 @@ package stats
 
 import (
 	"fmt"
+	"math"
+	"math/rand"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -376,5 +379,426 @@ func TestSmallHeightsKeepTheHeatmapInTheBody(t *testing.T) {
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
 	if !strings.Contains(plain(m.View()), "Badges") {
 		t.Errorf("scrolled to the end, the page's last card is not there")
+	}
+}
+
+// studied is a session of mins minutes, daysAgo days before statsNow's day.
+func studied(h common.Habit, daysAgo, mins int) api.SessionWithHabit {
+	return api.SessionWithHabit{HabitID: h.ID, HabitName: h.Name, HabitColor: h.Color,
+		StartTime: at(daysAgo, 10), ActualSecs: mins * 60}
+}
+
+func subject(id int, name string) common.Habit {
+	return common.Habit{ID: id, Name: name, Color: "#9ece6a", CountsForStreak: true}
+}
+
+// statsOf is a loaded tab w x h on the given data, with statsNow as today.
+func statsOf(w, h int, ss []api.SessionWithHabit, habits []common.Habit) Model {
+	m := New(nil, 1)
+	m, _ = m.Update(tea.WindowSizeMsg{Width: w, Height: h})
+	m.loaded, m.sessions, m.habits, m.name = true, ss, habits, "Alex"
+	m.mine = buildMine(ss, habits, "Alex", 0, 1, statsNow)
+	return m
+}
+
+func press(m Model, key string) Model {
+	k := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)}
+	switch key {
+	case "left":
+		k = tea.KeyMsg{Type: tea.KeyLeft}
+	case "up":
+		k = tea.KeyMsg{Type: tea.KeyUp}
+	case "down":
+		k = tea.KeyMsg{Type: tea.KeyDown}
+	}
+	m, _ = m.Update(k)
+	return m
+}
+
+// subjectCardText is the lines of the by-subject card and whatever stands
+// beside it, from its title to its bottom border.
+func subjectCardText(out string) string {
+	var card []string
+	in := false
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "─ By subject") {
+			in = true
+		}
+		if in {
+			card = append(card, l)
+			if strings.Contains(l, "╰") {
+				break
+			}
+		}
+	}
+	return strings.Join(card, "\n")
+}
+
+// tenSubjects is five old subjects with 30 to 42 hours, two new ones studied
+// for 3h and 2h this week, and three never studied. old-c and old-e were
+// also studied last week.
+func tenSubjects() ([]api.SessionWithHabit, []common.Habit) {
+	var habits []common.Habit
+	for i, n := range []string{"old-a", "old-b", "old-c", "old-d", "old-e", "new-a", "new-b", "idle-a", "idle-b", "zz-last"} {
+		habits = append(habits, subject(i+1, n))
+	}
+	var ss []api.SessionWithHabit
+	for i, hours := range []int{42, 39, 36, 33, 30} {
+		ss = append(ss, studied(habits[i], 30, hours*60))
+	}
+	ss = append(ss, studied(habits[5], 0, 180), studied(habits[6], 1, 120))
+	ss = append(ss, studied(habits[4], 7, 90), studied(habits[2], 8, 30)) // last week
+	return ss, habits
+}
+
+// inOrder reports whether the names appear in text, one below the other.
+func inOrder(text string, names ...string) bool {
+	last := -1
+	for _, n := range names {
+		i := strings.Index(text, n)
+		if i <= last {
+			return false
+		}
+		last = i
+	}
+	return true
+}
+
+func TestB19OrderIsWeekThenAllTimeThenName(t *testing.T) {
+	habits := []common.Habit{subject(1, "zeta"), subject(2, "beta"), subject(3, "Alpha"), subject(4, "old"), subject(5, "busy")}
+	ss := []api.SessionWithHabit{
+		studied(habits[3], 30, 600),
+		studied(habits[4], 0, 40),
+		studied(habits[0], 0, 20), studied(habits[0], 30, 60), // same week as beta and Alpha, more all time
+		studied(habits[1], 0, 20),
+		studied(habits[2], 1, 10), studied(habits[2], 2, 10), // the same 20m in two sessions
+	}
+	m := buildMine(ss, habits, "Alex", 0, 1, statsNow)
+	_, subs := weekOf(ss, habits, m, m.today.AddDate(0, 0, -2))
+	var got []string
+	for _, s := range subs {
+		got = append(got, s.name)
+	}
+	if want := "busy zeta Alpha beta old"; strings.Join(got, " ") != want {
+		t.Errorf("order = %q, want %q", strings.Join(got, " "), want)
+	}
+	days, _ := weekOf(ss, habits, m, m.today.AddDate(0, 0, -2))
+	// Wednesday's bar is stacked in the list's order: busy (40m) at the bottom.
+	if segs := days[2].Segs; len(segs) != 3 || segs[0].Hours < 0.66 || segs[0].Hours > 0.67 {
+		t.Errorf("Wednesday's bar = %+v", segs)
+	}
+}
+
+// Whatever was studied: one line a name, in the active subject's name,
+// colour and state, with that name's hours; most that week first, then most
+// all time, then by name; and every day's bar stacked in that order.
+func TestB19B20GeneratedListsKeepTheRules(t *testing.T) {
+	names := []string{"art", "Art", "bio", "Chem", "chem", "dance", "Econ", "french", "geo", "law"}
+	for seed := range 5000 {
+		r := rand.New(rand.NewSource(int64(seed)))
+		var habits []common.Habit // the active ones
+		var ss []api.SessionWithHabit
+		taken := map[string]common.Habit{}
+		for id := 1; id <= r.Intn(12); id++ {
+			h := common.Habit{ID: id, Name: names[r.Intn(len(names))], Color: fmt.Sprintf("#%06x", id)}
+			k := strings.ToLower(h.Name)
+			if _, ok := taken[k]; !ok && r.Intn(3) > 0 {
+				habits, taken[k] = append(habits, h), h
+			}
+			for range r.Intn(5) {
+				// Few lengths, so that times often tie.
+				ss = append(ss, studied(h, r.Intn(30), 10*(1+r.Intn(3))))
+			}
+		}
+		m := buildMine(ss, habits, "Alex", 0, 1, statsNow)
+		monday := m.today.AddDate(0, 0, -2-7*r.Intn(3))
+		days, subs := weekOf(ss, habits, m, monday)
+
+		week, all := map[string]int{}, map[string]int{}
+		for _, s := range ss {
+			k := strings.ToLower(s.HabitName)
+			all[k] += s.ActualSecs
+			if d := keyDate(dayOf(s.StartTime)); !d.Before(monday) && d.Before(monday.AddDate(0, 0, 7)) {
+				week[k] += s.ActualSecs
+			}
+		}
+		lines := map[string]bool{}
+		for k := range all {
+			lines[k] = true
+		}
+		for k := range taken {
+			lines[k] = true
+		}
+		if len(subs) != len(lines) {
+			t.Fatalf("seed %d: %d lines for %d names: %+v", seed, len(subs), len(lines), subs)
+		}
+		secs := func(h float64) int { return int(math.Round(h * 3600)) }
+		seen := map[string]bool{}
+		for i, s := range subs {
+			k := strings.ToLower(s.name)
+			if seen[k] {
+				t.Fatalf("seed %d: %q twice", seed, s.name)
+			}
+			seen[k] = true
+			if secs(s.week) != week[k] || secs(s.all) != all[k] {
+				t.Fatalf("seed %d: %q has %d and %d seconds, want %d and %d", seed, s.name, secs(s.week), secs(s.all), week[k], all[k])
+			}
+			if h, ok := taken[k]; ok && (s.name != h.Name || s.color != h.Color || s.archived) {
+				t.Fatalf("seed %d: %+v is not the active %+v", seed, s, h)
+			} else if !ok && !s.archived {
+				t.Fatalf("seed %d: %q should be archived", seed, s.name)
+			}
+			if i == 0 {
+				continue
+			}
+			a := subs[i-1]
+			x := [2]int{secs(a.week), secs(a.all)}
+			y := [2]int{secs(s.week), secs(s.all)}
+			if c := slices.Compare(x[:], y[:]); c < 0 || c == 0 && !habitLess(a.name, s.name) {
+				t.Fatalf("seed %d: %q %v comes before %q %v", seed, a.name, x, s.name, y)
+			}
+		}
+		for d, day := range days {
+			var want []float64
+			for _, s := range subs {
+				if s.daily[d] > 0 {
+					want = append(want, s.daily[d])
+				}
+			}
+			var got []float64
+			for _, seg := range day.Segs {
+				if seg.Hours > 0 {
+					got = append(got, seg.Hours)
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("seed %d, day %d: bar %v, list %v", seed, d, got, want)
+			}
+		}
+	}
+}
+
+func TestB19ThisWeeksSubjectsFirst(t *testing.T) {
+	ss, habits := tenSubjects()
+	card := subjectCardText(plain(statsOf(158, 47, ss, habits).View()))
+	if !inOrder(card, "new-a", "new-b", "old-a", "old-b") || strings.Contains(card, "old-c") {
+		t.Errorf("this week's subjects are not on top:\n%s", card)
+	}
+	if !strings.Contains(card, "+ 6 more") || !strings.Contains(card, "this week") {
+		t.Errorf("no \"+ 6 more\":\n%s", card)
+	}
+}
+
+func TestB19LastWeek(t *testing.T) {
+	ss, habits := tenSubjects()
+	for _, h := range []int{47, 200} { // one line a subject, and the roomy card
+		card := subjectCardText(plain(press(statsOf(158, h, ss, habits), "left").View()))
+		if !inOrder(card, "old-e", "old-c", "old-a", "old-b") {
+			t.Errorf("height %d: last week's subjects are not on top:\n%s", h, card)
+		}
+		if !strings.Contains(card, "+ 6 more · 0m last week") {
+			t.Errorf("height %d: \"+ n more\" does not say last week:\n%s", h, card)
+		}
+		card = subjectCardText(plain(press(press(statsOf(158, h, ss, habits), "left"), "left").View()))
+		if !strings.Contains(card, "+ 6 more · 0m that week") {
+			t.Errorf("height %d: \"+ n more\" does not say that week:\n%s", h, card)
+		}
+	}
+}
+
+func TestB19SeeAllSubjects(t *testing.T) {
+	ss, habits := tenSubjects()
+	all := []string{"new-a", "new-b", "old-a", "old-b", "old-c", "old-d", "old-e", "idle-a", "idle-b", "zz-last"}
+	closed := statsOf(158, 47, ss, habits)
+	if !strings.Contains(plain(closed.View()), "a all subjects") {
+		t.Errorf("the key line lacks \"a all subjects\":\n%s", plain(closed.View()))
+	}
+	open := press(closed, "a")
+	out := plain(open.View())
+	card := subjectCardText(plain(press(statsOf(158, 200, ss, habits), "a").View()))
+	if !inOrder(card, all...) || strings.Contains(card, "more ·") {
+		t.Errorf("open: not every subject, one below the other:\n%s", card)
+	}
+	for _, n := range all { // one line each
+		if strings.Count(card, n) != 1 {
+			t.Errorf("open: %q is in the card %d times", n, strings.Count(card, n))
+		}
+	}
+	if !strings.Contains(out, "a fewer") || strings.Contains(out, "a all subjects") {
+		t.Errorf("open: the key line lacks \"a fewer\":\n%s", out)
+	}
+
+	// The page scrolls to the last subject.
+	short := press(statsOf(158, 24, ss, habits), "a")
+	seen := false
+	for i := 0; i < 100 && !seen; i++ {
+		seen = strings.Contains(plain(short.View()), "zz-last")
+		short = press(short, "down")
+	}
+	if !seen {
+		t.Errorf("scrolling never reaches the last subject")
+	}
+
+	// Closing goes back, at the top.
+	for i := 0; i < 5; i++ {
+		open = press(open, "down")
+		short = press(short, "down")
+	}
+	if got := plain(press(open, "a").View()); got != plain(closed.View()) {
+		t.Errorf("closed again differs from before:\n%s", got)
+	}
+	if got, want := plain(press(short, "a").View()), plain(statsOf(158, 24, ss, habits).View()); got != want {
+		t.Errorf("closing does not set the scroll to the top:\n%s", got)
+	}
+}
+
+func TestB19OpenOnANarrowCard(t *testing.T) {
+	ss, habits := tenSubjects()
+	out := plain(press(statsOf(40, 200, ss, habits), "a").View())
+	card := subjectCardText(out)
+	if !inOrder(card, "new-a", "new-b", "old-a", "idle-a", "zz-last") || strings.Contains(card, "more ·") {
+		t.Errorf("narrow card, open:\n%s", card)
+	}
+	// The compact form: a name, a thick bar and a thin one.
+	if n := len(strings.Split(card, "\n")); n != 3*len(habits)+2 {
+		t.Errorf("%d lines for %d subjects:\n%s", n, len(habits), card)
+	}
+}
+
+func TestB19EverySizeAndCount(t *testing.T) {
+	for _, n := range []int{0, 1, 5, 6, 10, 30, 100} {
+		var habits []common.Habit
+		var ss []api.SessionWithHabit
+		for i := 0; i < n; i++ {
+			habits = append(habits, subject(i+1, fmt.Sprintf("subject %03d", i)))
+			ss = append(ss, studied(habits[i], i%20, 10+i))
+		}
+		for _, size := range []struct{ w, h int }{{80, 24}, {158, 47}, {40, 12}} {
+			m := statsOf(size.w, size.h, ss, habits)
+			check := func(what string) string {
+				out := plain(m.View())
+				lines := strings.Split(out, "\n")
+				if len(lines) != size.h {
+					t.Fatalf("%d subjects, %dx%d, %s: %d lines", n, size.w, size.h, what, len(lines))
+				}
+				for _, l := range lines {
+					if lipgloss.Width(l) > size.w {
+						t.Fatalf("%d subjects, %dx%d, %s: %q is %d wide", n, size.w, size.h, what, l, lipgloss.Width(l))
+					}
+				}
+				return out
+			}
+			before := check("closed")
+			hint := strings.Contains(before, "a all subjects")
+			if n <= maxSubjects && (hint || strings.Contains(before, "a fewer")) {
+				t.Errorf("%d subjects, %dx%d: \"a\" is in the key line:\n%s", n, size.w, size.h, before)
+			}
+			if n > maxSubjects && size.w >= 80 && !hint {
+				t.Errorf("%d subjects, %dx%d: no \"a all subjects\":\n%s", n, size.w, size.h, before)
+			}
+			m = press(m, "a")
+			opened := check("open")
+			if n <= maxSubjects && opened != before {
+				t.Errorf("%d subjects, %dx%d: \"a\" changed the page", n, size.w, size.h)
+			}
+			m.scroll = 1 << 20 // past the end: the key press brings it back
+			m = press(m, "down")
+			check("open, at the end")
+		}
+	}
+}
+
+func TestB20SameNameAgain(t *testing.T) {
+	old := common.Habit{ID: 9, Name: "math", Color: "#f7768e"}
+	cur := common.Habit{ID: 1, Name: "Math", Color: "#7aa2f7", CountsForStreak: true}
+	habits := []common.Habit{cur, subject(2, "art")}
+	for _, c := range []struct {
+		what      string
+		ss        []api.SessionWithHabit
+		week, all float64
+	}{
+		{"the archived one has more", []api.SessionWithHabit{studied(old, 30, 600), studied(cur, 0, 300), studied(habits[1], 0, 60)}, 5, 15},
+		{"the active one has more", []api.SessionWithHabit{studied(old, 30, 120), studied(cur, 0, 300), studied(habits[1], 0, 60)}, 5, 7},
+		{"the active one never studied", []api.SessionWithHabit{studied(old, 30, 600), studied(habits[1], 0, 60)}, 0, 10},
+	} {
+		m := buildMine(c.ss, habits, "Alex", 0, 1, statsNow)
+		_, subs := weekOf(c.ss, habits, m, m.today.AddDate(0, 0, -2))
+		if len(subs) != 2 {
+			t.Fatalf("%s: %d lines, want math and art: %+v", c.what, len(subs), subs)
+		}
+		total := 0.0
+		for _, s := range subs {
+			total += s.all
+			if !strings.EqualFold(s.name, "math") {
+				continue
+			}
+			if s.name != "Math" || s.color != cur.Color || s.archived {
+				t.Errorf("%s: %q, %s, archived %v: not the active subject's", c.what, s.name, s.color, s.archived)
+			}
+			if d := s.week - c.week; d < -0.001 || d > 0.001 {
+				t.Errorf("%s: %vh this week, want %v", c.what, s.week, c.week)
+			}
+			if d := s.all - c.all; d < -0.001 || d > 0.001 {
+				t.Errorf("%s: %vh all time, want %v", c.what, s.all, c.all)
+			}
+		}
+		if d := total - m.profile.TotalHours; d < -0.001 || d > 0.001 {
+			t.Errorf("%s: the lines add up to %v, the total is %v", c.what, total, m.profile.TotalHours)
+		}
+	}
+}
+
+func TestB21FailedReloadKeepsThePage(t *testing.T) {
+	ss, habits := sampleData()
+	good := dataLoadedMsg{sessions: ss, habits: habits, name: "Alex"}
+	bad := dataLoadedMsg{loadErr: "Failed to load stats"}
+	const warning = "⚠ Could not refresh stats"
+	for _, size := range []struct{ w, h int }{{158, 47}, {152, 41}, {80, 24}, {40, 30}} {
+		m := New(nil, 1)
+		m, _ = m.Update(tea.WindowSizeMsg{Width: size.w, Height: size.h})
+		m, _ = m.Update(good)
+		if out := plain(m.View()); strings.Contains(out, warning) {
+			t.Fatalf("a warning before anything failed:\n%s", out)
+		}
+		m, _ = m.Update(bad)
+		m, _ = m.Update(bad)
+		out := plain(m.View())
+		if !strings.Contains(out, "Total hours") || !strings.Contains(out, "previous/next week") || strings.Count(out, warning) != 1 {
+			t.Fatalf("%dx%d: the page and one warning, got:\n%s", size.w, size.h, out)
+		}
+		lines := strings.Split(out, "\n")
+		if len(lines) != size.h {
+			t.Errorf("%dx%d: %d lines", size.w, size.h, len(lines))
+		}
+		for i, l := range lines {
+			if strings.Contains(l, "previous/next week") && !strings.Contains(lines[i-1], warning) {
+				t.Errorf("%dx%d: the warning is not in the line above the keys:\n%s", size.w, size.h, out)
+			}
+		}
+		// The page still scrolls.
+		before := m.View()
+		if m = press(m, "down"); m.View() == before && strings.Contains(out, "more below") {
+			t.Errorf("%dx%d: the page no longer scrolls", size.w, size.h)
+		}
+		m, _ = m.Update(good)
+		if out := plain(m.View()); strings.Contains(out, warning) {
+			t.Errorf("%dx%d: the warning stays after a good load:\n%s", size.w, size.h, out)
+		}
+	}
+}
+
+func TestB21FirstLoadThatFails(t *testing.T) {
+	ss, habits := sampleData()
+	m := New(nil, 1)
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m, _ = m.Update(dataLoadedMsg{loadErr: "Failed to load stats"})
+	m.SetLeeway(2)
+	out := plain(press(m, "down").View())
+	if !strings.Contains(out, "⚠ Failed to load stats") || strings.Contains(out, "By subject") {
+		t.Errorf("first load failed, want the full-page message:\n%s", out)
+	}
+	m, _ = m.Update(dataLoadedMsg{sessions: ss, habits: habits, name: "Alex"})
+	if out := plain(m.View()); !strings.Contains(out, "By subject") || strings.Contains(out, "⚠") {
+		t.Errorf("the page after a later load:\n%s", out)
 	}
 }

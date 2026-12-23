@@ -39,8 +39,9 @@ type Model struct {
 	height     int
 	loaded     bool
 	loadErr    string
-	scroll     int // first body line shown
-	weekOffset int // 0 = this week, -1 = last week, etc.
+	scroll     int  // first body line shown
+	allShown   bool // the by-subject card is open to every subject
+	weekOffset int  // 0 = this week, -1 = last week, etc.
 }
 
 // New creates a new stats model.
@@ -74,9 +75,10 @@ func (m *Model) rebuild() {
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case dataLoadedMsg:
-		m.loaded = true
+		// A failed reload keeps the page, with a warning.
 		m.loadErr = msg.loadErr
 		if msg.loadErr == "" {
+			m.loaded = true
 			m.sessions, m.habits, m.name, m.minMinutes = msg.sessions, msg.habits, msg.name, msg.minMinutes
 			if !msg.joined.IsZero() {
 				m.joined = msg.joined
@@ -100,8 +102,15 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			m.weekOffset = min(0, m.weekOffset+1)
 		case "0":
 			m.weekOffset = 0
+		case "a":
+			if _, _, subs := m.week(); m.loaded && len(subs) > maxSubjects {
+				m.allShown = !m.allShown
+				if !m.allShown {
+					m.scroll = 0
+				}
+			}
 		}
-		if m.loaded && m.loadErr == "" {
+		if m.loaded {
 			_, most := m.render()
 			m.scroll = min(max(0, m.scroll), most)
 		}
@@ -112,15 +121,22 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 // View renders the stats view.
 func (m Model) View() string {
 	if !m.loaded {
-		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center,
-			common.MutedStyle.Render("Loading stats..."))
-	}
-	if m.loadErr != "" {
-		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center,
-			common.OvertimeStyle.Render("⚠ "+m.loadErr))
+		text := common.MutedStyle.Render("Loading stats...")
+		if m.loadErr != "" {
+			text = common.OvertimeStyle.Render("⚠ " + m.loadErr)
+		}
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, text)
 	}
 	out, _ := m.render()
 	return out
+}
+
+// week is the week shown and its subjects.
+func (m Model) week() (time.Time, [7]profile.DayBar, []subjectWeek) {
+	today := m.mine.today
+	monday := today.AddDate(0, 0, -((int(today.Weekday())+6)%7)+7*m.weekOffset)
+	days, subs := weekOf(m.sessions, m.habits, m.mine, monday)
+	return monday, days, subs
 }
 
 // render draws the page on the profile's grid: the header, the headlines, the
@@ -129,12 +145,17 @@ func (m Model) View() string {
 func (m Model) render() (string, int) {
 	p, today := m.mine.profile, m.mine.today
 	g := profile.GridFor(m.width)
-	monday := today.AddDate(0, 0, -((int(today.Weekday())+6)%7)+7*m.weekOffset)
-	days, subs := weekOf(m.sessions, m.habits, m.mine, monday)
+	monday, days, subs := m.week()
+	open := m.allShown && len(subs) > maxSubjects
 
 	keys := help("←/→", "previous/next week")
 	if m.weekOffset != 0 {
 		keys += "   " + help("0", "this week")
+	}
+	if open {
+		keys += "   " + help("a", "fewer")
+	} else if len(subs) > maxSubjects {
+		keys += "   " + help("a", "all subjects")
 	}
 	keys += "   " + help("↑/↓", "scroll")
 	// tight drops the "since" line of the header and the blank line over
@@ -145,9 +166,15 @@ func (m Model) render() (string, int) {
 		if m.height < 30 || tight {
 			foot = foot[1:]
 		}
+		if m.loadErr != "" {
+			foot = []string{common.OvertimeStyle.Render("⚠ Could not refresh stats"), keys}
+		}
 		return head, foot
 	}
 	subjectCard := func(level int) []string {
+		if open {
+			level = openLevel
+		}
 		return g.Pair(m.weekModule(days, monday, g.Inner()), weekSubjects(subs, m.weekOffset, g.Inner(), level))
 	}
 	page := func(level int) (top, body []string) {
@@ -294,6 +321,9 @@ func barHalves(frac float64, w int) int {
 // narrow card, three lines with all time beside the name).
 const lastLevel = 2
 
+// openLevel is lastLevel's card with every subject on it.
+const openLevel = lastLevel + 1
+
 // oneLineMin is the narrowest a card gets for subjects on one line each.
 const oneLineMin = 44
 
@@ -311,7 +341,7 @@ func weekSubjects(subs []subjectWeek, offset, inner, level int) profile.Module {
 		return mod
 	}
 	shown := subs
-	if len(shown) > maxSubjects {
+	if len(shown) > maxSubjects && level != openLevel {
 		shown = shown[:maxSubjects-1]
 	}
 	weekTotal, topWeek, topAll := 0.0, 0.0, 0.0
@@ -333,7 +363,7 @@ func weekSubjects(subs []subjectWeek, offset, inner, level int) profile.Module {
 	mod.Right = common.AccentStyle.Render(label + " " + fmtHM(weekTotal))
 
 	if level >= 2 && inner >= oneLineMin {
-		mod.Body = oneLine(shown, subs[len(shown):], topWeek, topAll, inner)
+		mod.Body = oneLine(shown, subs[len(shown):], label, topWeek, topAll, inner)
 		return mod
 	}
 	barW := max(4, inner-2)
@@ -392,7 +422,7 @@ func weekSubjects(subs []subjectWeek, offset, inner, level int) profile.Module {
 		if level == 0 {
 			mod.Body = append(mod.Body, "")
 		}
-		mod.Body = append(mod.Body, common.MutedStyle.Render(fmt.Sprintf("+ %d more · %s this week · %s all time", len(rest), fmtHM(week), fmtHM(all))))
+		mod.Body = append(mod.Body, common.MutedStyle.Render(fmt.Sprintf("+ %d more · %s %s · %s all time", len(rest), fmtHM(week), label, fmtHM(all))))
 	}
 	legend := "thick bar: this week · thin bar: all time"
 	if inner < lipgloss.Width(legend) {
@@ -410,7 +440,7 @@ func weekSubjects(subs []subjectWeek, offset, inner, level int) profile.Module {
 // oneLine is the card with a line a subject, under a heading that names
 // the columns: "■ name  <thick bar> week   <thin bar> all time". The week
 // is bold, all time dim; the rest of the subjects are one more line.
-func oneLine(shown, rest []subjectWeek, topWeek, topAll float64, inner int) []string {
+func oneLine(shown, rest []subjectWeek, label string, topWeek, topAll float64, inner int) []string {
 	const numW = 8
 	nameW := 4
 	for _, s := range shown {
@@ -446,7 +476,7 @@ func oneLine(shown, rest []subjectWeek, topWeek, topAll float64, inner int) []st
 			week += s.week
 			all += s.all
 		}
-		out = append(out, common.MutedStyle.Render(trunc(fmt.Sprintf("+ %d more · %s this week · %s all time", len(rest), fmtHM(week), fmtHM(all)), inner)))
+		out = append(out, common.MutedStyle.Render(trunc(fmt.Sprintf("+ %d more · %s %s · %s all time", len(rest), fmtHM(week), label, fmtHM(all)), inner)))
 	}
 	return out
 }
