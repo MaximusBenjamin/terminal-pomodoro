@@ -7,8 +7,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
+	"time"
 )
 
 // APIError is a non-2xx reply from Supabase. A 4xx means the server refused
@@ -27,8 +29,11 @@ func (e *APIError) Error() string {
 // FlushPendingSessions; the hours are not lost.
 var ErrQueued = errors.New("session kept offline, will retry")
 
-// outboxMu serialises access to the outbox file within this process.
-var outboxMu sync.Mutex
+// outboxMu and sendMu do within this process what the file locks of the outbox
+// do between windows, for a file system that cannot lock. outboxMu guards a
+// read-change-write of the file and is never held during a network call; sendMu
+// is held for a whole upload.
+var outboxMu, sendMu sync.Mutex
 
 // outboxPath is one file per account (the JWT subject), so sessions kept
 // offline are only ever sent as the user who recorded them, even if someone
@@ -50,6 +55,29 @@ func outboxPath(userID string) (string, error) {
 // outboxDirOverride lets tests point the outbox at a temporary folder.
 var outboxDirOverride string
 
+// withOutbox runs fn on the queued rows while no other window changes them.
+func withOutbox(userID string, fn func(rows []map[string]interface{}) error) error {
+	path, err := outboxPath(userID)
+	if err != nil {
+		return err
+	}
+	outboxMu.Lock()
+	defer outboxMu.Unlock()
+	lock, err := lockFile(lockPath(path, ".lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Unlock()
+	rows, err := readOutbox(userID)
+	if err != nil {
+		return err
+	}
+	return fn(rows)
+}
+
+// readOutbox reads the queued rows. A damaged file is set aside under another
+// name, and the queue starts empty again, so that new sessions are still kept.
+// Call it under the outbox lock (withOutbox).
 func readOutbox(userID string) ([]map[string]interface{}, error) {
 	path, err := outboxPath(userID)
 	if err != nil {
@@ -64,9 +92,23 @@ func readOutbox(userID string) ([]map[string]interface{}, error) {
 	}
 	var rows []map[string]interface{}
 	if err := json.Unmarshal(data, &rows); err != nil {
-		return nil, fmt.Errorf("reading %s: %w", path, err)
+		return nil, setAsideDamaged(path)
 	}
 	return rows, nil
+}
+
+// setAsideDamaged renames path to <name>.damaged-<date-time>.json, never over
+// an earlier one.
+func setAsideDamaged(path string) error {
+	base := lockPath(path, ".damaged-"+time.Now().Format("20060102-150405"))
+	name := base + ".json"
+	for n := 2; ; n++ {
+		if _, err := os.Lstat(name); err != nil {
+			break
+		}
+		name = fmt.Sprintf("%s-%d.json", base, n)
+	}
+	return os.Rename(path, name)
 }
 
 func writeOutbox(userID string, rows []map[string]interface{}) error {
@@ -85,11 +127,7 @@ func writeOutbox(userID string, rows []map[string]interface{}) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return writeFileAtomic(path, data, true)
 }
 
 // isRetryable reports whether a failed save is worth keeping for later: a
@@ -110,14 +148,10 @@ func (c *Client) insertSession(body map[string]interface{}) error {
 	if err == nil || !isRetryable(err) {
 		return err
 	}
-	outboxMu.Lock()
-	defer outboxMu.Unlock()
-	rows, rerr := readOutbox(c.userID)
-	if rerr != nil {
-		return fmt.Errorf("%v; and could not keep it offline: %w", err, rerr)
-	}
-	if werr := writeOutbox(c.userID, append(rows, body)); werr != nil {
-		return fmt.Errorf("%v; and could not keep it offline: %w", err, werr)
+	if kerr := withOutbox(c.userID, func(rows []map[string]interface{}) error {
+		return writeOutbox(c.userID, append(rows, body))
+	}); kerr != nil {
+		return fmt.Errorf("%v; and could not keep it offline: %w", err, kerr)
 	}
 	return ErrQueued
 }
@@ -127,10 +161,12 @@ func (c *Client) PendingSessions() int {
 	if c.local != nil {
 		return 0
 	}
-	outboxMu.Lock()
-	defer outboxMu.Unlock()
-	rows, _ := readOutbox(c.userID)
-	return len(rows)
+	n := 0
+	_ = withOutbox(c.userID, func(rows []map[string]interface{}) error {
+		n = len(rows)
+		return nil
+	})
+	return n
 }
 
 // FlushPendingSessions sends the sessions kept in the outbox. A row the
@@ -138,17 +174,38 @@ func (c *Client) PendingSessions() int {
 // fail for a retryable reason stay. Before posting, it checks for an existing
 // row with the same habit and start time, so a save whose reply was lost is
 // not stored twice. Returns how many rows were saved.
+//
+// Only one window uploads at a time; while another does, this does nothing.
+// Sessions can be added meanwhile: each row that is done is taken out of the
+// file as it is then, not as it was when the upload began.
 func (c *Client) FlushPendingSessions() (int, error) {
 	if c.local != nil {
 		return 0, nil
 	}
-	outboxMu.Lock()
-	defer outboxMu.Unlock()
-	rows, err := readOutbox(c.userID)
-	if err != nil || len(rows) == 0 {
+	path, err := outboxPath(c.userID)
+	if err != nil {
 		return 0, err
 	}
-	var keep []map[string]interface{}
+	if !sendMu.TryLock() {
+		return 0, nil
+	}
+	defer sendMu.Unlock()
+	sending, err := tryLockFile(lockPath(path, ".send.lock"))
+	if errors.Is(err, errLocked) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer sending.Unlock()
+
+	var rows []map[string]interface{}
+	if err := withOutbox(c.userID, func(queued []map[string]interface{}) error {
+		rows = queued
+		return nil
+	}); err != nil {
+		return 0, err
+	}
 	saved := 0
 	var lastErr error
 	for _, row := range rows {
@@ -160,16 +217,28 @@ func (c *Client) FlushPendingSessions() (int, error) {
 		case err == nil:
 			saved++
 		case isRetryable(err):
-			keep = append(keep, row)
 			lastErr = err
+			continue
 		default:
 			lastErr = err // refused for good: drop it
 		}
-	}
-	if werr := writeOutbox(c.userID, keep); werr != nil {
-		return saved, werr
+		if err := removeFromOutbox(c.userID, row); err != nil {
+			return saved, err
+		}
 	}
 	return saved, lastErr
+}
+
+// removeFromOutbox takes the first row equal to row out of the queue.
+func removeFromOutbox(userID string, row map[string]interface{}) error {
+	return withOutbox(userID, func(rows []map[string]interface{}) error {
+		for i := range rows {
+			if reflect.DeepEqual(rows[i], row) {
+				return writeOutbox(userID, append(rows[:i], rows[i+1:]...))
+			}
+		}
+		return nil
+	})
 }
 
 func (c *Client) sessionExists(row map[string]interface{}) (bool, error) {

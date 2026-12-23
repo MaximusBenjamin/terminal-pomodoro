@@ -60,17 +60,25 @@ func HasOfflineData() bool {
 }
 
 // NewOfflineClient returns a client that keeps everything in the offline file,
-// creating the file if needed.
+// creating the file if needed. A file that cannot be read is left as it is and
+// reported as a *DamagedFileError.
 func NewOfflineClient() (*Client, error) {
 	p, err := offlinePath()
 	if err != nil {
 		return nil, err
 	}
 	s := &offlineStore{path: p}
+	unlock, err := s.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) {
 		if err := s.write(offlineData{NextID: 1, Profile: Profile{DailyGoalMinutes: 240}}); err != nil {
 			return nil, err
 		}
+	} else if _, err := s.read(); err != nil {
+		return nil, err
 	}
 	return &Client{local: s}, nil
 }
@@ -88,7 +96,7 @@ func (s *offlineStore) read() (offlineData, error) {
 		return d, err
 	}
 	if err := json.Unmarshal(data, &d); err != nil {
-		return d, fmt.Errorf("reading %s: %w", s.path, err)
+		return d, &DamagedFileError{Path: s.path, Err: err}
 	}
 	if d.NextID < 1 {
 		d.NextID = 1
@@ -102,11 +110,22 @@ func (s *offlineStore) write(d offlineData) error {
 	if err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0600); err != nil {
-		return err
+	return writeFileAtomic(s.path, data, true)
+}
+
+// lock keeps every other window, and everything else in this one, from changing
+// the offline file until unlock is called.
+func (s *offlineStore) lock() (unlock func(), err error) {
+	s.mu.Lock()
+	l, err := lockFile(lockPath(s.path, ".lock"))
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
 	}
-	return os.Rename(tmp, s.path)
+	return func() {
+		l.Unlock()
+		s.mu.Unlock()
+	}, nil
 }
 
 // view runs fn on the current data.
@@ -122,8 +141,11 @@ func (s *offlineStore) view(fn func(d *offlineData) error) error {
 
 // update runs fn on the data and saves it when fn succeeds.
 func (s *offlineStore) update(fn func(d *offlineData) error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	d, err := s.read()
 	if err != nil {
 		return err
@@ -446,8 +468,14 @@ func (c *Client) UploadOffline() (OfflineSummary, error) {
 		return OfflineSummary{}, err
 	}
 	store := &offlineStore{path: p}
-	store.mu.Lock()
-	defer store.mu.Unlock()
+	unlock, err := store.lock()
+	if err != nil {
+		return OfflineSummary{}, err
+	}
+	defer unlock()
+	if _, err := os.Stat(p); errors.Is(err, os.ErrNotExist) {
+		return OfflineSummary{}, nil // another window has just moved it
+	}
 	d, err := store.read()
 	if err != nil {
 		return OfflineSummary{}, err

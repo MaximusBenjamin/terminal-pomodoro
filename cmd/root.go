@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -76,6 +77,13 @@ func runApp() error {
 			}
 		case api.HasOfflineData() && !wantSignIn:
 			if c, err = api.NewOfflineClient(); err != nil {
+				var damaged *api.DamagedFileError
+				if errors.As(err, &damaged) {
+					// Printed as it is, without cobra's "Error:" and usage.
+					fmt.Fprintf(os.Stderr, "tpom cannot read your offline hours: %s\n"+
+						"The file is damaged. Nothing was changed. Repair it, or rename it to start with an empty one.\n", damaged.Path)
+					os.Exit(1)
+				}
 				return fmt.Errorf("opening the offline data: %w", err)
 			}
 		default:
