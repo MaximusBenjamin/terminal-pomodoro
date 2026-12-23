@@ -1,8 +1,12 @@
 package board
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"math/rand"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +14,8 @@ import (
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type fakeClient struct {
@@ -329,5 +335,154 @@ func TestNarrowBoardKeepsYourRow(t *testing.T) {
 	m.selected = "id-P00"
 	if v := m.View(); !strings.Contains(v, "Alex") {
 		t.Errorf("your row is not in view:\n%s", v)
+	}
+}
+
+// ranked is a board of n people with ranks 1 to n: each has a minute more
+// than the one below. The first is studying, the middle one is you.
+func ranked(n int) *fakeClient {
+	f := &fakeClient{}
+	for i := 0; i < n; i++ {
+		mb := member(fmt.Sprintf("P%04d", i+1), "2026-12-16", map[string]float64{"2026-12-16": float64(n-i) / 60})
+		mb.IsMe = i == n/2
+		if i == 0 {
+			mb.StudyingSince = tp(now.Add(-80 * time.Minute))
+		}
+		f.members = append(f.members, mb)
+	}
+	return f
+}
+
+// b16Sizes are terminal sizes; the app gives the board 6 less each way. The
+// last one is narrow enough for a single table with the "studying" column.
+var b16Sizes = [][2]int{{80, 24}, {90, 30}, {100, 30}, {158, 47}, {48, 20}}
+
+// b16Screens draws the board at a terminal size with the selection at the
+// top, in the middle and at the bottom, on both leaderboards.
+func b16Screens(n int, size [2]int) []string {
+	m := loaded(ranked(n))
+	m.width, m.height = size[0]-6, size[1]-6
+	var out []string
+	for _, p := range []Period{Week, AllTime} {
+		for _, i := range []int{0, n / 2, n - 1} {
+			m.period, m.selected = p, m.members[i].UserID
+			out = append(out, ansi.Strip(m.View()))
+		}
+	}
+	return out
+}
+
+// Below 100 people the board is to the character what it was before the rank
+// column could grow: these are hashes of the screens drawn by def7b71.
+func TestB16BoardBelow100PeopleIsUnchanged(t *testing.T) {
+	want := map[string]string{
+		"9 people at 80x24":   "c2d46fed012e579b023a500411ab4a930fc5929e1c9fe7483e35f2876a3c8ac0",
+		"9 people at 90x30":   "4b4ddf11d39439348bf561c852e4e9a2e67c02164148ea86ad86e4c5f8daca2d",
+		"9 people at 100x30":  "24ee69e26f0f9491849f020554cbc7f8f36d4cb4874f80c37728dc616c31ce15",
+		"9 people at 158x47":  "836dd5b2dfd521a770dc2d2ba18021a468fd293d255bda250a1b3e029ef3c7b5",
+		"9 people at 48x20":   "d55c8cd909fabc3d527087904a1daa978306cfc406749294fb4b8d3272bb51dc",
+		"99 people at 80x24":  "8bc961929855d4e345af3c73b7990c2ce6ae1e8679a910fcce332528898351c0",
+		"99 people at 90x30":  "233f1bc37bedc76849216493ddf3eebf7c180647b1c096e90461aad63e31e022",
+		"99 people at 100x30": "6d310600af245f1b1f6bb4a008386bd75dcdcce72bd707a44bd5d976e6376bb5",
+		"99 people at 158x47": "adca078dc3936dd1ebd4fd97997992981102074b8d4784ab08c44aa273606812",
+		"99 people at 48x20":  "88f83d9ed6433d4b99d489ff6e0f64ed27297361692f68882847eb7fd7d8bb2e",
+	}
+	for _, n := range []int{9, 99} {
+		for _, size := range b16Sizes {
+			name := fmt.Sprintf("%d people at %dx%d", n, size[0], size[1])
+			screens := strings.Join(b16Screens(n, size), "\n\x00\n")
+			if got := fmt.Sprintf("%x", sha256.Sum256([]byte(screens))); got != want[name] {
+				t.Errorf("%q: %q, // changed; first screen:\n%s", name, got, b16Screens(n, size)[0])
+			}
+		}
+	}
+}
+
+var rankCell = regexp.MustCompile(`(\d+)\. [▸ ][● ] `)
+
+// Every row shows its whole hours, in one column a table, at any rank.
+func TestB16RanksLeaveHoursReadable(t *testing.T) {
+	for _, n := range []int{9, 99, 100, 300, 9999} {
+		for _, size := range b16Sizes {
+			rows := BuildRows(ranked(n).members, Week, now)
+			tables := 2
+			if size[0] < 60 {
+				tables = 1
+			}
+			for _, screen := range b16Screens(n, size) {
+				at := fmt.Sprintf("%d people at %dx%d", n, size[0], size[1])
+				var ends [2]map[int]bool
+				ends[0], ends[1] = map[int]bool{}, map[int]bool{}
+				seen, bad := 0, ""
+				for _, line := range strings.Split(screen, "\n") {
+					cells := rankCell.FindAllStringSubmatchIndex(line, -1)
+					if len(cells) == 0 {
+						continue
+					}
+					if len(cells) != tables {
+						bad = line
+						break
+					}
+					for k, c := range cells {
+						end := len(line)
+						if k+1 < len(cells) {
+							end = cells[k+1][0]
+						}
+						rank, _ := strconv.Atoi(line[c[2]:c[3]])
+						r := rows[rank-1]
+						hours := regexp.MustCompile(`\s` + regexp.QuoteMeta(FormatHours(r.Week)) + `(\s|$)`)
+						loc := hours.FindStringIndex(line[c[1]:end])
+						if !strings.HasPrefix(line[c[1]:end], r.Name) || loc == nil {
+							bad = line
+							continue
+						}
+						upTo := strings.TrimRight(line[:c[1]+loc[1]], " ")
+						ends[k][lipgloss.Width(upTo)] = true
+						seen++
+					}
+				}
+				switch {
+				case bad != "":
+					t.Errorf("%s: a row lacks its hours: %q", at, bad)
+				case seen == 0 || strings.Count(screen, "hours") != tables:
+					t.Errorf("%s: %d rows, or a heading is cut:\n%s", at, seen, screen)
+				case len(ends[0]) != 1 || (tables == 2 && len(ends[1]) != 1):
+					t.Errorf("%s: hours do not end in one column: %v", at, ends)
+				default:
+					continue
+				}
+				break
+			}
+		}
+	}
+}
+
+// The rule over many boards: a table no narrower than its smallest layout
+// never gets wider than its room, and every line of it is equally wide.
+func TestB16TablesFitTheirRoom(t *testing.T) {
+	rng := rand.New(rand.NewSource(16))
+	for i := 0; i < 2000; i++ {
+		n := 1 + rng.Intn(400)
+		if i%100 == 0 {
+			n = 9000 + rng.Intn(1000) // up to rank 9999
+		}
+		w, maxLines, single := 34+rng.Intn(180), 4+rng.Intn(40), rng.Intn(2) == 0
+		rows := BuildRows(ranked(n).members, Week, now)
+		sel := rows[rng.Intn(n)].UserID
+		table := ansi.Strip(renderTable(rows, Week, true, sel, w, maxLines, single))
+		for _, line := range strings.Split(table, "\n") {
+			got := lipgloss.Width(line)
+			if got > w || got != lipgloss.Width(strings.Split(table, "\n")[0]) {
+				t.Fatalf("case %d: %d people, width %d, single %v: line of %d:\n%s", i, n, w, single, got, table)
+			}
+			c := rankCell.FindStringSubmatch(line)
+			if c == nil {
+				continue
+			}
+			rank, _ := strconv.Atoi(c[1])
+			if !strings.Contains(line+" ", " "+FormatHours(rows[rank-1].Week)+" ") {
+				t.Fatalf("case %d: %d people, width %d: rank %d lacks its hours: %q", i, n, w, rank, line)
+			}
+		}
 	}
 }

@@ -2,6 +2,7 @@ package board
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
@@ -343,20 +344,30 @@ func plural(n int, one, many string) string {
 
 // layout is how wide each part of a table is.
 type layout struct {
+	rankW       int // as wide as the highest rank and its point
 	nameW, barW int
 	live        bool // a "studying 1h 20m" column, only in a single table
 	liveLong    bool
 }
 
 const (
-	rankW   = 3 // "10."
-	markW   = 3 // "▸● ": the cursor, then the studying dot
-	hoursW  = 7 // "1363h", "12.5h"
-	maxBarW = 40
+	minRankW = 3 // "10."
+	markW    = 3 // "▸● ": the cursor, then the studying dot
+	hoursW   = 7 // "1363h", "12.5h"
+	maxBarW  = 40
 )
 
+// rankWidth is how wide the rank column has to be for rows.
+func rankWidth(rows []Row) int {
+	top := 0
+	for _, r := range rows {
+		top = max(top, r.Rank)
+	}
+	return max(minRankW, len(strconv.Itoa(top))+1)
+}
+
 func (l layout) width() int {
-	w := rankW + 1 + markW + l.nameW + 1 + hoursW
+	w := l.rankW + 1 + markW + l.nameW + 1 + hoursW
 	if l.barW > 0 {
 		w += l.barW + 1
 	}
@@ -378,7 +389,7 @@ func planLayout(rows []Row, w int, single bool) layout {
 		nameW = max(nameW, lipgloss.Width(displayName(r)))
 		live = live || r.Studying
 	}
-	l := layout{nameW: min(nameW, 22), live: single && live, liveLong: true}
+	l := layout{rankW: rankWidth(rows), nameW: min(nameW, 22), live: single && live, liveLong: true}
 	if l.width() > w && l.live {
 		l.liveLong = false
 	}
@@ -398,7 +409,9 @@ func planLayout(rows []Row, w int, single bool) layout {
 // planBoth reports whether the two leaderboards fit side by side, each with
 // names of 10 and a bar of 8.
 func planBoth(rows []Row, w int) bool {
-	need := layout{nameW: 10, barW: 8}.width()
+	// Measured with the narrowest rank column: a longer board shortens its
+	// bars and names, and keeps both tables.
+	need := layout{rankW: minRankW, nameW: 10, barW: 8}.width()
 	return (w-4)/2 >= need && len(rows) > 0
 }
 
@@ -482,7 +495,7 @@ func renderTable(rows []Row, p Period, focused bool, selected string, w, maxLine
 		above--
 	}
 	if above > 0 {
-		lines = append(lines, muted.Render(fmt.Sprintf("    ↑ %d more", above)))
+		lines = append(lines, muted.Render(fmt.Sprintf("%*s↑ %d more", l.rankW+1, "", above)))
 	}
 	for i := start; i < end; i++ {
 		lines = append(lines, renderRow(rows[i], p, l, maxH, i == sel, focused))
@@ -491,7 +504,7 @@ func renderTable(rows []Row, p Period, focused bool, selected string, w, maxLine
 		below--
 	}
 	if below > 0 {
-		lines = append(lines, muted.Render(fmt.Sprintf("    ↓ %d more", below)))
+		lines = append(lines, muted.Render(fmt.Sprintf("%*s↓ %d more", l.rankW+1, "", below)))
 	}
 	if pinned && me >= end {
 		lines = append(lines, renderRow(rows[me], p, l, maxH, me == sel, focused))
@@ -508,7 +521,7 @@ func renderTable(rows []Row, p Period, focused bool, selected string, w, maxLine
 }
 
 func liveExtra(l layout) int {
-	return l.width() - layout{nameW: l.nameW, barW: l.barW}.width()
+	return l.width() - layout{rankW: l.rankW, nameW: l.nameW, barW: l.barW}.width()
 }
 
 // renderRow draws one person. The selected row has a lighter background.
@@ -538,7 +551,7 @@ func renderRow(r Row, p Period, l layout, maxH float64, selected, focused bool) 
 		nameS = nameS.Bold(true)
 	}
 	name := fitName(r, l.nameW)
-	line := on(headStyle).Render(pad(fmt.Sprintf("%d.", r.Rank), rankW, true)) + sp(1) + mark +
+	line := on(headStyle).Render(pad(fmt.Sprintf("%d.", r.Rank), l.rankW, true)) + sp(1) + mark +
 		on(nameS).Render(name) + sp(l.nameW-lipgloss.Width(name)+1)
 	if l.barW > 0 {
 		line += bar(r.Hours(p), maxH, l.barW, r.IsMe, on) + sp(1)
