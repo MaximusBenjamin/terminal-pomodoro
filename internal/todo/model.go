@@ -22,19 +22,22 @@ const (
 )
 
 type todosLoadedMsg struct {
+	day   time.Time // the day the list, or the failed change, belongs to
 	todos []common.Todo
-	err   string
+	err   string // set when a load or change failed; there is then no list
 }
 
 // Model is the Bubble Tea sub-model for the todo view.
 type Model struct {
 	client      *api.Client
 	todos       []common.Todo
+	loaded      bool // todos holds the list of viewingDate
 	cursor      int
 	mode        viewMode
 	input       textinput.Model
 	editID      int
-	viewingDate time.Time // date-only; result of api.EffectiveDate
+	deleting    common.Todo // the todo the delete question is about
+	viewingDate time.Time   // date-only; result of api.EffectiveDate
 	width       int
 	height      int
 	lastErr     string
@@ -54,9 +57,8 @@ func New(c *api.Client) Model {
 		viewingDate: api.EffectiveDate(time.Now().Local()),
 	}
 
-	if todos, err := c.ListTodos(m.viewingDate); err == nil {
-		m.todos = todos
-	}
+	first := m.loadTodos().(todosLoadedMsg)
+	m.todos, m.loaded, m.lastErr = first.todos, first.err == "", first.err
 	return m
 }
 
@@ -68,9 +70,16 @@ func (m Model) Init() tea.Cmd {
 func (m Model) loadTodos() tea.Msg {
 	todos, err := m.client.ListTodos(m.viewingDate)
 	if err != nil {
-		return todosLoadedMsg{err: "Failed to load todos"}
+		return todosLoadedMsg{day: m.viewingDate, err: "Failed to load todos"}
 	}
-	return todosLoadedMsg{todos: todos}
+	return todosLoadedMsg{day: m.viewingDate, todos: todos}
+}
+
+// showDay switches to another day. Its list is not there until loaded.
+func (m Model) showDay(day time.Time) (Model, tea.Cmd) {
+	m.viewingDate = day
+	m.todos, m.loaded, m.cursor, m.lastErr = nil, false, 0, ""
+	return m, m.loadTodos
 }
 
 // IsEditing returns true when the input is focused (add or edit).
@@ -91,15 +100,26 @@ func (m Model) isToday() bool {
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case todosLoadedMsg:
+		if !msg.day.Equal(m.viewingDate) {
+			return m, nil // a late answer for a day no longer on screen
+		}
 		if msg.err != "" {
 			m.lastErr = msg.err
 			return m, nil
 		}
 		m.lastErr = ""
-		m.todos = msg.todos
-		if m.cursor >= len(m.todos) {
-			m.cursor = max(0, len(m.todos)-1)
+		// Stay on the same todo; when it is gone, on the same line.
+		if m.cursor < len(m.todos) {
+			id := m.todos[m.cursor].ID
+			for i, t := range msg.todos {
+				if t.ID == id {
+					m.cursor = i
+					break
+				}
+			}
 		}
+		m.todos, m.loaded = msg.todos, true
+		m.cursor = min(m.cursor, max(0, len(m.todos)-1))
 		return m, nil
 
 	case common.TodoRefreshMsg:
@@ -140,25 +160,19 @@ func (m Model) updateNormal(msg tea.KeyMsg) (Model, tea.Cmd) {
 		return m, nil
 
 	case "left":
-		m.viewingDate = m.viewingDate.AddDate(0, 0, -1)
-		m.cursor = 0
-		return m, m.loadTodos
+		return m.showDay(m.viewingDate.AddDate(0, 0, -1))
 
 	case "right":
 		today := api.EffectiveDate(time.Now().Local())
 		if m.viewingDate.Before(today) {
-			m.viewingDate = m.viewingDate.AddDate(0, 0, 1)
-			m.cursor = 0
-			return m, m.loadTodos
+			return m.showDay(m.viewingDate.AddDate(0, 0, 1))
 		}
 		return m, nil
 
 	case "0":
 		today := api.EffectiveDate(time.Now().Local())
 		if !m.viewingDate.Equal(today) {
-			m.viewingDate = today
-			m.cursor = 0
-			return m, m.loadTodos
+			return m.showDay(today)
 		}
 		return m, nil
 
@@ -166,10 +180,10 @@ func (m Model) updateNormal(msg tea.KeyMsg) (Model, tea.Cmd) {
 		if len(m.todos) > 0 {
 			t := m.todos[m.cursor]
 			newCompleted := !t.Completed
-			id := t.ID
+			id, day := t.ID, m.viewingDate
 			return m, func() tea.Msg {
 				if err := m.client.ToggleTodo(id, newCompleted); err != nil {
-					return todosLoadedMsg{todos: m.todos, err: "Failed to toggle"}
+					return todosLoadedMsg{day: day, err: "Failed to toggle"}
 				}
 				return m.loadTodos()
 			}
@@ -204,6 +218,7 @@ func (m Model) updateNormal(msg tea.KeyMsg) (Model, tea.Cmd) {
 	case "d":
 		if len(m.todos) > 0 {
 			m.mode = modeConfirmDelete
+			m.deleting = m.todos[m.cursor]
 		}
 		return m, nil
 	}
@@ -219,6 +234,7 @@ func (m Model) updateInput(msg tea.KeyMsg, isEdit bool) (Model, tea.Cmd) {
 			// No-op; stay in input mode.
 			return m, nil
 		}
+		day := m.viewingDate
 		if isEdit {
 			id := m.editID
 			m.mode = modeNormal
@@ -226,7 +242,7 @@ func (m Model) updateInput(msg tea.KeyMsg, isEdit bool) (Model, tea.Cmd) {
 			m.input.Blur()
 			return m, func() tea.Msg {
 				if err := m.client.EditTodo(id, text); err != nil {
-					return todosLoadedMsg{todos: m.todos, err: "Failed to edit"}
+					return todosLoadedMsg{day: day, err: "Failed to edit"}
 				}
 				return m.loadTodos()
 			}
@@ -236,7 +252,7 @@ func (m Model) updateInput(msg tea.KeyMsg, isEdit bool) (Model, tea.Cmd) {
 		m.input.Blur()
 		return m, func() tea.Msg {
 			if _, err := m.client.AddTodo(text); err != nil {
-				return todosLoadedMsg{todos: m.todos, err: "Failed to add"}
+				return todosLoadedMsg{day: day, err: "Failed to add"}
 			}
 			return m.loadTodos()
 		}
@@ -256,18 +272,14 @@ func (m Model) updateInput(msg tea.KeyMsg, isEdit bool) (Model, tea.Cmd) {
 func (m Model) updateConfirmDelete(msg tea.KeyMsg) (Model, tea.Cmd) {
 	switch msg.String() {
 	case "y":
-		if len(m.todos) > 0 {
-			id := m.todos[m.cursor].ID
-			m.mode = modeNormal
-			return m, func() tea.Msg {
-				if err := m.client.DeleteTodo(id); err != nil {
-					return todosLoadedMsg{todos: m.todos, err: "Failed to delete"}
-				}
-				return m.loadTodos()
-			}
-		}
+		id, day := m.deleting.ID, m.viewingDate
 		m.mode = modeNormal
-		return m, nil
+		return m, func() tea.Msg {
+			if err := m.client.DeleteTodo(id); err != nil {
+				return todosLoadedMsg{day: day, err: "Failed to delete"}
+			}
+			return m.loadTodos()
+		}
 
 	case "x", "esc", "n":
 		m.mode = modeNormal
@@ -292,7 +304,13 @@ func (m Model) View() string {
 	b.WriteString("\n\n")
 
 	// List.
-	if len(m.todos) == 0 {
+	if !m.loaded {
+		// A failed load shows only the warning below.
+		if m.lastErr == "" {
+			b.WriteString(common.MutedStyle.Render("  Loading…"))
+			b.WriteString("\n")
+		}
+	} else if len(m.todos) == 0 {
 		if m.isToday() {
 			b.WriteString(common.MutedStyle.Render("  No todos yet. Press [a] to add one."))
 		} else {
@@ -330,10 +348,9 @@ func (m Model) View() string {
 		b.WriteString(common.MutedStyle.Render("Edit: "))
 		b.WriteString(m.input.View())
 		b.WriteString("\n")
-	} else if m.mode == modeConfirmDelete && len(m.todos) > 0 {
-		t := m.todos[m.cursor]
+	} else if m.mode == modeConfirmDelete {
 		b.WriteString("\n")
-		b.WriteString(common.WarningStyle.Render(fmt.Sprintf("  Delete \"%s\"?", t.Text)))
+		b.WriteString(common.WarningStyle.Render(fmt.Sprintf("  Delete \"%s\"?", m.deleting.Text)))
 		b.WriteString("\n")
 		b.WriteString("  " + helpEntry("y", "delete") + "  " + helpEntry("x", "cancel"))
 		b.WriteString("\n")
