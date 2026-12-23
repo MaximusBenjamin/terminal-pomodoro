@@ -281,12 +281,16 @@ func (s *offlineStore) createSession(habitID, planned, actual, overtime int, com
 }
 
 // keepSessions adds timed sessions in one write, all or none. A session with
-// the same subject and start as one in the file starts a second later.
-func (s *offlineStore) keepSessions(sessions []NewSession) error {
+// the same subject and start as one in the file starts a second later; with
+// again (finishing a save that was cut off) it is that session, and left out.
+func (s *offlineStore) keepSessions(sessions []NewSession, again bool) error {
 	return s.update(func(d *offlineData) error {
 		for i := range sessions {
 			n := &sessions[i]
 			habit := s.restoreSubject(d, n.HabitID)
+			if again && d.hasSession(habit, n.Start) {
+				continue
+			}
 			for d.hasSession(habit, n.Start) {
 				n.Start = n.Start.Add(time.Second)
 			}

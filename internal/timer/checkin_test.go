@@ -21,15 +21,24 @@ type fakeClient struct {
 	keepErr  error // KeepSessions fails with this
 	result   api.PendingResult
 	sends    int
+	taken    bool // a timer runs in another window
+	writes   int  // of the live status
 }
 
 func (f *fakeClient) ListHabits() ([]common.Habit, error) { return nil, nil }
 
 func (f *fakeClient) GetLiveState() (*common.LiveState, error)     { return nil, nil }
-func (f *fakeClient) StartLiveState(int, int, time.Time) error     { return nil }
-func (f *fakeClient) PatchLiveState(string, *time.Time, int) error { return nil }
-func (f *fakeClient) HeartbeatLiveState() error                    { return nil }
-func (f *fakeClient) ClearLiveState() error                        { return nil }
+func (f *fakeClient) StartLiveState(int, int, time.Time) error     { f.writes++; return nil }
+func (f *fakeClient) PatchLiveState(string, *time.Time, int) error { f.writes++; return nil }
+func (f *fakeClient) HeartbeatLiveState() error                    { f.writes++; return nil }
+func (f *fakeClient) ClearLiveState() error                        { f.writes++; return nil }
+
+func (f *fakeClient) NewRun(time.Time) *api.Run { return nil }
+func (f *fakeClient) FreeRuns() []*api.Run      { return nil }
+func (f *fakeClient) FinishSaving(*api.Run)     {}
+func (f *fakeClient) LockRunning() (func(), bool) {
+	return func() {}, !f.taken
+}
 
 func (f *fakeClient) KeepSessions(sessions []api.NewSession) error {
 	if f.keepErr != nil {
@@ -279,45 +288,18 @@ func TestEscOnTheSavePromptKeepsTheSession(t *testing.T) {
 	}
 }
 
-func TestARunTpomWasClosedDuringIsOfferedForSaving(t *testing.T) {
-	f := &fakeClient{}
-	m := Model{client: f, plannedMinutes: 25, habits: []common.Habit{{ID: 1}, {ID: 7, Name: "art"}}}
-	now := time.Now()
-	ls := &common.LiveState{State: "running", Active: true, Source: "terminal", HabitID: 7, PlannedMinutes: 50,
-		StartedAt: now.Add(-40 * time.Minute), UpdatedAt: now.Add(-10 * time.Minute)}
-
-	// Another terminal still running (fresh heartbeat): left alone.
-	fresh := *ls
-	fresh.UpdatedAt = now.Add(-5 * time.Second)
-	if got, _ := m.handleRemoteLive(remoteLiveMsg{ls: &fresh, ok: true}); got.IsConfirming() {
-		t.Fatal("a run with a fresh heartbeat was taken over")
-	}
-
-	m, _ = m.handleRemoteLive(remoteLiveMsg{ls: ls, ok: true})
-	if !m.IsConfirming() || m.elapsed != 30*60 || m.habit.ID != 7 || m.plannedMinutes != 50 {
-		t.Fatalf("confirming=%v elapsed=%d habit=%d planned=%d", m.IsConfirming(), m.elapsed, m.habit.ID, m.plannedMinutes)
-	}
-	m = press(m, "y")
-	if len(f.sessions) != 1 || f.sessions[0].actual != 1800 {
-		t.Fatalf("saved %+v, want 30 minutes", f.sessions)
-	}
-	if end := f.sessions[0].start.Add(30 * time.Minute); end.Sub(ls.UpdatedAt).Abs() > time.Second {
-		t.Errorf("session ends %v, want at the last heartbeat %v", end, ls.UpdatedAt)
-	}
-}
-
 func TestUnsavedIsTheSessionInProgressOrAwaitingSave(t *testing.T) {
 	m, _ := started(25)
 	m = run(m, 3*time.Minute)
-	if _, _, s, _, ok := m.Unsaved(); !ok || s != 180 {
-		t.Fatalf("running: %d %v", s, ok)
+	if s := m.Unsaved(); len(s) != 1 || s[0].ActualSeconds != 180 {
+		t.Fatalf("running: %+v", s)
 	}
 	m = press(m, "s")
-	if _, _, s, _, ok := m.Unsaved(); !ok || s != 180 {
-		t.Fatalf("at the save prompt: %d %v", s, ok)
+	if s := m.Unsaved(); len(s) != 1 || s[0].ActualSeconds != 180 {
+		t.Fatalf("at the save prompt: %+v", s)
 	}
 	m = press(m, "x")
-	if _, _, _, _, ok := m.Unsaved(); ok {
+	if len(m.Unsaved()) != 0 {
 		t.Fatal("discarded, still unsaved")
 	}
 }

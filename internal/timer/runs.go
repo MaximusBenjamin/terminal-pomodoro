@@ -1,0 +1,133 @@
+package timer
+
+import (
+	"fmt"
+
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+// The timer's side of the notes on this computer (api/runs.go).
+
+// elsewhere refuses a second running timer.
+const elsewhere = "A timer is already running in another tpom window."
+
+// takeRunning takes the lock of the one running timer of this computer, or
+// says why this one does not start.
+func (m *Model) takeRunning() bool {
+	unlock, ok := m.client.LockRunning()
+	if !ok {
+		m.lastErr = elsewhere
+		return false
+	}
+	m.unlock = unlock
+	return true
+}
+
+// mayPublish reports whether the live status is this window's to write: no
+// timer runs in another one, whose status it then is.
+func (m Model) mayPublish() bool {
+	if m.unlock != nil {
+		return true
+	}
+	unlock, ok := m.client.LockRunning()
+	if ok {
+		unlock()
+	}
+	return ok
+}
+
+// publish writes the live status, if that is this window's to do.
+func (m Model) publish(write func() error) tea.Cmd {
+	if !m.mayPublish() {
+		return nil
+	}
+	return writeLiveStateCmd(write)
+}
+
+// MayClearLive reports whether a run is in progress whose live status is this
+// window's to clear as tpom quits.
+func (m Model) MayClearLive() bool { return m.IsActive() && m.mayPublish() }
+
+// note brings the run's note and the running lock in line with the timer,
+// which was before. The note is written when the state or subject changes and
+// every 10 counted seconds; only the latter is not flushed to disk.
+func (m *Model) note(before Model) {
+	if !m.IsRunning() && m.unlock != nil {
+		m.unlock()
+		m.unlock = nil
+	}
+	if m.state == Idle {
+		m.Forget()
+		m.offer()
+		return
+	}
+	if before.state == Idle {
+		m.run = m.client.NewRun(m.startedAt)
+	}
+	// A shorter count is time dropped after an unanswered question.
+	changed := m.state != before.state || m.habit.ID != before.habit.ID || m.elapsed < before.elapsed
+	if m.run == nil || !changed && (m.elapsed == before.elapsed || m.elapsed%10 != 0) {
+		return
+	}
+	state := "running"
+	switch m.state {
+	case Paused:
+		state = "paused"
+	case Confirming:
+		state = "asking"
+	}
+	m.run.Note = api.RunNote{
+		PlannedMinutes: m.plannedMinutes,
+		Elapsed:        m.elapsed,
+		State:          state,
+		Parts:          []api.RunPart{{HabitID: m.habit.ID, Start: m.startedAt}},
+	}
+	_ = m.run.Write(changed) // the timer goes on without it
+}
+
+// Saving notes the sessions about to be saved, and Forget removes the run's
+// note: it is not offered again.
+func (m *Model) Saving(sessions []api.NewSession) { m.run.Saving(sessions) }
+
+func (m *Model) Forget() {
+	m.run.Remove()
+	m.run = nil
+}
+
+// Recover takes the runs tpom was closed during, before the first screen: a
+// save that was cut off is finished, a run of a minute or more is offered at
+// the save question, and a shorter one is dropped.
+func (m *Model) Recover() {
+	runs := m.client.FreeRuns()
+	for _, r := range runs {
+		switch {
+		case r.Note.State == "saving":
+			m.client.FinishSaving(r)
+		case r.Note.Elapsed < 60:
+			r.Remove()
+		default:
+			m.waiting = append(m.waiting, r)
+		}
+	}
+	m.recovered = len(runs) > 0
+	m.offer()
+}
+
+// offer puts the oldest run still waiting at the save question.
+func (m *Model) offer() {
+	if len(m.waiting) == 0 {
+		return
+	}
+	m.run, m.waiting = m.waiting[0], m.waiting[1:]
+	n := m.run.Note
+	// A subject that is not listed (archived, or the list not loaded) goes
+	// again after the question.
+	m.habit, m.habitIdx, m.habitGone = common.Habit{ID: n.Parts[0].HabitID}, -1, true
+	m.setHabitByID(m.habit.ID)
+	m.plannedMinutes = clampPlan(n.PlannedMinutes)
+	m.elapsed, m.startedAt = n.Elapsed, n.Parts[0].Start
+	m.state, m.confirmIsReset, m.remote = Confirming, false, nil
+	m.lastErr = fmt.Sprintf("tpom was closed during this session (until %s). Save it?", n.UpdatedAt.Local().Format("15:04"))
+}

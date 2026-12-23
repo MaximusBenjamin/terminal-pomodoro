@@ -91,8 +91,13 @@ type Model struct {
 	remote     *common.LiveState
 	remoteTick int
 
-	// recovered is set when the session on the save prompt is one tpom was
-	// closed during (see recoverClosedRun).
+	// The run's note on this computer, and the lock of the one running timer,
+	// held while this one runs (see runs.go).
+	run    *api.Run
+	unlock func()
+	// waiting are runs tpom was closed during, still to be offered; recovered
+	// is set when any run was found at the start.
+	waiting   []*api.Run
 	recovered bool
 }
 
@@ -100,6 +105,12 @@ type Model struct {
 type sessionClient interface {
 	KeepSessions([]api.NewSession) error
 	SendPending() api.PendingResult
+
+	// The notes of runs on this computer.
+	NewRun(start time.Time) *api.Run
+	FreeRuns() []*api.Run
+	FinishSaving(*api.Run)
+	LockRunning() (unlock func(), ok bool)
 
 	// live_state: the published state of the run, for other devices.
 	GetLiveState() (*common.LiveState, error)
@@ -117,7 +128,6 @@ func (m Model) overtime() int { return max(0, m.elapsed-m.plannedMinutes*60) }
 
 // reset returns the timer to idle, forgetting the current session.
 func (m *Model) reset() {
-	m.recovered = false
 	m.state = Idle
 	m.elapsed = 0
 	m.lastAnswer = 0
@@ -160,13 +170,32 @@ func New(c *api.Client) Model {
 }
 
 // Init implements tea.Model. It starts the remote-run poll so a timer running
-// on another device is mirrored read-only while this terminal is idle.
+// on another device is mirrored read-only while this terminal is idle, and
+// after a recovery takes the live status of the closed run down.
 func (m Model) Init() tea.Cmd {
-	return remoteTickCmd()
+	if !m.recovered {
+		return remoteTickCmd()
+	}
+	return tea.Batch(remoteTickCmd(), writeLiveStateCmd(func() error {
+		// Never a phone's: its timer is still going. Whether one runs on this
+		// computer is asked last, as one may have been started meanwhile.
+		ls, err := m.client.GetLiveState()
+		if err != nil || ls == nil || ls.Source != "terminal" || !m.mayPublish() {
+			return err
+		}
+		return m.client.ClearLiveState()
+	}))
 }
 
-// Update implements tea.Model.
+// Update implements tea.Model. Whatever changed the run is noted on this
+// computer.
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
+	next, cmd := m.update(msg)
+	next.note(m)
+	return next, cmd
+}
+
+func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
 
 	case tea.KeyMsg:
@@ -286,6 +315,9 @@ func (m Model) handleStartPause() (Model, tea.Cmd) {
 	}
 	switch m.state {
 	case Idle:
+		if !m.takeRunning() {
+			return m, nil
+		}
 		m.reset()
 		now := time.Now().Local()
 		m.state = Running
@@ -297,14 +329,14 @@ func (m Model) handleStartPause() (Model, tea.Cmd) {
 		m.remote = nil // a local run takes over the display from any mirrored one
 		m.tickGen++
 		client, habitID, planned := m.client, m.habit.ID, m.plannedMinutes
-		return m, tea.Batch(tickCmd(time.Second, m.tickGen), writeLiveStateCmd(func() error {
+		return m, tea.Batch(tickCmd(time.Second, m.tickGen), m.publish(func() error {
 			return client.StartLiveState(habitID, planned, now)
 		}))
 	case Running, Overtime:
 		m.answered()
 		m.pause()
 		client, base := m.client, m.elapsed
-		return m, writeLiveStateCmd(func() error {
+		return m, m.publish(func() error {
 			return client.PatchLiveState("paused", nil, base)
 		})
 	case Paused:
@@ -321,9 +353,10 @@ func (m Model) handleStop() (Model, tea.Cmd) {
 	m.asking = false
 	m.confirmIsReset = false
 	m.state = Confirming
+	m.lastErr = ""
 	// The run is over (ticking stopped); clear the published live state now.
 	// Saving the session is independent and happens in handleConfirm.
-	return m, writeLiveStateCmd(m.client.ClearLiveState)
+	return m, m.publish(m.client.ClearLiveState)
 }
 
 func (m Model) handleReset() (Model, tea.Cmd) {
@@ -335,11 +368,12 @@ func (m Model) handleReset() (Model, tea.Cmd) {
 		m.asking = false
 		m.confirmIsReset = true
 		m.state = Confirming
-		return m, writeLiveStateCmd(m.client.ClearLiveState)
+		m.lastErr = ""
+		return m, m.publish(m.client.ClearLiveState)
 	}
 	// Nothing elapsed, just reset
 	m.reset()
-	return m, writeLiveStateCmd(m.client.ClearLiveState)
+	return m, m.publish(m.client.ClearLiveState)
 }
 
 func (m Model) handleTick() (Model, tea.Cmd) {
@@ -357,7 +391,7 @@ func (m Model) handleTick() (Model, tea.Cmd) {
 		// The clock runs continuously across the boundary: keep the same
 		// anchor and only flip the published state to overtime.
 		client, start, base := m.client, m.segmentStart, m.segmentBaseElapsed
-		cmds = append(cmds, playBells(), writeLiveStateCmd(func() error {
+		cmds = append(cmds, playBells(), m.publish(func() error {
 			return client.PatchLiveState("overtime", &start, base)
 		}))
 	}
@@ -369,7 +403,7 @@ func (m Model) handleTick() (Model, tea.Cmd) {
 			m.missed = true
 			m.pause()
 			client, base := m.client, m.elapsed
-			return m, tea.Batch(playBells(), writeLiveStateCmd(func() error {
+			return m, tea.Batch(playBells(), m.publish(func() error {
 				return client.PatchLiveState("paused", nil, base)
 			}))
 		}
@@ -381,7 +415,7 @@ func (m Model) handleTick() (Model, tea.Cmd) {
 
 	// Periodic heartbeat so a crashed client is detected as stale elsewhere.
 	if m.tickCount%heartbeatInterval == 0 {
-		cmds = append(cmds, writeLiveStateCmd(m.client.HeartbeatLiveState))
+		cmds = append(cmds, m.publish(m.client.HeartbeatLiveState))
 	}
 
 	return m, tea.Batch(append(cmds, tickCmd(time.Second, m.tickGen))...)
@@ -416,47 +450,12 @@ func (m Model) handleRemoteLive(msg remoteLiveMsg) (Model, tea.Cmd) {
 		return m, nil
 	}
 	ls := msg.ls
-	if r, ok := m.recoverClosedRun(ls); ok {
-		return r, writeLiveStateCmd(m.client.ClearLiveState)
-	}
 	if ls != nil && ls.Source != "terminal" && ls.IsActiveRun() {
 		m.remote = ls
 	} else {
 		m.remote = nil
 	}
 	return m, nil
-}
-
-// closedAfter is how long a terminal run may go without its heartbeat
-// (every 10 s) before it counts as closed: the window was shut or the
-// computer slept while the timer ran.
-const closedAfter = 45 * time.Second
-
-// recoverClosedRun offers to save a run a terminal was closed during: this
-// one is idle, but live_state still says a terminal is running, with no
-// heartbeat for closedAfter. The session counts up to the last heartbeat.
-// A run with a fresh heartbeat belongs to another open terminal: left alone.
-func (m Model) recoverClosedRun(ls *common.LiveState) (Model, bool) {
-	if ls == nil || ls.Source != "terminal" || !ls.Active ||
-		(ls.State != "running" && ls.State != "overtime") || ls.StartedAt.IsZero() ||
-		time.Since(ls.UpdatedAt) < closedAfter {
-		return m, false
-	}
-	seconds := ls.ElapsedBaseSeconds + int(ls.UpdatedAt.Sub(ls.StartedAt).Seconds())
-	if seconds < 60 || seconds > secs(maxSession) {
-		return m, false
-	}
-	if ls.HabitID != 0 {
-		m.setHabitByID(ls.HabitID)
-	}
-	if ls.PlannedMinutes > 0 {
-		m.plannedMinutes = clampPlan(ls.PlannedMinutes)
-	}
-	m.elapsed = seconds
-	m.startedAt = ls.UpdatedAt.Add(-time.Duration(seconds) * time.Second)
-	m.state, m.confirmIsReset, m.recovered, m.remote = Confirming, false, true, nil
-	m.lastErr = fmt.Sprintf("tpom was closed during this session (until %s). Save it?", ls.UpdatedAt.Local().Format("15:04"))
-	return m, true
 }
 
 func playBells() tea.Cmd {
@@ -469,11 +468,6 @@ func playBells() tea.Cmd {
 		}
 		return nil
 	}
-}
-
-// SetHabit sets the current habit for the timer.
-func (m *Model) SetHabit(h common.Habit) {
-	m.setHabitByID(h.ID)
 }
 
 // SetHabits takes a fresh subject list. The current subject stays while it is
@@ -505,13 +499,13 @@ func (m Model) IsActive() bool {
 	return m.state == Running || m.state == Overtime || m.state == Paused
 }
 
-// Unsaved returns the session in progress or waiting at "save this
+// Unsaved returns the sessions of the run in progress or waiting at "save this
 // session?": what would be lost if tpom closed now.
-func (m Model) Unsaved() (habitID, plannedMinutes, seconds int, start time.Time, ok bool) {
+func (m Model) Unsaved() []api.NewSession {
 	if (m.IsActive() || m.state == Confirming) && m.elapsed > 0 && m.habit.ID != 0 {
-		return m.habit.ID, m.plannedMinutes, m.elapsed, m.startedAt, true
+		return []api.NewSession{m.session(m.elapsed)}
 	}
-	return 0, 0, 0, time.Time{}, false
+	return nil
 }
 
 // Clock is the session's time so far, as on the timer ("12:05").
@@ -740,7 +734,7 @@ func (m Model) renderProgress() string {
 
 func (m Model) renderHabit() string {
 	name := m.habit.Name
-	if name == "" {
+	if m.habit.ID == 0 {
 		name = "no subjects yet: add one in Habits"
 		return common.MutedStyle.Render(name)
 	}

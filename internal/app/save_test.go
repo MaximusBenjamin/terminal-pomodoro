@@ -280,15 +280,18 @@ func TestB42DamagedPendingFileIsNamed(t *testing.T) {
 }
 
 // B42d: two windows save the same subject with the same start second: both
-// sessions arrive.
+// sessions arrive. One timer runs at a time, so the first pauses for the other.
 func TestB42TwoWindowsSameStartSecond(t *testing.T) {
 	s := signedIn(t)
 	a, b := open(t, nil), open(t, nil)
 	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second + 20*time.Millisecond)))
 	a.key(" ")
+	a.key(" ")
 	b.key(" ")
+	b.wait(1300 * time.Millisecond)
+	b.key(" ")
+	a.key(" ")
 	a.wait(1300 * time.Millisecond)
-	b.wait(100 * time.Millisecond)
 	s.set("down")
 	for _, w := range []*testApp{a, b} {
 		w.key("s")

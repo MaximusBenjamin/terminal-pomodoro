@@ -67,6 +67,10 @@ func (m Model) handleIdle(msg idleMsg) (Model, tea.Cmd) {
 
 // resume continues a paused timer and publishes the new running segment.
 func (m Model) resume() (Model, tea.Cmd) {
+	if !m.takeRunning() {
+		return m, nil
+	}
+	m.lastErr = ""
 	m.answered()
 	now := time.Now()
 	m.secondStart = now.Add(-m.spent)
@@ -81,7 +85,7 @@ func (m Model) resume() (Model, tea.Cmd) {
 	}
 	m.tickGen++
 	client, base := m.client, m.elapsed
-	return m, tea.Batch(tickCmd(time.Second-m.spent, m.tickGen), writeLiveStateCmd(func() error {
+	return m, tea.Batch(tickCmd(time.Second-m.spent, m.tickGen), m.publish(func() error {
 		return client.PatchLiveState(state, &now, base)
 	}))
 }

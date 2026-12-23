@@ -106,20 +106,6 @@ func TestB13PlanStopsAtTheMaximum(t *testing.T) {
 	}
 }
 
-// B13: a plan taken over from the server is brought within 5 to 960.
-func TestB13PlanFromTheServerIsBroughtWithinRange(t *testing.T) {
-	for from, want := range map[int]int{1: 5, 5: 5, 50: 50, 960: 960, 961: 960, 1440: 960, 100000: 960} {
-		now := time.Now()
-		m := Model{client: &fakeClient{}, plannedMinutes: 25, habits: []common.Habit{{ID: 1}}}
-		m, _ = m.handleRemoteLive(remoteLiveMsg{ok: true, ls: &common.LiveState{
-			State: "running", Active: true, Source: "terminal", HabitID: 1, PlannedMinutes: from,
-			StartedAt: now.Add(-40 * time.Minute), UpdatedAt: now.Add(-10 * time.Minute)}})
-		if !m.IsConfirming() || m.plannedMinutes != want {
-			t.Errorf("plan %d from the server: confirming=%v planned=%d, want %d", from, m.IsConfirming(), m.plannedMinutes, want)
-		}
-	}
-}
-
 // offlineClient keeps every session for later, as with no connection.
 type offlineClient struct{ fakeClient }
 

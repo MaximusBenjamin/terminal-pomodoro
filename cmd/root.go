@@ -135,17 +135,13 @@ func runApp() error {
 		// A session not saved is kept unless the person chose to lose it
 		// (the window was closed, or "save and quit"), up to now. Under a
 		// minute it is only kept when asked for.
-		var unsaved *api.NewSession
-		if habit, planned, secs, start, ok := am.SessionToSave(); ok && secs > 0 && (secs >= 60 || am.SaveRequested()) {
-			if start.IsZero() {
-				start = time.Now().Add(-time.Duration(secs) * time.Second)
-			}
-			unsaved = &api.NewSession{HabitID: habit, PlannedMinutes: planned, ActualSeconds: secs,
-				OvertimeSeconds: max(0, secs-planned*60), Completed: secs >= planned*60, Start: start}
+		unsaved := am.SessionToSave()
+		if seconds(unsaved) < 60 && !am.SaveRequested() {
+			unsaved = nil
 		}
 		// Bubble Tea does not flush pending commands after tea.Quit, so if the
 		// user quit mid-run, the published live_state is cleared here.
-		finishRun(c, unsaved, am.TimerWasActive(), os.Stdout, os.Stderr)
+		finishRun(c, &am, unsaved, am.LiveToClear(), os.Stdout, os.Stderr)
 		if runErr != nil {
 			return runErr
 		}
@@ -179,21 +175,33 @@ type quitClient interface {
 	ClearLiveState() error
 }
 
+// seconds is the length of the sessions together.
+func seconds(sessions []api.NewSession) (total int) {
+	for _, s := range sessions {
+		total += s.ActualSeconds
+	}
+	return total
+}
+
 // quitWait is how long quitting waits for the server, once the session is safe
 // on this computer.
 const quitWait = 5 * time.Second
 
-// finishRun ends a run of the app: the unsaved session, if any, is kept on
+// finishRun ends a run of the app: the unsaved sessions, if any, are kept on
 // this computer first, then sent while the live status is cleared. Closing
-// tpom at any point after the first step loses nothing.
-func finishRun(c quitClient, unsaved *api.NewSession, clearLive bool, out, errOut io.Writer) {
+// tpom at any point loses nothing: the note of the run, which m holds, stays
+// until they are kept.
+func finishRun(c quitClient, m *app.Model, unsaved []api.NewSession, clearLive bool, out, errOut io.Writer) {
 	var kept []api.NewSession
-	if unsaved != nil {
-		kept = []api.NewSession{*unsaved}
-		if err := c.KeepSessions(kept); err != nil {
+	if len(unsaved) == 0 {
+		m.DiscardOnQuit()
+	} else {
+		m.SavingOnQuit(unsaved)
+		if err := c.KeepSessions(unsaved); err != nil {
 			fmt.Fprintf(errOut, "Could not save the session: %s\n", api.Reason(err))
-			kept = nil
 		} else {
+			kept = unsaved
+			m.DiscardOnQuit()
 			fmt.Fprintln(out, "Saving your session…")
 		}
 	}
@@ -223,8 +231,8 @@ func finishRun(c quitClient, unsaved *api.NewSession, clearLive bool, out, errOu
 	if kept == nil {
 		return
 	}
-	length := board.FormatHours(float64(kept[0].ActualSeconds) / 3600)
-	if kept[0].ActualSeconds < 60 {
+	length := board.FormatHours(float64(seconds(kept)) / 3600)
+	if seconds(kept) < 60 {
 		length = "under a minute"
 	}
 	switch waiting, refused := c.Waiting(kept[0]); {

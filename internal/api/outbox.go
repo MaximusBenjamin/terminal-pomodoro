@@ -375,7 +375,7 @@ func (c *Client) keep(sessions []NewSession) ([]map[string]interface{}, error) {
 		return nil, nil
 	}
 	if c.local != nil {
-		return nil, c.local.keepSessions(sessions)
+		return nil, c.local.keepSessions(sessions, false)
 	}
 	var added []map[string]interface{}
 	kerr := withOutbox(c.userID, func(rows []map[string]interface{}) error {

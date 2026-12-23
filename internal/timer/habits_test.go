@@ -67,8 +67,8 @@ func TestB9RunKeepsItsArchivedSubject(t *testing.T) {
 			if m.habit != maths {
 				t.Fatalf("%s: the run has %+v, want Maths", name, m.habit)
 			}
-			if id, _, _, _, ok := m.Unsaved(); !ok || id != maths.ID {
-				t.Fatalf("%s: unsaved session is on %d (ok=%v), want Maths", name, id, ok)
+			if s := m.Unsaved(); len(s) != 1 || s[0].HabitID != maths.ID {
+				t.Fatalf("%s: unsaved sessions %+v, want one on Maths", name, s)
 			}
 			if m.state != Confirming {
 				m = press(m, "s")

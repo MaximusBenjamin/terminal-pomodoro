@@ -95,15 +95,21 @@ type Model struct {
 // time zone.
 func (m Model) EditProfileRequested() bool { return m.editProfile }
 
-// SessionToSave returns a session in progress or not yet saved that the
-// person did not choose to lose: the app ended some other way (the
-// terminal window was closed). The caller saves it.
-func (m Model) SessionToSave() (habitID, plannedMinutes, seconds int, start time.Time, ok bool) {
+// SessionToSave returns the sessions of a run in progress or not yet saved
+// that the person did not choose to lose: the app ended some other way (the
+// terminal window was closed). The caller saves them.
+func (m Model) SessionToSave() []api.NewSession {
 	if m.dropSession {
-		return 0, 0, 0, time.Time{}, false
+		return nil
 	}
 	return m.timer.Unsaved()
 }
+
+// SavingOnQuit notes that the caller is about to save sessions, so that they
+// are saved once even if it is cut off, and DiscardOnQuit removes the note of
+// the run: after they are kept, or because nothing is to be saved.
+func (m *Model) SavingOnQuit(sessions []api.NewSession) { m.timer.Saving(sessions) }
+func (m *Model) DiscardOnQuit()                         { m.timer.Forget() }
 
 // SaveRequested reports that the person chose "save and quit": the session
 // is saved however short it is.
@@ -120,9 +126,14 @@ func (m *Model) AddWarning(text string) {
 	m.warnings = append(m.warnings[max(0, len(m.warnings)-2):len(m.warnings):len(m.warnings)], text)
 }
 
-// Tab is the tab showing; StartOn opens the app on t.
-func (m Model) Tab() common.Tab       { return m.activeTab }
-func (m *Model) StartOn(t common.Tab) { m.setTab(t) }
+// Tab is the tab showing; StartOn opens the app on t, unless a recovered
+// session is to be answered first: that keeps the Timer.
+func (m Model) Tab() common.Tab { return m.activeTab }
+func (m *Model) StartOn(t common.Tab) {
+	if !m.timer.IsConfirming() {
+		m.setTab(t)
+	}
+}
 
 // SignOutRequested reports that the app quit so the person can sign out.
 func (m Model) SignOutRequested() bool { return m.signOut }
@@ -141,8 +152,10 @@ func New(c *api.Client) Model {
 	l := logview.New(c)
 	td := todo.New(c)
 
-	// The timer starts on the first subject.
+	// The timer starts on the first subject. Runs tpom was closed during are
+	// taken before the first screen.
 	t.SetHabits(h.Habits())
+	t.Recover()
 
 	return Model{
 		activeTab: common.TimerTab,
@@ -157,10 +170,11 @@ func New(c *api.Client) Model {
 	}
 }
 
-// TimerWasActive reports whether a run was still in progress when the program
-// exited, so the caller can best-effort clear the published live_state.
-func (m Model) TimerWasActive() bool {
-	return m.timer.IsActive()
+// LiveToClear reports whether a run was still in progress when the program
+// exited and no other window's timer runs, so the caller can best-effort clear
+// the published live_state.
+func (m Model) LiveToClear() bool {
+	return m.timer.MayClearLive()
 }
 
 // Init initializes all sub-models and starts the background stats poll.
@@ -332,12 +346,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(settingsCmd, statsCmd)
 
 	case common.HabitSelectedMsg:
-		h := common.Habit{
-			ID:    msg.ID,
-			Name:  msg.Name,
-			Color: msg.Color,
-		}
-		m.timer.SetHabit(h)
+		m.timer, _ = m.timer.Update(msg)
 		m.setTab(common.TimerTab)
 		return m, nil
 

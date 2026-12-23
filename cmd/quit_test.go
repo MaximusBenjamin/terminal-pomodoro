@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/app"
 )
 
 // quitting is an account on a made-up server, and what tpom prints on the way
@@ -38,8 +39,8 @@ func quitting(t *testing.T, handler http.HandlerFunc) (*api.Client, *strings.Bui
 	return c, &strings.Builder{}
 }
 
-func anHour() *api.NewSession {
-	return &api.NewSession{HabitID: 1, PlannedMinutes: 60, ActualSeconds: 4320, Start: time.Now().Add(-72 * time.Minute)}
+func anHour() []api.NewSession {
+	return []api.NewSession{{HabitID: 1, PlannedMinutes: 60, ActualSeconds: 4320, Start: time.Now().Add(-72 * time.Minute)}}
 }
 
 // B24: quitting says what it does, and whether the session is in the account.
@@ -65,7 +66,7 @@ func TestB24QuitSaysWhereTheSessionIs(t *testing.T) {
 			w.WriteHeader(c.status)
 			w.Write([]byte(c.body))
 		})
-		finishRun(client, anHour(), true, out, out)
+		finishRun(client, &app.Model{}, anHour(), true, out, out)
 		mu.Lock()
 		got := cleared
 		mu.Unlock()
@@ -96,7 +97,7 @@ func TestB24QuitWaitsAtMostFiveSeconds(t *testing.T) {
 	}
 	pending = filepath.Join(dir, "pending_sessions_user-a.json")
 	began := time.Now()
-	finishRun(client, anHour(), true, out, out)
+	finishRun(client, &app.Model{}, anHour(), true, out, out)
 	if took := time.Since(began); took > 6*time.Second {
 		t.Errorf("quitting took %v", took)
 	}
