@@ -1,7 +1,9 @@
 package log
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,7 +26,9 @@ const (
 type sessionsLoadedMsg struct {
 	sessions []api.SessionWithHabit
 	habits   []common.Habit
-	err      string
+	err      string // what could not be loaded
+	// The list that did not load stays as it was.
+	sessionsFailed, habitsFailed bool
 }
 
 // Model is the Bubble Tea sub-model for the log view.
@@ -36,7 +40,12 @@ type Model struct {
 	mode     viewMode
 	input    textinput.Model
 	editing  api.SessionWithHabit // the session being edited, in modeEdit
-	parseErr string
+	prefill  string               // the text the edit opened with
+	// deleting is the session asked about in modeConfirmDelete. The list may
+	// reload under the question, so its place in the list says nothing.
+	deleting api.SessionWithHabit
+	parseErr string // what went wrong with the last key press
+	loadErr  string // set while the last reload failed
 	width    int
 	height   int
 	scroll   int
@@ -63,11 +72,11 @@ func (m Model) Init() tea.Cmd {
 func (m Model) loadData() tea.Msg {
 	sessions, err := m.client.ListSessionsWithHabits(100)
 	if err != nil {
-		return sessionsLoadedMsg{err: "Failed to load sessions"}
+		return sessionsLoadedMsg{err: "Failed to load sessions", sessionsFailed: true, habitsFailed: true}
 	}
 	habits, err := m.client.ListHabits()
 	if err != nil {
-		return sessionsLoadedMsg{sessions: sessions, err: "Failed to load habits"}
+		return sessionsLoadedMsg{sessions: sessions, err: "Failed to load habits", habitsFailed: true}
 	}
 	return sessionsLoadedMsg{sessions: sessions, habits: habits}
 }
@@ -81,15 +90,12 @@ func (m Model) IsEditing() bool {
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case sessionsLoadedMsg:
-		if msg.err != "" {
-			m.parseErr = msg.err
-		} else {
-			m.parseErr = ""
+		m.loadErr = msg.err
+		if !msg.sessionsFailed {
+			m.setSessions(msg.sessions)
 		}
-		m.sessions = msg.sessions
-		m.habits = msg.habits
-		if m.cursor >= len(m.sessions) {
-			m.cursor = max(0, len(m.sessions)-1)
+		if !msg.habitsFailed {
+			m.habits = msg.habits
 		}
 	case common.LogRefreshMsg:
 		return m, m.loadData
@@ -111,7 +117,24 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	return m, nil
 }
 
+// setSessions replaces the list. The cursor stays on its session, or on its
+// line when that session is gone.
+func (m *Model) setSessions(sessions []api.SessionWithHabit) {
+	selected := -1
+	if m.cursor < len(m.sessions) {
+		id := m.sessions[m.cursor].ID
+		selected = slices.IndexFunc(sessions, func(s api.SessionWithHabit) bool { return s.ID == id })
+	}
+	m.sessions = sessions
+	if selected >= 0 {
+		m.cursor = selected
+	} else if m.cursor >= len(sessions) {
+		m.cursor = max(0, len(sessions)-1)
+	}
+}
+
 func (m Model) updateNormal(msg tea.KeyMsg) (Model, tea.Cmd) {
+	m.parseErr = "" // a failed delete is shown until the next key
 	switch msg.String() {
 	case "j", "down":
 		if len(m.sessions) > 0 {
@@ -125,7 +148,6 @@ func (m Model) updateNormal(msg tea.KeyMsg) (Model, tea.Cmd) {
 		m.mode = modeAdd
 		m.input.Reset()
 		m.input.Focus()
-		m.parseErr = ""
 		return m, textinput.Blink
 	case "e":
 		if len(m.sessions) > 0 {
@@ -133,13 +155,14 @@ func (m Model) updateNormal(msg tea.KeyMsg) (Model, tea.Cmd) {
 			m.mode = modeEdit
 			m.editing = s
 			m.input.SetValue(editPrefill(s))
+			m.prefill = m.input.Value()
 			m.input.Focus()
-			m.parseErr = ""
 			return m, textinput.Blink
 		}
 	case "d":
 		if len(m.sessions) > 0 {
 			m.mode = modeConfirmDelete
+			m.deleting = m.sessions[m.cursor]
 		}
 	}
 	return m, nil
@@ -148,7 +171,14 @@ func (m Model) updateNormal(msg tea.KeyMsg) (Model, tea.Cmd) {
 func (m Model) updateInput(msg tea.KeyMsg, isEdit bool) (Model, tea.Cmd) {
 	switch msg.String() {
 	case "enter":
-		parsed, err := ParseSessionInput(m.input.Value(), m.habits)
+		if isEdit && m.input.Value() == m.prefill {
+			return m.closeInput(), nil // nothing to save
+		}
+		habits := m.habits
+		if isEdit {
+			habits = editHabits(m.editing, habits)
+		}
+		parsed, err := ParseSessionInput(m.input.Value(), habits)
 		if err != nil {
 			m.parseErr = err.Error()
 			return m, nil
@@ -166,18 +196,10 @@ func (m Model) updateInput(msg tea.KeyMsg, isEdit bool) (Model, tea.Cmd) {
 			return m, nil
 		}
 
-		m.mode = modeNormal
-		m.input.Reset()
-		m.input.Blur()
-		m.parseErr = ""
-		return m, func() tea.Msg { return common.StatsRefreshMsg{} }
+		return m.closeInput(), func() tea.Msg { return common.StatsRefreshMsg{} }
 
 	case "esc":
-		m.mode = modeNormal
-		m.input.Reset()
-		m.input.Blur()
-		m.parseErr = ""
-		return m, nil
+		return m.closeInput(), nil
 	}
 
 	var cmd tea.Cmd
@@ -185,13 +207,20 @@ func (m Model) updateInput(msg tea.KeyMsg, isEdit bool) (Model, tea.Cmd) {
 	return m, cmd
 }
 
+// closeInput leaves add or edit mode.
+func (m Model) closeInput() Model {
+	m.mode = modeNormal
+	m.input.Reset()
+	m.input.Blur()
+	m.parseErr = ""
+	return m
+}
+
 func (m Model) updateConfirmDelete(msg tea.KeyMsg) (Model, tea.Cmd) {
 	switch msg.String() {
 	case "y":
-		if len(m.sessions) > 0 {
-			if err := m.client.DeleteSession(m.sessions[m.cursor].ID); err != nil {
-				m.parseErr = "Failed to delete session"
-			}
+		if err := m.client.DeleteSession(m.deleting.ID); err != nil {
+			m.parseErr = "Failed to delete session"
 		}
 		m.mode = modeNormal
 		return m, func() tea.Msg { return common.StatsRefreshMsg{} }
@@ -203,9 +232,16 @@ func (m Model) updateConfirmDelete(msg tea.KeyMsg) (Model, tea.Cmd) {
 
 // View renders the log view.
 func (m Model) View() string {
+	// The error line, above the keys in every mode.
+	warning := ""
+	if text := cmp.Or(m.parseErr, m.loadErr); text != "" {
+		warning = common.OvertimeStyle.Render("  ⚠ "+text) + "\n"
+	}
+
 	if len(m.sessions) == 0 && m.mode == modeNormal {
 		content := common.TitleStyle.Render("Log") + "\n\n" +
 			common.MutedStyle.Render("  No sessions yet. Press [a] to add one.") + "\n\n" +
+			warning +
 			m.renderHelp()
 
 		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, content)
@@ -219,29 +255,23 @@ func (m Model) View() string {
 		footer.WriteString(common.MutedStyle.Render("  Add: "))
 		footer.WriteString(m.input.View())
 		footer.WriteString("\n")
-		if m.parseErr != "" {
-			footer.WriteString(common.OvertimeStyle.Render("  ⚠ " + m.parseErr))
-			footer.WriteString("\n")
-		}
+		footer.WriteString(warning)
 		footer.WriteString("  " + helpEntry("enter", "save") + "  " + helpEntry("esc", "cancel"))
 	case modeEdit:
 		footer.WriteString(common.MutedStyle.Render("  Edit: "))
 		footer.WriteString(m.input.View())
 		footer.WriteString("\n")
-		if m.parseErr != "" {
-			footer.WriteString(common.OvertimeStyle.Render("  ⚠ " + m.parseErr))
-			footer.WriteString("\n")
-		}
+		footer.WriteString(warning)
 		footer.WriteString("  " + helpEntry("enter", "save") + "  " + helpEntry("esc", "cancel"))
 	case modeConfirmDelete:
-		if len(m.sessions) > 0 {
-			s := m.sessions[m.cursor]
-			desc := fmt.Sprintf("%s %s (%s)", s.StartTime.Format("15:04"), s.HabitName, formatDuration(s.ActualSecs))
-			footer.WriteString(common.WarningStyle.Render(fmt.Sprintf("  Delete \"%s\"?", desc)))
-			footer.WriteString("\n")
-			footer.WriteString("  " + helpEntry("y", "delete") + "  " + helpEntry("x", "cancel"))
-		}
+		s := m.deleting
+		desc := fmt.Sprintf("%s %s (%s)", s.StartTime.Format("15:04"), s.HabitName, formatDuration(s.ActualSecs))
+		footer.WriteString(common.WarningStyle.Render(fmt.Sprintf("  Delete \"%s\"?", desc)))
+		footer.WriteString("\n")
+		footer.WriteString(warning)
+		footer.WriteString("  " + helpEntry("y", "delete") + "  " + helpEntry("x", "cancel"))
 	default:
+		footer.WriteString(warning)
 		footer.WriteString(m.renderHelp())
 	}
 	footerStr := footer.String()
@@ -294,10 +324,11 @@ func (m Model) View() string {
 		nameStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(s.HabitColor))
 		durStr := formatDuration(s.ActualSecs)
 
-		line := fmt.Sprintf("%s%-13s  %-14s  %s",
+		// Pad before colouring: the colour codes would count as width.
+		line := fmt.Sprintf("%s%s  %s  %s",
 			cursor,
-			common.MutedStyle.Render(timeStr),
-			nameStyle.Render(s.HabitName),
+			common.MutedStyle.Render(pad(timeStr, 13)),
+			nameStyle.Render(pad(s.HabitName, 14)),
 			common.AccentStyle.Render(durStr),
 		)
 		b.WriteString("  " + line + "\n")
@@ -340,6 +371,11 @@ func (m Model) View() string {
 
 	visible := strings.Join(listLines[m.scroll:end], "\n")
 	return visible + footerStr
+}
+
+// pad fills s with spaces to width columns on screen.
+func pad(s string, width int) string {
+	return s + strings.Repeat(" ", max(0, width-lipgloss.Width(s)))
 }
 
 func (m Model) renderHelp() string {
