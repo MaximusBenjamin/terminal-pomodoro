@@ -108,7 +108,7 @@ func setAsideDamaged(path string) error {
 		}
 		name = fmt.Sprintf("%s-%d.json", base, n)
 	}
-	return os.Rename(path, name)
+	return renameFile(path, name)
 }
 
 func writeOutbox(userID string, rows []map[string]interface{}) error {

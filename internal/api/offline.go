@@ -566,7 +566,7 @@ func (c *Client) UploadOffline() (OfflineSummary, error) {
 	}
 
 	backup := strings.TrimSuffix(p, ".json") + "-uploaded-" + time.Now().Format("20060102-150405") + ".json"
-	if err := os.Rename(p, backup); err != nil {
+	if err := renameFile(p, backup); err != nil {
 		return sum, fmt.Errorf("uploaded, but could not set the offline file aside: %w", err)
 	}
 	return sum, nil

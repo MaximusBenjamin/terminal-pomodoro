@@ -24,6 +24,11 @@ func lockHandle(f *os.File, wait bool) error {
 	return err
 }
 
+// renameBusy reports whether a rename failed because the file is open.
+func renameBusy(err error) bool {
+	return errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION)
+}
+
 // unlockHandle frees the lock now; Windows may be late to free it on close.
 func unlockHandle(f *os.File) {
 	_ = windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, new(windows.Overlapped))

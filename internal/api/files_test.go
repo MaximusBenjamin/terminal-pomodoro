@@ -127,6 +127,40 @@ func TestHelperProcess(t *testing.T) {
 		}
 		fmt.Println("locked")
 		time.Sleep(time.Minute)
+	case "read": // reads the offline file until told to stop
+		off, err := NewOfflineClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Println("reading")
+		reads, failed := 0, 0
+		for {
+			if _, err := os.Stat(os.Getenv("TPOM_TEST_STOP")); err == nil {
+				break
+			}
+			if _, err := off.GetProfile(); err != nil {
+				failed++
+			}
+			reads++
+		}
+		fmt.Printf("%d reads, %d failed\n", reads, failed)
+	case "save": // saves the offline file 300 times
+		off, err := NewOfflineClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 1; i <= 300; i++ {
+			if err := off.SaveProfile(map[string]interface{}{"daily_goal_minutes": i}); err != nil {
+				t.Errorf("save %d: %v", i, err)
+			}
+		}
+	case "replace": // replaces a file 200 times, without a lock
+		data := bytes.Repeat([]byte(os.Getenv("TPOM_TEST_LETTER")), 100_000)
+		for i := 0; i < 200; i++ {
+			if err := writeFileAtomic(os.Getenv("TPOM_TEST_PATH"), data, false); err != nil {
+				t.Errorf("write %d: %v", i, err)
+			}
+		}
 	case "write": // writes the offline file until killed
 		c, err := NewOfflineClient()
 		if err != nil {
@@ -461,6 +495,101 @@ func TestWriteFileAtomic(t *testing.T) {
 	}
 	if names, _ := os.ReadDir(dir); len(names) != 2 {
 		t.Errorf("left in the folder: %v", names)
+	}
+}
+
+// Two processes replace one file without a lock: every write succeeds and the
+// file is always one of the two, whole. It fails if they share a temporary name.
+func TestWriteFileAtomicFromTwoProcesses(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.json")
+	if err := writeFileAtomic(path, bytes.Repeat([]byte("a"), 100_000), false); err != nil {
+		t.Fatal(err)
+	}
+	a := startWindow(t, "replace", "TPOM_TEST_PATH="+path, "TPOM_TEST_LETTER=a")
+	b := startWindow(t, "replace", "TPOM_TEST_PATH="+path, "TPOM_TEST_LETTER=b")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.wait(t)
+		b.wait(t)
+	}()
+	for running := true; running; {
+		select {
+		case <-done:
+			running = false
+		case <-time.After(time.Millisecond):
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue // Windows may refuse to open a file while it is replaced
+		}
+		if len(data) != 100_000 || bytes.Count(data, data[:1]) != len(data) {
+			t.Errorf("read a mixed or cut file: %d bytes", len(data))
+			break
+		}
+	}
+	<-done
+}
+
+// A window that keeps reading the offline file never makes another's save
+// fail. Only Windows refuses to replace a file that is being read, so only
+// there does this test the retry.
+func TestSavingWhileAnotherWindowReads(t *testing.T) {
+	offlineHome(t)
+	off, err := NewOfflineClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := off.local.update(func(d *offlineData) error {
+		for i := 0; i < 50; i++ {
+			d.Todos = append(d.Todos, apiTodo{ID: d.newID(), Text: strings.Repeat("x", 2000), EffectiveDate: "2026-01-01"})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stop := filepath.Join(t.TempDir(), "stop")
+	reader := startWindow(t, "read", "TPOM_TEST_STOP="+stop)
+	reader.line(t)
+	startWindow(t, "save").wait(t)
+	if err := os.WriteFile(stop, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Log("the other window: " + reader.line(t))
+	reader.wait(t)
+	if p, err := off.GetProfile(); err != nil || p.DailyGoalMinutes != 300 {
+		t.Errorf("after 300 saves: %+v, %v", p, err)
+	}
+}
+
+// A rename that fails because the file is busy is tried again.
+func TestRenameRetriesABusyFile(t *testing.T) {
+	inUse := errors.New("in use")
+	busy := func(err error) bool { return errors.Is(err, inUse) }
+	tries := 0
+	fails := func(n int, with error) func(string, string) error {
+		tries = 0
+		return func(string, string) error {
+			if tries++; tries <= n {
+				return with
+			}
+			return nil
+		}
+	}
+
+	if err := retryRename(fails(3, inUse), busy, "a", "b"); err != nil || tries != 4 {
+		t.Errorf("busy 3 times: %v after %d tries, want success on the 4th", err, tries)
+	}
+
+	start := time.Now()
+	err := retryRename(fails(1<<30, inUse), busy, "a", "b")
+	if took := time.Since(start); !errors.Is(err, inUse) || tries < 2 || took < renameRetryFor || took > renameRetryFor+time.Second {
+		t.Errorf("always busy: %v after %d tries and %v, want the last error after %v", err, tries, took, renameRetryFor)
+	}
+
+	other := errors.New("no such file")
+	if err := retryRename(fails(3, other), busy, "a", "b"); err != other || tries != 1 {
+		t.Errorf("another error: %v after %d tries, want it at once", err, tries)
 	}
 }
 

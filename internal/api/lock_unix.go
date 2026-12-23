@@ -28,5 +28,8 @@ func lockHandle(f *os.File, wait bool) error {
 	}
 }
 
+// renameBusy is never true here: a file in use can be replaced.
+func renameBusy(error) bool { return false }
+
 // unlockHandle has nothing to do: closing the file frees a flock.
 func unlockHandle(*os.File) {}
