@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -24,13 +25,18 @@ const (
 
 // Client is a Supabase REST API client that provides the same interface as store.Store.
 type Client struct {
-	baseURL      string
-	anonKey      string
+	baseURL string
+	anonKey string
+	// userID is the Supabase user id (JWT "sub"); see liveStateFilter. A
+	// renewal never changes the account, so it never changes either.
+	userID     string
+	email      string
+	httpClient *http.Client
+	// mu guards the tokens and renewing, as requests run at the same time.
+	mu           sync.Mutex
 	authToken    string
 	refreshToken string
-	userID       string // Supabase user id (JWT "sub"); see liveStateFilter.
-	email        string
-	httpClient   *http.Client
+	renewing     func() error // the renewal under way, if any
 	// local is set when tpom is used without an account: everything is kept
 	// in the offline file instead (see offline.go).
 	local *offlineStore
@@ -43,7 +49,7 @@ type Client struct {
 }
 
 // NewClient creates a new Supabase API client with the stored auth token.
-// It automatically refreshes an expired token using the refresh token.
+// It renews the sign-in right away.
 func NewClient() (*Client, error) {
 	base, key, err := backend()
 	if err != nil {
@@ -54,15 +60,7 @@ func NewClient() (*Client, error) {
 		return nil, fmt.Errorf("not logged in: %w", err)
 	}
 
-	// Try refreshing the token proactively to avoid 401s
-	if auth.RefreshToken != "" {
-		if refreshed, err := RefreshAccessToken(); err == nil {
-			_ = SaveAuth(refreshed)
-			auth = refreshed
-		}
-	}
-
-	return &Client{
+	c := &Client{
 		baseURL:      base,
 		anonKey:      key,
 		authToken:    auth.AccessToken,
@@ -70,7 +68,13 @@ func NewClient() (*Client, error) {
 		userID:       userIDFromJWT(auth.AccessToken),
 		email:        auth.Email,
 		httpClient:   &http.Client{Timeout: 15 * time.Second},
-	}, nil
+	}
+	// Renew proactively to avoid 401s. If that fails, the first request that
+	// needs a newer sign-in says why.
+	if auth.RefreshToken != "" {
+		_ = c.renew(auth.AccessToken)
+	}
+	return c, nil
 }
 
 // Email is the signed-in account's email ("" offline).
@@ -125,27 +129,84 @@ func (c *Client) noteClock(resp *http.Response) {
 // clockAhead is how far this computer's clock is ahead of the server's.
 func (c *Client) clockAhead() time.Duration { return time.Duration(c.ahead.Load()) }
 
+func (c *Client) tokens() (access, refresh string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.authToken, c.refreshToken
+}
+
+// renew replaces the access token stale, which the server no longer takes.
+// Every request that asks while a renewal is under way shares its result.
+func (c *Client) renew(stale string) error {
+	c.mu.Lock()
+	if c.authToken != stale {
+		c.mu.Unlock()
+		return nil // renewed since the request was made
+	}
+	if c.renewing == nil {
+		c.renewing = sync.OnceValue(func() error {
+			auth, err := renewAuth(stale, c.userID)
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.renewing = nil
+			if err == nil {
+				c.authToken, c.refreshToken = auth.AccessToken, auth.RefreshToken
+			}
+			return err
+		})
+	}
+	renewal := c.renewing
+	c.mu.Unlock()
+	return renewal()
+}
+
 // doRequest performs an HTTP request to the Supabase REST API.
 func (c *Client) doRequest(method, path string, body interface{}, headers map[string]string) ([]byte, error) {
 	if c.local != nil {
 		return nil, ErrOffline // every offline call is answered from the file before this
 	}
-	var bodyReader io.Reader
+	var payload []byte
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
 			return nil, fmt.Errorf("marshaling request body: %w", err)
 		}
-		bodyReader = bytes.NewReader(b)
+		payload = b
 	}
 
-	req, err := http.NewRequest(method, c.baseURL+path, bodyReader)
+	access, refresh := c.tokens()
+	status, data, err := c.roundTrip(method, path, payload, headers, access)
+	// An old access token is renewed and the request tried again. The token
+	// another window saved can be old too: hence a second round.
+	for try := 0; try < 2 && err == nil && status == 401 && refresh != ""; try++ {
+		if err := c.renew(access); err != nil {
+			return nil, err
+		}
+		access, refresh = c.tokens()
+		status, data, err = c.roundTrip(method, path, payload, headers, access)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("creating request: %w", err)
+		return nil, err
+	}
+	if status < 200 || status >= 300 {
+		return nil, &APIError{Status: status, Body: string(data)}
+	}
+	return data, nil
+}
+
+// roundTrip sends one request and reads the reply.
+func (c *Client) roundTrip(method, path string, payload []byte, headers map[string]string, access string) (int, []byte, error) {
+	var body io.Reader
+	if payload != nil {
+		body = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequest(method, c.baseURL+path, body)
+	if err != nil {
+		return 0, nil, fmt.Errorf("creating request: %w", err)
 	}
 
 	req.Header.Set("apikey", c.anonKey)
-	req.Header.Set("Authorization", "Bearer "+c.authToken)
+	req.Header.Set("Authorization", "Bearer "+access)
 	req.Header.Set("Content-Type", "application/json")
 
 	for k, v := range headers {
@@ -154,66 +215,16 @@ func (c *Client) doRequest(method, path string, body interface{}, headers map[st
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("executing request: %w", err)
+		return 0, nil, fmt.Errorf("executing request: %w", err)
 	}
 	defer resp.Body.Close()
 	c.noteClock(resp)
 
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("reading response: %w", err)
+		return 0, nil, fmt.Errorf("reading response: %w", err)
 	}
-
-	if resp.StatusCode == 401 && c.refreshToken != "" {
-		// Token expired — try refreshing and retry once
-		refreshed, err := refreshWithToken(c.refreshToken)
-		if err != nil {
-			return nil, fmt.Errorf("session expired, please run: tpom login")
-		}
-		_ = SaveAuth(refreshed)
-		c.authToken = refreshed.AccessToken
-		c.refreshToken = refreshed.RefreshToken
-		c.userID = userIDFromJWT(refreshed.AccessToken) // keep userID in sync with the token
-
-		// Rebuild the request with new token
-		var retryReader io.Reader
-		if body != nil {
-			b, _ := json.Marshal(body)
-			retryReader = bytes.NewReader(b)
-		}
-		retryReq, err := http.NewRequest(method, c.baseURL+path, retryReader)
-		if err != nil {
-			return nil, fmt.Errorf("creating retry request: %w", err)
-		}
-		retryReq.Header.Set("apikey", c.anonKey)
-		retryReq.Header.Set("Authorization", "Bearer "+c.authToken)
-		retryReq.Header.Set("Content-Type", "application/json")
-		for k, v := range headers {
-			retryReq.Header.Set(k, v)
-		}
-
-		retryResp, err := c.httpClient.Do(retryReq)
-		if err != nil {
-			return nil, fmt.Errorf("executing retry request: %w", err)
-		}
-		defer retryResp.Body.Close()
-		c.noteClock(retryResp)
-
-		data, err = io.ReadAll(retryResp.Body)
-		if err != nil {
-			return nil, fmt.Errorf("reading retry response: %w", err)
-		}
-		if retryResp.StatusCode < 200 || retryResp.StatusCode >= 300 {
-			return nil, &APIError{Status: retryResp.StatusCode, Body: string(data)}
-		}
-		return data, nil
-	}
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &APIError{Status: resp.StatusCode, Body: string(data)}
-	}
-
-	return data, nil
+	return resp.StatusCode, data, nil
 }
 
 // --- Habit types and methods ---
