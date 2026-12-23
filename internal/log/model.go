@@ -23,6 +23,25 @@ const (
 	modeConfirmDelete
 )
 
+// offlineText says that a saved session is still waiting for the server.
+const offlineText = "Offline: session kept on this computer, will save when back online"
+
+// doneMsg is how a save, a change or a delete ended.
+type doneMsg struct {
+	op     int // its number (see Model.busy)
+	remove bool
+	added  startKey // the new session's, when it was one
+	kept   bool     // still waiting for the server
+	err    error
+}
+
+// startKey is a subject and a start second: no two sessions entered here get
+// the same one.
+type startKey struct {
+	habit int
+	start int64
+}
+
 type sessionsLoadedMsg struct {
 	sessions []api.SessionWithHabit
 	habits   []common.Habit
@@ -45,6 +64,16 @@ type Model struct {
 	// reload under the question, so its place in the list says nothing.
 	deleting api.SessionWithHabit
 	parseErr string // what went wrong with the last key press
+	// busy is the number of the save or delete that the open field or question
+	// is waiting for, 0 when none. ops counts them.
+	busy, ops int
+	// report is how a save or delete ended when that is not shown in a field:
+	// kept for later, or failed after the field was closed.
+	report string
+	// entered are the new sessions saved from this window, which the list may
+	// not show yet.
+	entered map[startKey]bool
+
 	loadErr  string // set while the last reload failed
 	width    int
 	height   int
@@ -59,8 +88,9 @@ func New(c *api.Client) Model {
 	ti.Width = 50
 
 	return Model{
-		client: c,
-		input:  ti,
+		client:  c,
+		input:   ti,
+		entered: map[startKey]bool{},
 	}
 }
 
@@ -97,6 +127,8 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		if !msg.habitsFailed {
 			m.habits = msg.habits
 		}
+	case doneMsg:
+		return m.done(msg)
 	case common.LogRefreshMsg:
 		return m, m.loadData
 	case tea.WindowSizeMsg:
@@ -134,7 +166,7 @@ func (m *Model) setSessions(sessions []api.SessionWithHabit) {
 }
 
 func (m Model) updateNormal(msg tea.KeyMsg) (Model, tea.Cmd) {
-	m.parseErr = "" // a failed delete is shown until the next key
+	m.parseErr, m.report = "", "" // a failed delete is shown until the next key
 	switch msg.String() {
 	case "j", "down":
 		if len(m.sessions) > 0 {
@@ -169,6 +201,12 @@ func (m Model) updateNormal(msg tea.KeyMsg) (Model, tea.Cmd) {
 }
 
 func (m Model) updateInput(msg tea.KeyMsg, isEdit bool) (Model, tea.Cmd) {
+	if m.busy != 0 {
+		if msg.String() == "esc" {
+			return m.closeInput(), nil // the save goes on
+		}
+		return m, nil
+	}
 	switch msg.String() {
 	case "enter":
 		if isEdit && m.input.Value() == m.prefill {
@@ -183,20 +221,10 @@ func (m Model) updateInput(msg tea.KeyMsg, isEdit bool) (Model, tea.Cmd) {
 			m.parseErr = err.Error()
 			return m, nil
 		}
-
-		var saveErr error
 		if isEdit {
-			start, actual, overtime := applyEdit(m.editing, parsed)
-			saveErr = m.client.UpdateSession(m.editing.ID, parsed.HabitID, start, actual, overtime)
-		} else {
-			saveErr = m.client.CreateManualSession(parsed.HabitID, parsed.StartTime, parsed.EndTime, parsed.DurationSecs)
+			return m.change(parsed)
 		}
-		if saveErr != nil {
-			m.parseErr = "Could not save session: " + api.Reason(saveErr)
-			return m, nil
-		}
-
-		return m.closeInput(), func() tea.Msg { return common.StatsRefreshMsg{} }
+		return m.add(parsed)
 
 	case "esc":
 		return m.closeInput(), nil
@@ -207,9 +235,96 @@ func (m Model) updateInput(msg tea.KeyMsg, isEdit bool) (Model, tea.Cmd) {
 	return m, cmd
 }
 
+// begin numbers a save or delete that the field or question now waits for.
+func (m *Model) begin() int {
+	m.ops++
+	m.busy = m.ops
+	m.parseErr, m.report = "", ""
+	return m.ops
+}
+
+// add saves a new session: kept on this computer first, then sent. One with
+// the subject and start of another starts a second later, so that entering the
+// same twice on purpose gives two.
+func (m Model) add(parsed ParsedSession) (Model, tea.Cmd) {
+	start := parsed.StartTime
+	key := startKey{parsed.HabitID, start.Unix()}
+	for m.taken(key) {
+		start = start.Add(time.Second)
+		key.start = start.Unix()
+	}
+	m.entered[key] = true
+	session := api.NewSession{
+		HabitID:        parsed.HabitID,
+		PlannedMinutes: parsed.DurationSecs / 60,
+		ActualSeconds:  parsed.DurationSecs,
+		Completed:      true,
+		Start:          start,
+	}
+	op, client := m.begin(), m.client
+	return m, func() tea.Msg {
+		kept, err := client.SaveNow(session)
+		return doneMsg{op: op, added: key, kept: kept, err: err}
+	}
+}
+
+// taken reports whether a session with this subject and start is listed, or
+// was saved from here.
+func (m Model) taken(key startKey) bool {
+	return m.entered[key] || slices.ContainsFunc(m.sessions, func(s api.SessionWithHabit) bool {
+		return s.HabitID == key.habit && s.StartTime.Unix() == key.start
+	})
+}
+
+// change saves an edit. Doing it twice is harmless, so it is not queued.
+func (m Model) change(parsed ParsedSession) (Model, tea.Cmd) {
+	start, actual, overtime := applyEdit(m.editing, parsed)
+	id, op, client := m.editing.ID, m.begin(), m.client
+	return m, func() tea.Msg {
+		return doneMsg{op: op, err: client.UpdateSession(id, parsed.HabitID, start, actual, overtime)}
+	}
+}
+
+// done shows how a save or delete ended. The field or question that waited for
+// it closes, except that a refused text stays in its field. After esc the
+// result is a line in the Log.
+func (m Model) done(msg doneMsg) (Model, tea.Cmd) {
+	failed := ""
+	switch {
+	case msg.err != nil && msg.remove:
+		failed = "Failed to delete session"
+	case msg.err != nil:
+		failed = "Could not save session: " + api.Reason(msg.err)
+		delete(m.entered, msg.added)
+	}
+
+	waiting := msg.op == m.busy
+	if waiting {
+		m.busy = 0
+	}
+	switch {
+	case waiting && msg.remove:
+		m.mode, m.parseErr = modeNormal, failed
+	case waiting && failed != "":
+		m.parseErr = failed
+		return m, nil
+	case waiting:
+		m = m.closeInput()
+		if msg.kept {
+			m.report = offlineText
+		}
+	case failed != "":
+		m.report = failed
+	case msg.kept:
+		m.report = offlineText
+	}
+	return m, func() tea.Msg { return common.StatsRefreshMsg{} }
+}
+
 // closeInput leaves add or edit mode.
 func (m Model) closeInput() Model {
 	m.mode = modeNormal
+	m.busy = 0
 	m.input.Reset()
 	m.input.Blur()
 	m.parseErr = ""
@@ -219,13 +334,16 @@ func (m Model) closeInput() Model {
 func (m Model) updateConfirmDelete(msg tea.KeyMsg) (Model, tea.Cmd) {
 	switch msg.String() {
 	case "y":
-		if err := m.client.DeleteSession(m.deleting.ID); err != nil {
-			m.parseErr = "Failed to delete session"
+		if m.busy != 0 {
+			return m, nil
 		}
-		m.mode = modeNormal
-		return m, func() tea.Msg { return common.StatsRefreshMsg{} }
+		id, op, client := m.deleting.ID, m.begin(), m.client
+		return m, func() tea.Msg {
+			return doneMsg{op: op, remove: true, err: client.DeleteSession(id)}
+		}
 	case "x", "esc", "n":
 		m.mode = modeNormal
+		m.busy = 0 // a delete already asked for goes on
 	}
 	return m, nil
 }
@@ -234,7 +352,7 @@ func (m Model) updateConfirmDelete(msg tea.KeyMsg) (Model, tea.Cmd) {
 func (m Model) View() string {
 	// The error line, above the keys in every mode.
 	warning := ""
-	if text := cmp.Or(m.parseErr, m.loadErr); text != "" {
+	if text := cmp.Or(m.parseErr, m.report, m.loadErr); text != "" {
 		warning = common.OvertimeStyle.Render("  ⚠ "+text) + "\n"
 	}
 
@@ -250,23 +368,31 @@ func (m Model) View() string {
 	// Build footer first so we know how much space it takes
 	var footer strings.Builder
 	footer.WriteString("\n")
+	field := m.input.View()
+	if m.busy != 0 {
+		field = "Saving…"
+	}
 	switch m.mode {
 	case modeAdd:
 		footer.WriteString(common.MutedStyle.Render("  Add: "))
-		footer.WriteString(m.input.View())
+		footer.WriteString(field)
 		footer.WriteString("\n")
 		footer.WriteString(warning)
 		footer.WriteString("  " + helpEntry("enter", "save") + "  " + helpEntry("esc", "cancel"))
 	case modeEdit:
 		footer.WriteString(common.MutedStyle.Render("  Edit: "))
-		footer.WriteString(m.input.View())
+		footer.WriteString(field)
 		footer.WriteString("\n")
 		footer.WriteString(warning)
 		footer.WriteString("  " + helpEntry("enter", "save") + "  " + helpEntry("esc", "cancel"))
 	case modeConfirmDelete:
 		s := m.deleting
 		desc := fmt.Sprintf("%s %s (%s)", s.StartTime.Format("15:04"), s.HabitName, formatDuration(s.ActualSecs))
-		footer.WriteString(common.WarningStyle.Render(fmt.Sprintf("  Delete \"%s\"?", desc)))
+		asked := fmt.Sprintf("  Delete \"%s\"?", desc)
+		if m.busy != 0 {
+			asked = "  Deleting…"
+		}
+		footer.WriteString(common.WarningStyle.Render(asked))
 		footer.WriteString("\n")
 		footer.WriteString(warning)
 		footer.WriteString("  " + helpEntry("y", "delete") + "  " + helpEntry("x", "cancel"))
