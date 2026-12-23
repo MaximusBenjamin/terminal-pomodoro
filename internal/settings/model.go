@@ -2,6 +2,7 @@ package settings
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -15,9 +16,6 @@ type LeewayLoadedMsg struct{ Leeway int }
 
 // ProfileLoadedMsg carries the streak minimum and daily goal from Supabase.
 type ProfileLoadedMsg struct{ Profile api.Profile }
-
-// HabitsLoadedMsg is sent after the habit list is fetched for the streak picker.
-type HabitsLoadedMsg struct{ Habits []common.Habit }
 
 // Model is the Bubble Tea sub-model for the settings view.
 type Model struct {
@@ -51,7 +49,8 @@ func New(c *api.Client) Model {
 	return Model{client: c, settings: s}
 }
 
-// Init loads the leeway and habit list from Supabase on startup.
+// Init loads the leeway and profile from Supabase on startup. The subject
+// list arrives from the Habits tab (common.HabitsLoadedMsg).
 func (m Model) Init() tea.Cmd {
 	loadLeeway := func() tea.Msg {
 		leeway, err := m.client.GetLeeway()
@@ -67,15 +66,7 @@ func (m Model) Init() tea.Cmd {
 		}
 		return ProfileLoadedMsg{Profile: p}
 	}
-	return tea.Batch(loadLeeway, m.loadHabits, loadProfile)
-}
-
-func (m Model) loadHabits() tea.Msg {
-	hs, err := m.client.ListHabits()
-	if err != nil {
-		return HabitsLoadedMsg{}
-	}
-	return HabitsLoadedMsg{Habits: hs}
+	return tea.Batch(loadLeeway, loadProfile)
 }
 
 // Update handles key messages.
@@ -94,10 +85,21 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		m.streakMin = msg.Profile.StreakMinMinutes
 		m.profileOK = true
 
-	case HabitsLoadedMsg:
-		m.habits = msg.Habits
-		if m.cursor >= len(m.habits) {
-			m.cursor = max(0, len(m.habits)-1)
+	case common.HabitsLoadedMsg:
+		if msg.Err != nil {
+			break
+		}
+		id := 0
+		if m.cursor < len(m.habits) {
+			id = m.habits[m.cursor].ID
+		}
+		// A copy: space changes it here before the server has it.
+		m.habits = slices.Clone(msg.Habits)
+		m.cursor = min(m.cursor, max(0, len(m.habits)-1))
+		for i, h := range m.habits {
+			if h.ID == id {
+				m.cursor = i
+			}
 		}
 
 	case tea.KeyMsg:

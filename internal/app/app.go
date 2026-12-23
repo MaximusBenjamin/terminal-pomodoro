@@ -131,11 +131,8 @@ func New(c *api.Client) Model {
 	l := logview.New(c)
 	td := todo.New(c)
 
-	// Set the first habit as the default for the timer.
-	sel := h.SelectedHabit()
-	if sel.ID != 0 {
-		t.SetHabit(sel)
-	}
+	// The timer starts on the first subject.
+	t.SetHabits(h.Habits())
 
 	return Model{
 		activeTab: common.TimerTab,
@@ -325,7 +322,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(settingsCmd, statsCmd)
 
 	case common.HabitSelectedMsg:
-		m.timer.RefreshHabits()
 		h := common.Habit{
 			ID:    msg.ID,
 			Name:  msg.Name,

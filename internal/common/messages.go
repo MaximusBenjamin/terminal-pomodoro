@@ -30,6 +30,13 @@ type Habit struct {
 	CountsForStreak bool
 }
 
+// HabitsLoadedMsg is the subject list, read from the server by the Habits tab
+// for every tab that shows subjects. On Err they keep the list they have.
+type HabitsLoadedMsg struct {
+	Habits []Habit
+	Err    error
+}
+
 // LogRefreshMsg triggers a log data reload.
 type LogRefreshMsg struct{}
 

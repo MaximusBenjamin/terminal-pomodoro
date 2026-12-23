@@ -57,6 +57,7 @@ type Model struct {
 	habit         common.Habit
 	habits        []common.Habit // all available habits
 	habitIdx      int            // current index in habits slice
+	habitGone     bool           // habit was archived during this run
 	client        sessionClient
 	width, height int
 	progress      progress.Model
@@ -91,7 +92,6 @@ type Model struct {
 
 // sessionClient is the part of api.Client the timer uses.
 type sessionClient interface {
-	ListHabits() ([]common.Habit, error)
 	CreateSession(habitID, plannedMinutes, actualSeconds, overtimeSeconds int, completed bool, start time.Time) error
 
 	// live_state: the published state of the run, for other devices.
@@ -118,6 +118,17 @@ func (m *Model) reset() {
 	m.missed = false
 	m.entering = false
 	m.entry = ""
+	if m.habitGone {
+		m.firstHabit()
+	}
+}
+
+// firstHabit puts the first subject on the timer, or none.
+func (m *Model) firstHabit() {
+	m.habit, m.habitIdx, m.habitGone = common.Habit{}, 0, false
+	if len(m.habits) > 0 {
+		m.habit = m.habits[0]
+	}
 }
 
 // New creates a new timer model with default settings.
@@ -126,19 +137,12 @@ func New(c *api.Client) Model {
 		progress.WithGradient(string(theme.ColorAccent), string(theme.ColorMagenta)),
 		progress.WithoutPercentage(),
 	)
-	m := Model{
+	return Model{
 		state:          Idle,
 		plannedMinutes: 25,
 		client:         c,
 		progress:       p,
 	}
-	// Load habits so j/k cycling works on the timer page
-	if habits, err := c.ListHabits(); err == nil && len(habits) > 0 {
-		m.habits = habits
-		m.habit = habits[0]
-		m.habitIdx = 0
-	}
-	return m
 }
 
 // Init implements tea.Model. It starts the remote-run poll so a timer running
@@ -220,6 +224,11 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 
 	case common.HabitSelectedMsg:
 		m.setHabitByID(msg.ID)
+
+	case common.HabitsLoadedMsg:
+		if msg.Err == nil {
+			m.SetHabits(msg.Habits)
+		}
 	}
 
 	return m, nil
@@ -229,16 +238,18 @@ func (m Model) cycleHabit(dir int) Model {
 	if len(m.habits) == 0 {
 		return m
 	}
+	if m.habitIdx < 0 && dir < 0 {
+		m.habitIdx = 0 // the subject is no longer listed: k gives the last
+	}
 	m.habitIdx = (m.habitIdx + dir + len(m.habits)) % len(m.habits)
-	m.habit = m.habits[m.habitIdx]
+	m.habit, m.habitGone = m.habits[m.habitIdx], false
 	return m
 }
 
 func (m *Model) setHabitByID(id int) {
 	for i, h := range m.habits {
 		if h.ID == id {
-			m.habitIdx = i
-			m.habit = h
+			m.habitIdx, m.habit, m.habitGone = i, h, false
 			return
 		}
 	}
@@ -438,24 +449,22 @@ func (m *Model) SetHabit(h common.Habit) {
 	m.setHabitByID(h.ID)
 }
 
-// RefreshHabits reloads the habit list from the store.
-func (m *Model) RefreshHabits() {
-	if habits, err := m.client.ListHabits(); err == nil {
-		m.habits = habits
-		// Keep current selection if still valid
-		found := false
-		for i, h := range m.habits {
-			if h.ID == m.habit.ID {
-				m.habitIdx = i
-				found = true
-				break
-			}
-		}
-		if !found && len(m.habits) > 0 {
-			m.habitIdx = 0
-			m.habit = m.habits[0]
+// SetHabits takes a fresh subject list. The current subject stays while it is
+// listed. One that is gone stays until the run and its save question are
+// over, as the hours are its own.
+func (m *Model) SetHabits(habits []common.Habit) {
+	m.habits = habits
+	for i, h := range habits {
+		if h.ID == m.habit.ID {
+			m.habitIdx, m.habit, m.habitGone = i, h, false
+			return
 		}
 	}
+	if m.habit.ID != 0 && (m.IsActive() || m.state == Confirming) {
+		m.habitIdx, m.habitGone = -1, true
+		return
+	}
+	m.firstHabit()
 }
 
 // IsRunning returns true if the timer is actively running or in overtime.
@@ -726,7 +735,7 @@ func (m Model) renderProgress() string {
 func (m Model) renderHabit() string {
 	name := m.habit.Name
 	if name == "" {
-		name = "no habit selected"
+		name = "no subjects yet: add one in Habits"
 		return common.MutedStyle.Render(name)
 	}
 	return lipgloss.NewStyle().Foreground(lipgloss.Color(m.habit.Color)).Render(name)
