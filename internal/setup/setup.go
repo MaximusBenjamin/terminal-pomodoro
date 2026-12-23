@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,9 +25,6 @@ type Client interface {
 	ListHabits() ([]common.Habit, error)
 	AddHabit(name, color string) (int, error)
 }
-
-// habitColors matches the habits tab's palette.
-var habitColors = []string{"#ff9e64", "#bb9af7", "#9ece6a", "#e0af68", "#7dcfff", "#f7768e"}
 
 // Needed reports whether first-run setup should run. A read error (offline,
 // or the database not migrated yet) means no: never block the timer on it.
@@ -92,7 +90,12 @@ func Run(c Client, in io.Reader, out io.Writer) error {
 			if err != nil {
 				return err
 			}
-			subjects = ParseSubjects(v)
+			names, long := ParseSubjects(v)
+			if long != "" {
+				fmt.Fprintln(out, "  "+TooLong(long))
+				continue
+			}
+			subjects = names
 		}
 	} else {
 		names := make([]string, len(habits))
@@ -136,7 +139,7 @@ func Run(c Client, in io.Reader, out io.Writer) error {
 		fmt.Fprintln(out, "  Use a name like Europe/Amsterdam or America/New_York.")
 	}
 
-	if err := Save(c, len(habits), Answers{Name: name, Subjects: subjects, GoalMinutes: goal, Timezone: tz}); err != nil {
+	if err := Save(c, Colors(habits), Answers{Name: name, Subjects: subjects, GoalMinutes: goal, Timezone: tz}); err != nil {
 		return err
 	}
 	fmt.Fprintln(out, "All set. Change these any time with: tpom setup")
@@ -152,10 +155,10 @@ type Answers struct {
 	Timezone    string
 }
 
-// Save adds the new subjects (after the existing ones, for their colours)
-// and saves the settings, marking setup done.
-func Save(c Client, existing int, a Answers) error {
-	if err := AddSubjects(c, existing, a.Subjects); err != nil {
+// Save adds the new subjects (in colours other than those in used) and saves
+// the settings, marking setup done.
+func Save(c Client, used []string, a Answers) error {
+	if err := AddSubjects(c, used, a.Subjects); err != nil {
 		return err
 	}
 	fields := map[string]interface{}{"daily_goal_minutes": a.GoalMinutes, "setup_done": true}
@@ -171,32 +174,55 @@ func Save(c Client, existing int, a Answers) error {
 	return nil
 }
 
-// AddSubjects adds subjects after the existing ones, in the habits tab's
-// colours.
-func AddSubjects(c Client, existing int, names []string) error {
-	for i, s := range names {
-		if _, err := c.AddHabit(s, habitColors[(existing+i)%len(habitColors)]); err != nil {
+// AddSubjects adds subjects, giving each the colour the habits tab would:
+// used are the colours of the active subjects.
+func AddSubjects(c Client, used []string, names []string) error {
+	used = slices.Clone(used)
+	for _, s := range names {
+		color := common.NextColor(used)
+		if _, err := c.AddHabit(s, color); err != nil {
 			return fmt.Errorf("adding %q: %w", s, err)
 		}
+		used = append(used, color)
 	}
 	return nil
 }
 
+// Colors are the colours of these subjects.
+func Colors(habits []common.Habit) []string {
+	out := make([]string, len(habits))
+	for i, h := range habits {
+		out[i] = h.Color
+	}
+	return out
+}
+
 // ParseSubjects splits "maths, biology,  ,Chemistry" into trimmed, unique
-// names of 1 to 40 characters.
-func ParseSubjects(s string) []string {
+// names of 1 to 40 characters. tooLong is the first name over 40 characters
+// ("" for none); the question is then to be asked again.
+func ParseSubjects(s string) (names []string, tooLong string) {
 	seen := map[string]bool{}
-	var out []string
 	for _, part := range strings.Split(s, ",") {
 		name := strings.TrimSpace(part)
 		key := strings.ToLower(name)
-		if name == "" || len([]rune(name)) > 40 || seen[key] {
+		if len([]rune(name)) > 40 {
+			if tooLong == "" {
+				tooLong = name
+			}
+			continue
+		}
+		if name == "" || seen[key] {
 			continue
 		}
 		seen[key] = true
-		out = append(out, name)
+		names = append(names, name)
 	}
-	return out
+	return names, tooLong
+}
+
+// TooLong says that a subject name (over 40 characters) cannot be used.
+func TooLong(name string) string {
+	return "\"" + string([]rune(name)[:20]) + "…\" is too long: use at most 40 characters."
 }
 
 // ParseGoalHours reads "3", "2.5" or "2,5" hours and returns minutes, within

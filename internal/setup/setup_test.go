@@ -14,14 +14,16 @@ type fake struct {
 	habits  []common.Habit
 	saved   map[string]interface{}
 	added   []string
+	colours []string
 	joined  string
 }
 
 func (f *fake) GetProfile() (api.Profile, error)           { return f.profile, nil }
 func (f *fake) ListHabits() ([]common.Habit, error)        { return f.habits, nil }
 func (f *fake) SaveProfile(m map[string]interface{}) error { f.saved = m; return nil }
-func (f *fake) AddHabit(name, _ string) (int, error) {
+func (f *fake) AddHabit(name, colour string) (int, error) {
 	f.added = append(f.added, name)
+	f.colours = append(f.colours, colour)
 	return len(f.added), nil
 }
 
@@ -67,6 +69,65 @@ func TestExistingUserKeepsHabits(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Your subjects: maths") {
 		t.Errorf("output: %s", out.String())
+	}
+}
+
+func TestB10SetupGivesTwelveSubjectsTwelveColours(t *testing.T) {
+	f := &fake{profile: api.Profile{Timezone: "Europe/Amsterdam", DailyGoalMinutes: 240}}
+	in := "Sofie\ns1,s2,s3,s4,s5,s6,s7,s8,s9,s10,s11,s12\n\n\n"
+	if err := Run(f, strings.NewReader(in), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, c := range f.colours {
+		seen[c] = true
+	}
+	if len(f.colours) != 12 || len(seen) != 12 {
+		t.Errorf("%d subjects in %d colours: %v", len(f.colours), len(seen), f.colours)
+	}
+	firstSix := "#ff9e64 #bb9af7 #9ece6a #e0af68 #7dcfff #f7768e"
+	if got := strings.Join(f.colours[:min(6, len(f.colours))], " "); got != firstSix {
+		t.Errorf("first six = %s", got)
+	}
+}
+
+func TestB11SetupKeepsAskingAboutALongName(t *testing.T) {
+	for name, long := range map[string]string{
+		"letters": "abcdefghij" + "klmnopqrst" + strings.Repeat("u", 21),
+		"emoji":   strings.Repeat("\U0001F393", 41),
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := []rune(long)
+			want := "\"" + string(r[:20]) + "\u2026\" is too long: use at most 40 characters."
+			profile := api.Profile{Timezone: "Europe/Amsterdam", DailyGoalMinutes: 240}
+
+			// Leaving at the question saves nothing.
+			f := &fake{profile: profile}
+			var out bytes.Buffer
+			if err := Run(f, strings.NewReader("Sofie\nmaths, "+long+"\n"), &out); err == nil {
+				t.Errorf("setup went past the subjects:\n%s", out.String())
+			}
+			if len(f.added) != 0 || f.saved != nil {
+				t.Errorf("saved added=%v profile=%v", f.added, f.saved)
+			}
+			if !strings.Contains(out.String(), want) {
+				t.Errorf("want %q in:\n%s", want, out.String())
+			}
+			if n := strings.Count(out.String(), "What do you study?"); n != 2 {
+				t.Errorf("asked %d times, want again", n)
+			}
+
+			// 40 characters are accepted.
+			forty := string(r[:40])
+			f = &fake{profile: profile}
+			in := "Sofie\nmaths, " + long + "\nmaths, " + forty + "\n\n\n"
+			if err := Run(f, strings.NewReader(in), &bytes.Buffer{}); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(f.added, "|"); got != "maths|"+forty {
+				t.Errorf("added %q", got)
+			}
+		})
 	}
 }
 

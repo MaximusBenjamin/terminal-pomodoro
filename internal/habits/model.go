@@ -16,11 +16,6 @@ import (
 // ("" when it worked); notAdded is the name of a subject that was not stored.
 type savedMsg struct{ failed, notAdded string }
 
-// Default colors assigned to new habits in rotation.
-var defaultColors = []string{
-	"#ff9e64", "#bb9af7", "#9ece6a", "#e0af68", "#7dcfff", "#f7768e",
-}
-
 // Model is the Bubble Tea sub-model for the habits view.
 type Model struct {
 	client     *api.Client
@@ -35,8 +30,9 @@ type Model struct {
 	lastErr    string
 
 	saving int // adds and archives not yet answered
-	// names added but not yet in the list, so that none is added twice
-	unlisted []string
+	// subjects added but not yet in the list, so that none is added twice
+	// and their colours count as taken
+	unlisted []common.Habit
 	// reading and readAgain keep it to one read of the list at a time: two
 	// side by side could answer out of order and leave the older list.
 	reading   bool
@@ -104,7 +100,7 @@ func (m *Model) setHabits(habits []common.Habit) {
 		if h.ID == id {
 			m.cursor = i
 		}
-		m.unlisted = slices.DeleteFunc(m.unlisted, func(n string) bool { return strings.EqualFold(n, h.Name) })
+		m.unlisted = slices.DeleteFunc(m.unlisted, func(u common.Habit) bool { return strings.EqualFold(u.Name, h.Name) })
 	}
 }
 
@@ -128,7 +124,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		if msg.failed != "" {
 			m.lastErr = msg.failed
 		}
-		m.unlisted = slices.DeleteFunc(m.unlisted, func(n string) bool { return n == msg.notAdded })
+		m.unlisted = slices.DeleteFunc(m.unlisted, func(u common.Habit) bool { return u.Name == msg.notAdded })
 		return m, m.reload()
 
 	case tea.WindowSizeMsg:
@@ -160,19 +156,17 @@ func (m Model) updateAdding(msg tea.KeyMsg) (Model, tea.Cmd) {
 		if name == "" {
 			return m, nil
 		}
-		taken := slices.Clone(m.unlisted)
-		for _, h := range m.habits {
-			taken = append(taken, h.Name)
-		}
-		for _, t := range taken {
-			if strings.EqualFold(t, name) {
+		var used []string
+		for _, h := range slices.Concat(m.unlisted, m.habits) {
+			if strings.EqualFold(h.Name, name) {
 				// Hours split over "latin" and "Latin" would be lost to view.
-				m.lastErr = "You already have " + t + "."
+				m.lastErr = "You already have " + h.Name + "."
 				return m, nil
 			}
+			used = append(used, h.Color)
 		}
-		color := defaultColors[(len(m.habits)+len(m.unlisted))%len(defaultColors)]
-		m.unlisted = append(m.unlisted, name)
+		color := common.NextColor(used)
+		m.unlisted = append(m.unlisted, common.Habit{Name: name, Color: color})
 		m.saving++
 		client := m.client
 		return m, func() tea.Msg {
