@@ -175,6 +175,17 @@ func TestB41EveryTabFitsTheWindow(t *testing.T) {
 			check(t, fmt.Sprintf("tab %d", tab), m)
 		}
 	})
+	t.Run("settings with an export", func(t *testing.T) {
+		m := studying(t)
+		m.StartOn(common.SettingsTab)
+		exporting, cmd := send(sized(m, 80, 24), "e")
+		check(t, "exporting", exporting)
+		done, _ := exporting.Update(cmd())
+		if screen := words(onScreen(sized(done, 80, 40), 40)); !strings.Contains(screen, "[e] export") || !strings.Contains(screen, "Your data is in") {
+			t.Fatalf("no export on the screen:\n%s", screen)
+		}
+		check(t, "exported", done)
+	})
 	t.Run("board and profile", func(t *testing.T) {
 		m := boardOf(t, 80, 24)
 		check(t, "profile", m)
