@@ -360,6 +360,8 @@ func TestB22TwoWindowsMoveTheOfflineHoursOnce(t *testing.T) {
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/rest/v1/habits":
 			w.Write([]byte(`[{"id":7,"name":"maths"}]`))
+		case r.Method == "GET" && r.URL.Path == "/rest/v1/sessions":
+			w.Write([]byte(`[]`))
 		case r.Method == "POST":
 			time.Sleep(300 * time.Millisecond)
 			mu.Lock()

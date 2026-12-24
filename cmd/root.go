@@ -58,14 +58,16 @@ func runApp() error {
 			if c, err = api.NewClient(); err != nil {
 				return fmt.Errorf("initializing API client: %w", err)
 			}
+			// Signed in with `tpom login` after using tpom offline; or a window
+			// in offline use was killed after the hours had moved, and only the
+			// note of its run is left.
 			if api.HasOfflineData() {
-				// Signed in with `tpom login` after using tpom offline.
 				fmt.Println("Moving your offline hours to your account…")
-				if n, err := moveOfflineData(c); err == nil && n != "" {
-					notice = n
-				} else if text, ok := offlineUnread(err); ok {
-					warning = text
-				}
+			}
+			if n, err := moveOfflineData(c); err == nil && n != "" {
+				notice = n
+			} else if text, ok := offlineUnread(err); ok {
+				warning = text
 			}
 			// Signed up with `tpom register`, or set up nowhere yet: the
 			// setup questions first. Skipped when the settings cannot be
@@ -371,7 +373,7 @@ func welcomeDeps() welcome.Deps {
 // signed-in account, and says what moved ("" for nothing).
 func moveOfflineData(c *api.Client) (string, error) {
 	// An offline run that tpom was closed during moves along.
-	offline, err := api.NewOfflineClient()
+	offline, err := api.NewMovingClient()
 	if err != nil {
 		return "", err
 	}

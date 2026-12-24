@@ -1,6 +1,6 @@
 # tpom - Terminal Pomodoro
 
-A minimalist pomodoro timer for the terminal, built with Go. Lazygit-style TUI with habit tracking, heatmaps, and statistics. Cloud sync via Supabase with an iOS companion app.
+A minimalist pomodoro timer for the terminal, built with Go. Lazygit-style TUI with habit tracking, heatmaps, and statistics. Cloud sync via Supabase.
 
 ![Go](https://img.shields.io/badge/Go-1.26-blue) ![License](https://img.shields.io/badge/License-MIT-green)
 
@@ -21,7 +21,6 @@ A minimalist pomodoro timer for the terminal, built with Go. Lazygit-style TUI w
 - **Stats** - Your own profile, laid out like everyone's on the Board: level, totals, streak, the week by subject (page back with ←/→), a year-long heatmap, badges and latest sessions; works offline too
 - **Log** - View, add, edit, and delete sessions with natural language input
 - **Cloud Sync** - Supabase backend with real-time sync across devices
-- **iOS App** - Companion app with WidgetKit widgets for home screen
 - **iPhone widgets without sideloading** - Home and lock screen widgets via the free Scriptable app ([widgets/scriptable](widgets/scriptable/README.md))
 - **Public leaderboard** - Opt-in board to share with friends at `/board`, with open JSON for your own widgets ([web](web/README.md#leaderboard-json-for-widgets))
 - **Dark theme** - Tokyo Night inspired color palette

@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -32,6 +34,14 @@ type offlineData struct {
 	Habits   []apiHabit   `json:"habits"`
 	Sessions []apiSession `json:"sessions"`
 	Todos    []apiTodo    `json:"todos"`
+	Sent     []sentCut    `json:"sent,omitempty"`
+}
+
+// sentCut is a session of the file that was sent to an account not as it is.
+// Both are in the account's terms: its subject, and the times sent.
+type sentCut struct {
+	Session NewSession   `json:"session"`
+	Pieces  []NewSession `json:"pieces"`
 }
 
 // offlineStore reads and writes the offline file.
@@ -96,6 +106,32 @@ func NewOfflineClient() (*Client, error) {
 			return nil, err
 		}
 		s.remember(d)
+	}
+	return &Client{local: s}, nil
+}
+
+// NewMovingClient is offline use for what moves to an account. It also knows the
+// subjects of the file that was moved last, so that a run noted by a window that
+// was killed after that move is still saved on its subject. Unlike
+// NewOfflineClient it makes no offline file until something is saved.
+func NewMovingClient() (*Client, error) {
+	p, err := offlinePath()
+	if err != nil {
+		return nil, err
+	}
+	s := &offlineStore{path: p}
+	moved, _ := filepath.Glob(strings.TrimSuffix(p, ".json") + "-uploaded-*.json") // by name, so by time
+	if len(moved) > 0 {
+		if d, err := (&offlineStore{path: moved[len(moved)-1]}).read(); err == nil {
+			s.remember(d)
+		}
+	}
+	err = s.view(func(d *offlineData) error {
+		s.remember(*d)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return &Client{local: s}, nil
 }
@@ -306,19 +342,13 @@ func (s *offlineStore) keepSessions(sessions []NewSession, again bool) error {
 			if err := checkSession(d, n.HabitID, n.Start, n.ActualSeconds, n.OvertimeSeconds, n.PlannedMinutes); err != nil {
 				return err
 			}
-			name := d.habit(n.HabitID).Name
-			for _, long := range Pieces(n, CutLong(Span{Start: n.Start, Seconds: n.ActualSeconds})) {
-				parts, note := freeParts(long, d.spans())
-				if note != nil {
-					note.Name = name
-					notes = append(notes, *note)
-				}
-				for _, p := range parts {
-					d.Sessions = append(d.Sessions, apiSession{
-						ID: d.newID(), HabitID: p.HabitID, PlannedMinutes: p.PlannedMinutes, ActualSeconds: p.ActualSeconds,
-						OvertimeSeconds: p.OvertimeSeconds, Completed: p.Completed, StartTime: p.Start.UTC(), CreatedAt: time.Now().UTC(),
-					})
-				}
+			parts, more := freeLong(n, d.habit(n.HabitID).Name, d.spans())
+			notes = append(notes, more...)
+			for _, p := range parts {
+				d.Sessions = append(d.Sessions, apiSession{
+					ID: d.newID(), HabitID: p.HabitID, PlannedMinutes: p.PlannedMinutes, ActualSeconds: p.ActualSeconds,
+					OvertimeSeconds: p.OvertimeSeconds, Completed: p.Completed, StartTime: p.Start.UTC(), CreatedAt: time.Now().UTC(),
+				})
 			}
 		}
 		if notes == nil {
@@ -326,6 +356,20 @@ func (s *offlineStore) keepSessions(sessions []NewSession, again bool) error {
 		}
 		return addNotes(s.notesPath(), notes...) // before the sessions
 	})
+}
+
+// freeLong is n, a session of the subject name, in pieces of at most 2 hours,
+// each cut to the time that taken leaves free, and the messages about the rest.
+func freeLong(n NewSession, name string, taken []Span) (parts []NewSession, notes []common.Overlap) {
+	for _, long := range Pieces(n, CutLong(Span{Start: n.Start, Seconds: n.ActualSeconds})) {
+		free, note := freeParts(long, taken)
+		if note != nil {
+			note.Name = name
+			notes = append(notes, *note)
+		}
+		parts = append(parts, free...)
+	}
+	return parts, notes
 }
 
 // spans is the time the sessions in the file occupy, with their subjects' names.
@@ -568,7 +612,8 @@ func OfflineContents() (OfflineSummary, error) {
 // UploadOffline adds the offline file's subjects, sessions and todos to the
 // signed-in account, and its name, goal and time zone when the account has
 // not been set up yet. Subjects with the same name are merged. On success
-// the file is renamed (kept as a backup), so nothing is uploaded twice.
+// the file is renamed (kept as a backup). Until then it stays and can be moved
+// again: what a try that was cut off has added is not added twice.
 // Sessions go up in one request: all of them or none.
 func (c *Client) UploadOffline() (OfflineSummary, error) {
 	if c.Offline() {
@@ -603,9 +648,9 @@ func (c *Client) UploadOffline() (OfflineSummary, error) {
 	if err := json.Unmarshal(data, &remote); err != nil {
 		return sum, fmt.Errorf("decoding habits: %w", err)
 	}
-	byName := map[string]int{}
+	byName, names := map[string]int{}, map[int]string{} // names by the account's ids
 	for _, h := range remote {
-		byName[strings.ToLower(h.Name)] = h.ID
+		byName[strings.ToLower(h.Name)], names[h.ID] = h.ID, h.Name
 	}
 	idMap := map[int]int{}
 	for _, h := range d.Habits {
@@ -618,7 +663,7 @@ func (c *Client) UploadOffline() (OfflineSummary, error) {
 			return sum, fmt.Errorf("adding subject %q: %w", h.Name, err)
 		}
 		idMap[h.ID] = id
-		byName[strings.ToLower(h.Name)] = id
+		byName[strings.ToLower(h.Name)], names[id] = id, h.Name
 		sum.Habits++
 		if h.Archived {
 			_ = c.ArchiveHabit(id)
@@ -628,40 +673,23 @@ func (c *Client) UploadOffline() (OfflineSummary, error) {
 		}
 	}
 
-	var rows []map[string]interface{}
+	var sessions []NewSession
 	for _, se := range d.Sessions {
-		id, ok := idMap[se.HabitID]
-		if !ok {
-			continue
-		}
-		rows = append(rows, map[string]interface{}{
-			"habit_id": id, "planned_minutes": se.PlannedMinutes, "actual_seconds": se.ActualSeconds,
-			"overtime_seconds": se.OvertimeSeconds, "completed": se.Completed,
-			"start_time": se.StartTime.UTC().Format(time.RFC3339),
-		})
-		sum.Sessions++
-		sum.Hours += float64(se.ActualSeconds) / 3600
-	}
-	if len(rows) > 0 {
-		if _, err := c.doRequest("POST", "/rest/v1/sessions", rows, nil); err != nil {
-			return OfflineSummary{}, fmt.Errorf("adding sessions: %w", rpcError(err))
+		if id, ok := idMap[se.HabitID]; ok {
+			sessions = append(sessions, NewSession{
+				HabitID: id, PlannedMinutes: se.PlannedMinutes, ActualSeconds: se.ActualSeconds,
+				OvertimeSeconds: se.OvertimeSeconds, Completed: se.Completed,
+				Start: se.StartTime.Truncate(time.Second), // as it is sent
+			})
 		}
 	}
-
-	var todos []map[string]interface{}
-	for _, t := range d.Todos {
-		row := map[string]interface{}{"text": t.Text, "completed": t.Completed, "effective_date": t.EffectiveDate}
-		if t.CompletedAt != nil {
-			row["completed_at"] = t.CompletedAt.UTC().Format(time.RFC3339)
-		}
-		todos = append(todos, row)
+	if err := c.moveSessions(sessions, names, &sum, store, &d); err != nil {
+		return OfflineSummary{}, fmt.Errorf("adding sessions: %w", rpcError(err))
 	}
-	if len(todos) > 0 {
-		// Sessions are in; losing todos is not worth failing for.
-		if _, err := c.doRequest("POST", "/rest/v1/todos", todos, nil); err == nil {
-			sum.Todos = len(todos)
-		}
+	if err := c.moveTodos(d.Todos); err != nil {
+		return OfflineSummary{}, fmt.Errorf("adding to-dos: %w", rpcError(err))
 	}
+	sum.Todos = len(d.Todos)
 
 	if prof, err := c.GetProfile(); err == nil && !prof.SetupDone && d.Profile.SetupDone {
 		fields := map[string]interface{}{"daily_goal_minutes": d.Profile.DailyGoalMinutes}
@@ -676,9 +704,256 @@ func (c *Client) UploadOffline() (OfflineSummary, error) {
 		sum.KeptGoal = prof.DailyGoalMinutes
 	}
 
+	// Messages of offline use that were not seen yet move along.
+	if notes := readNotes(store.notesPath()); notes != nil {
+		if err := c.keepNotes(notes); err != nil {
+			return sum, err
+		}
+		if err := writeNotes(store.notesPath(), nil); err != nil {
+			return sum, err
+		}
+	}
+
 	backup := strings.TrimSuffix(p, ".json") + "-uploaded-" + time.Now().Format("20060102-150405") + ".json"
 	if err := renameFile(p, backup); err != nil {
 		return sum, fmt.Errorf("uploaded, but could not set the offline file aside: %w", err)
 	}
 	return sum, nil
+}
+
+// moveSessions adds sessions of the offline file to the account, all in one
+// request or none, and counts in sum those that are there then. One that is
+// there already is left out. The others are cut against the account's sessions,
+// not against each other, with the messages about that written first. d is the
+// file, which store keeps locked.
+func (c *Client) moveSessions(sessions []NewSession, names map[int]string, sum *OfflineSummary,
+	store *offlineStore, d *offlineData) error {
+	if len(sessions) == 0 {
+		return nil
+	}
+	slices.SortStableFunc(sessions, func(a, b NewSession) int { return a.Start.Compare(b.Start) })
+	var last time.Time
+	for _, n := range sessions {
+		if end := n.Start.Add(time.Duration(n.ActualSeconds) * time.Second); end.After(last) {
+			last = end
+		}
+	}
+	// From 16 hours before the first one starts, as in stored.
+	found, err := readPeriod(c, "sessions", "id,habit_id,start_time,actual_seconds,habits(name)", "start_time",
+		sessions[0].Start.Add(-16*time.Hour), last, func(s apiSession) (int, time.Time) { return s.ID, s.StartTime })
+	if err != nil {
+		return err
+	}
+	account := spans(found)
+
+	count := func(seconds int) {
+		if seconds > 0 {
+			sum.Sessions++
+			sum.Hours += float64(seconds) / 3600
+		}
+	}
+	var cut []NewSession    // the sessions that are not there
+	var send [][]NewSession // what to send of each of them
+	var notes []common.Overlap
+	for _, n := range sessions {
+		if hasSpan(account, n) {
+			count(n.ActualSeconds)
+		} else if seconds := sentBefore(n, account, d.Sent); seconds > 0 {
+			count(seconds)
+		} else {
+			parts, note := freeParts(n, account)
+			if note != nil {
+				note.Name = names[n.HabitID]
+				notes = append(notes, *note)
+			}
+			cut, send = append(cut, n), append(send, parts)
+		}
+	}
+	post := func(header map[string]string) error {
+		if err := c.keepNotes(notes); err != nil {
+			return err
+		}
+		if err := store.noteSent(d, cut, send); err != nil {
+			return err
+		}
+		return c.postSessions(send, header)
+	}
+	// Without the header: sessions from before the rules stay as they are.
+	err = post(nil)
+	if rulesRefused(err) {
+		// The database now checks everyone: in pieces of at most 2 hours, and
+		// cut against each other too, from old to new.
+		taken := account
+		notes = nil
+		for i, parts := range send {
+			send[i] = nil
+			for _, n := range parts {
+				free, more := freeLong(n, names[n.HabitID], taken)
+				send[i], notes = append(send[i], free...), append(notes, more...)
+				for _, p := range free {
+					taken = append(taken, Span{HabitID: p.HabitID, Name: names[p.HabitID], Start: p.Start, Seconds: p.ActualSeconds})
+				}
+			}
+		}
+		err = post(rulesHeader)
+	}
+	if err != nil {
+		return err
+	}
+	for _, parts := range send {
+		seconds := 0
+		for _, p := range parts {
+			seconds += p.ActualSeconds
+		}
+		count(seconds)
+	}
+	return nil
+}
+
+// sameSession reports whether two have the subject, start second and length in
+// common.
+func sameSession(a, b NewSession) bool {
+	return a.HabitID == b.HabitID && a.Start.Unix() == b.Start.Unix() && a.ActualSeconds == b.ActualSeconds
+}
+
+// sentBefore is the length of the pieces n was sent as by a try that was cut
+// off, or 0. A request is stored whole or not at all, so one of them in the
+// account shows it: the person may have changed the others since.
+func sentBefore(n NewSession, account []Span, sent []sentCut) (seconds int) {
+	for _, s := range sent {
+		there := func(p NewSession) bool { return hasSpan(account, p) }
+		if sameSession(s.Session, n) && slices.ContainsFunc(s.Pieces, there) {
+			for _, p := range s.Pieces {
+				seconds += p.ActualSeconds
+			}
+		}
+	}
+	return seconds
+}
+
+// noteSent writes in the file how the sessions cut are about to be sent, where
+// that is not as they are: what the account then holds does not show what they
+// were. Notes of other sessions stay. Call it while holding the lock.
+func (s *offlineStore) noteSent(d *offlineData, cut []NewSession, send [][]NewSession) error {
+	changed := false
+	for i, n := range cut {
+		if len(send[i]) == 0 || len(send[i]) == 1 && sameSession(send[i][0], n) {
+			continue
+		}
+		d.Sent = slices.DeleteFunc(d.Sent, func(o sentCut) bool { return sameSession(o.Session, n) })
+		d.Sent, changed = append(d.Sent, sentCut{n, send[i]}), true
+	}
+	if !changed {
+		return nil
+	}
+	return s.write(*d)
+}
+
+// postSessions adds the sessions in one request.
+func (c *Client) postSessions(send [][]NewSession, header map[string]string) error {
+	var rows []map[string]interface{}
+	for _, parts := range send {
+		for _, p := range parts {
+			rows = append(rows, p.row())
+		}
+	}
+	if rows == nil {
+		return nil
+	}
+	_, err := c.doRequest("POST", "/rest/v1/sessions", rows, header)
+	return err
+}
+
+// rulesRefused reports whether the database refused a post for the rules for
+// sessions.
+func rulesRefused(err error) bool {
+	var apiErr *APIError
+	var body struct{ Hint string }
+	return errors.As(err, &apiErr) && apiErr.Status == 429 &&
+		json.Unmarshal([]byte(apiErr.Body), &body) == nil && strings.HasPrefix(body.Hint, "tpom_")
+}
+
+// keepNotes adds messages to those of the account.
+func (c *Client) keepNotes(notes []common.Overlap) error {
+	if len(notes) == 0 {
+		return nil
+	}
+	path, err := c.notesPath()
+	if err != nil {
+		return err
+	}
+	return withOutbox(c.userID, func([]map[string]interface{}) error { return addNotes(path, notes...) })
+}
+
+// moveTodos adds the offline file's to-dos to the account, leaving out what a
+// try that was cut off has added: the same text, day and moment of creation.
+func (c *Client) moveTodos(todos []apiTodo) error {
+	if len(todos) == 0 {
+		return nil
+	}
+	// This computer notes nanoseconds, the database keeps microseconds.
+	for i := range todos {
+		todos[i].CreatedAt = todos[i].CreatedAt.Truncate(time.Microsecond).UTC()
+	}
+	byCreation := func(a, b apiTodo) int { return a.CreatedAt.Compare(b.CreatedAt) }
+	found, err := readPeriod(c, "todos", "id,text,effective_date,created_at", "created_at",
+		slices.MinFunc(todos, byCreation).CreatedAt, slices.MaxFunc(todos, byCreation).CreatedAt,
+		func(t apiTodo) (int, time.Time) { return t.ID, t.CreatedAt })
+	if err != nil {
+		return err
+	}
+	type same struct {
+		text, day string
+		created   int64
+	}
+	there := map[same]bool{}
+	for _, t := range found {
+		there[same{t.Text, t.EffectiveDate, t.CreatedAt.UnixMicro()}] = true
+	}
+	var rows []map[string]interface{}
+	for _, t := range todos {
+		if there[same{t.Text, t.EffectiveDate, t.CreatedAt.UnixMicro()}] {
+			continue
+		}
+		var done interface{} // the rows of one request all need the same keys
+		if t.CompletedAt != nil {
+			done = t.CompletedAt.UTC().Format(time.RFC3339)
+		}
+		rows = append(rows, map[string]interface{}{"text": t.Text, "completed": t.Completed, "effective_date": t.EffectiveDate,
+			"created_at": t.CreatedAt.Format(time.RFC3339Nano), "completed_at": done})
+	}
+	if rows == nil {
+		return nil
+	}
+	_, err = c.doRequest("POST", "/rest/v1/todos", rows, nil)
+	return err
+}
+
+// readPeriod reads the account's rows of table with col from first to last, in
+// pages in that order; place gives a row's id and col. The server caps a reply,
+// so it goes on until a page brings nothing new.
+func readPeriod[T any](c *Client, table, cols, col string, first, last time.Time, place func(T) (int, time.Time)) ([]T, error) {
+	var rows []T
+	seen := map[int]bool{}
+	for more := true; more; {
+		q := url.Values{"select": {cols}, "order": {col + ",id"}}
+		q.Add(col, "gte."+first.UTC().Format(time.RFC3339Nano))
+		q.Add(col, "lte."+last.UTC().Format(time.RFC3339Nano))
+		data, err := c.doRequest("GET", "/rest/v1/"+table+"?"+q.Encode(), nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		var page []T
+		if err := json.Unmarshal(data, &page); err != nil {
+			return nil, fmt.Errorf("decoding %s: %w", table, err)
+		}
+		more = false
+		for _, row := range page {
+			if id, at := place(row); !seen[id] {
+				seen[id], more, first = true, true, at
+				rows = append(rows, row)
+			}
+		}
+	}
+	return rows, nil
 }
