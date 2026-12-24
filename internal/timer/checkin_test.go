@@ -35,6 +35,10 @@ func (f *fakeClient) StartLiveState(int, int, time.Time) error     { f.writes.Ad
 func (f *fakeClient) PatchLiveState(string, *time.Time, int) error { f.writes.Add(1); return nil }
 func (f *fakeClient) HeartbeatLiveState() error                    { f.writes.Add(1); return nil }
 func (f *fakeClient) ClearLiveState() error                        { f.writes.Add(1); return nil }
+func (f *fakeClient) PutLiveState(string, int, int, time.Time, int) error {
+	f.writes.Add(1)
+	return nil
+}
 func (f *fakeClient) SwitchLiveHabit(id int) error {
 	f.writes.Add(1)
 	f.switched.Store(int32(id))

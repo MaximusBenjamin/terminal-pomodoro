@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/app"
 )
@@ -94,6 +96,55 @@ func TestB33QuitWithOnePartStillWaiting(t *testing.T) {
 	want := "Saving your session…\nYour session (1.4h) is kept on this computer. It goes to your account when tpom next has internet.\n"
 	if out.String() != want {
 		t.Errorf("printed %q", out.String())
+	}
+}
+
+// B35: quitting takes its turn behind a write that is still on its way. Nothing
+// arrives after it, as tpom is gone by then, and the live status ends idle.
+func TestB35QuitWaitsItsTurn(t *testing.T) {
+	for name, keys := range map[string]string{"while running": " ", "just after stop": " sx"} {
+		var mu sync.Mutex
+		var got []string
+		client, out := quitting(t, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "live_state") && r.Method != "GET":
+				var row struct{ State string }
+				_ = json.NewDecoder(r.Body).Decode(&row)
+				if row.State == "running" {
+					time.Sleep(500 * time.Millisecond)
+				}
+				mu.Lock()
+				got = append(got, row.State)
+				mu.Unlock()
+			case strings.HasSuffix(r.URL.Path, "habits"):
+				w.Write([]byte(`[{"id":1,"name":"Maths"}]`))
+			default:
+				w.Write([]byte("[]"))
+			}
+		})
+		var m tea.Model = app.New(client)
+		for i, key := range keys {
+			next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{key}})
+			m = next
+			if i == 0 {
+				for _, c := range cmd().(tea.BatchMsg) {
+					go c() // the start, on its way
+				}
+				time.Sleep(100 * time.Millisecond)
+			} // the later commands never run: tpom quits first
+		}
+		am := m.(app.Model)
+		leave := am.LeaveLive()
+		finishRun(leaving{client, leave}, &am, nil, leave != nil, out, out)
+		mu.Lock()
+		before := strings.Join(got, " ")
+		mu.Unlock()
+		time.Sleep(700 * time.Millisecond)
+		mu.Lock()
+		if after := strings.Join(got, " "); before != "running idle" || after != before {
+			t.Errorf("%s: arrived %q by the time tpom is gone, %q in all", name, before, after)
+		}
+		mu.Unlock()
 	}
 }
 

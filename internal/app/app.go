@@ -170,11 +170,10 @@ func New(c *api.Client) Model {
 	}
 }
 
-// LiveToClear reports whether a run was still in progress when the program
-// exited and no other window's timer runs, so the caller can best-effort clear
-// the published live_state.
-func (m Model) LiveToClear() bool {
-	return m.timer.MayClearLive()
+// LeaveLive is what the caller still has to do with the published live_state
+// as tpom quits (see timer.Model.LeaveLive), nil when nothing.
+func (m Model) LeaveLive() func() error {
+	return m.timer.LeaveLive()
 }
 
 // Init initializes all sub-models and starts the background stats poll.

@@ -88,9 +88,10 @@ func (m Model) resume() (Model, tea.Cmd) {
 		state = "overtime"
 	}
 	m.tickGen++
-	client, base := m.client, m.elapsed
+	// The whole row: another window's timer may have written it since.
+	client, habitID, planned, base := m.client, m.habit.ID, m.plannedMinutes, m.elapsed
 	return m, tea.Batch(tickCmd(time.Second-m.spent, m.tickGen), m.publish(func() error {
-		return client.PatchLiveState(state, &now, base)
+		return client.PutLiveState(state, habitID, planned, now, base)
 	}))
 }
 

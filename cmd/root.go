@@ -140,8 +140,10 @@ func runApp() error {
 			unsaved = nil
 		}
 		// Bubble Tea does not flush pending commands after tea.Quit, so if the
-		// user quit mid-run, the published live_state is cleared here.
-		finishRun(c, &am, unsaved, am.LiveToClear(), os.Stdout, os.Stderr)
+		// user quit mid-run, the published live_state is cleared here, after
+		// the writes of it that still wait.
+		leave := am.LeaveLive()
+		finishRun(leaving{c, leave}, &am, unsaved, leave != nil, os.Stdout, os.Stderr)
 		if runErr != nil {
 			return runErr
 		}
@@ -174,6 +176,15 @@ type quitClient interface {
 	Waiting(api.NewSession) (bool, *api.Refused)
 	ClearLiveState() error
 }
+
+// leaving is the client that quitting uses: what it does to the live status
+// takes its turn behind the app's own writes.
+type leaving struct {
+	*api.Client
+	leave func() error
+}
+
+func (l leaving) ClearLiveState() error { return l.leave() }
 
 // seconds is the length of the sessions together.
 func seconds(sessions []api.NewSession) (total int) {

@@ -98,9 +98,14 @@ type Model struct {
 	// parts are the subjects the run has been on (see parts.go).
 	parts []part
 	// waiting are runs tpom was closed during, still to be offered; recovered
-	// is set when any run was found at the start.
+	// is set when any run was found at the start, and lastNoted is when the
+	// last of those was noted.
 	waiting   []*api.Run
 	recovered bool
+	lastNoted time.Time
+
+	// live orders the writes of the live status (see commands.go).
+	live *liveQueue
 }
 
 // sessionClient is the part of api.Client the timer uses.
@@ -117,6 +122,7 @@ type sessionClient interface {
 	// live_state: the published state of the run, for other devices.
 	GetLiveState() (*common.LiveState, error)
 	StartLiveState(habitID, plannedMinutes int, startedAt time.Time) error
+	PutLiveState(state string, habitID, plannedMinutes int, startedAt time.Time, elapsedBase int) error
 	PatchLiveState(state string, startedAt *time.Time, elapsedBase int) error
 	HeartbeatLiveState() error
 	ClearLiveState() error
@@ -169,6 +175,7 @@ func New(c *api.Client) Model {
 		plannedMinutes: 25,
 		client:         c,
 		progress:       p,
+		live:           &liveQueue{},
 	}
 }
 
@@ -179,11 +186,13 @@ func (m Model) Init() tea.Cmd {
 	if !m.recovered {
 		return remoteTickCmd()
 	}
-	return tea.Batch(remoteTickCmd(), writeLiveStateCmd(func() error {
-		// Never a phone's: its timer is still going. Whether one runs on this
-		// computer is asked last, as one may have been started meanwhile.
+	return tea.Batch(remoteTickCmd(), m.live.add(func() error {
+		// Never a phone's, nor one started after the closed run was last noted,
+		// which is on another computer: those timers are still going. Whether
+		// one runs on this computer is asked last, as one may have been started
+		// meanwhile.
 		ls, err := m.client.GetLiveState()
-		if err != nil || ls == nil || ls.Source != "terminal" || !m.mayPublish() {
+		if err != nil || ls == nil || ls.Source != "terminal" || ls.StartedAt.After(m.lastNoted) || !m.mayPublish() {
 			return err
 		}
 		return m.client.ClearLiveState()
@@ -193,6 +202,9 @@ func (m Model) Init() tea.Cmd {
 // Update implements tea.Model. Whatever changed the run is noted on this
 // computer.
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
+	if m.live == nil {
+		m.live = &liveQueue{} // a model not made by New
+	}
 	next, cmd := m.update(msg)
 	// Another subject during a run begins a new part of it.
 	if m.IsActive() && next.IsActive() && next.habit.ID != m.habit.ID {
@@ -424,7 +436,8 @@ func (m Model) handleTick() (Model, tea.Cmd) {
 	}
 
 	// Periodic heartbeat so a crashed client is detected as stale elsewhere.
-	if m.tickCount%heartbeatInterval == 0 {
+	// Left out while a write waits: that one says as much.
+	if m.tickCount%heartbeatInterval == 0 && m.live.empty() {
 		cmds = append(cmds, m.publish(m.client.HeartbeatLiveState))
 	}
 

@@ -38,12 +38,28 @@ func (m Model) mayPublish() bool {
 	return ok
 }
 
-// publish writes the live status, if that is this window's to do.
+// publish queues a write of the live status, if that is this window's to do.
 func (m Model) publish(write func() error) tea.Cmd {
 	if !m.mayPublish() {
 		return nil
 	}
-	return writeLiveStateCmd(write)
+	return m.live.add(write)
+}
+
+// LeaveLive is what is left to do with the live status as tpom quits: taking
+// down a run in progress, after the writes that still wait. nil when there is
+// nothing to do.
+func (m Model) LeaveLive() func() error {
+	if m.MayClearLive() {
+		m.live.add(m.client.ClearLiveState)
+	}
+	if m.live.idle() {
+		return nil
+	}
+	return func() error {
+		m.live.drain()
+		return nil
+	}
 }
 
 // MayClearLive reports whether a run is in progress whose live status is this
@@ -116,6 +132,11 @@ func (m *Model) Recover() {
 		}
 	}
 	m.recovered = len(runs) > 0
+	for _, r := range runs {
+		if r.Note.UpdatedAt.After(m.lastNoted) {
+			m.lastNoted = r.Note.UpdatedAt
+		}
+	}
 	m.offer()
 }
 

@@ -879,15 +879,20 @@ func (c *Client) GetLiveState() (*common.LiveState, error) {
 
 // StartLiveState upserts the live_state row at the start of a run.
 func (c *Client) StartLiveState(habitID, plannedMinutes int, startedAt time.Time) error {
+	return c.PutLiveState("running", habitID, plannedMinutes, startedAt, 0)
+}
+
+// PutLiveState upserts the whole live_state row of a run that is counting.
+func (c *Client) PutLiveState(state string, habitID, plannedMinutes int, startedAt time.Time, elapsedBase int) error {
 	if c.local != nil {
 		return nil // offline: there is no one to show the timer to
 	}
 	body := map[string]interface{}{
-		"state":                "running",
+		"state":                state,
 		"habit_id":             habitID,
 		"planned_minutes":      plannedMinutes,
 		"started_at":           startedAt.UTC().Format(time.RFC3339),
-		"elapsed_base_seconds": 0,
+		"elapsed_base_seconds": elapsedBase,
 		"source":               "terminal",
 		"active":               true,
 		"updated_at":           time.Now().UTC().Format(time.RFC3339),
