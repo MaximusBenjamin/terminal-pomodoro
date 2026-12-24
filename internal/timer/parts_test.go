@@ -27,8 +27,9 @@ type clockedTimer struct {
 	Model
 	f     *fakeClient
 	clock time.Time
-	// counted is the subject of every second counted.
+	// counted is the subject of every second counted, and at when it ended.
 	counted []int
+	at      []time.Time
 }
 
 func newClocked(t *testing.T, planned int) *clockedTimer {
@@ -45,8 +46,9 @@ func (c *clockedTimer) keys(keys ...string) *clockedTimer {
 	for _, k := range keys {
 		c.Model = press(c.Model, k)
 		c.counted = c.counted[:min(len(c.counted), c.elapsed)] // "n" drops time
+		c.at = c.at[:len(c.counted)]
 		if c.state == Idle {
-			c.counted = nil
+			c.counted, c.at = nil, nil
 		}
 	}
 	return c
@@ -66,6 +68,7 @@ func (c *clockedTimer) tick(n int) *clockedTimer {
 		c.Model, _ = c.Update(TickMsg{gen: c.tickGen})
 		if c.elapsed > before {
 			c.counted = append(c.counted, c.habit.ID)
+			c.at = append(c.at, c.clock)
 		}
 	}
 	return c
@@ -108,7 +111,7 @@ func TestB33SwitchingSubjectSplitsTheTime(t *testing.T) {
 			c.keys(" ").tick(20).keys("s", "y")
 		}, "Alpha 20"},
 		"a pause in between": {25, func(c *clockedTimer) {
-			c.keys(" ").tick(20).keys(" ").tick(600).keys(" ").tick(5).keys("j").tick(15).keys("s", "y")
+			c.keys(" ").tick(20).keys(" ").tick(240).keys(" ").tick(5).keys("j").tick(15).keys("s", "y")
 		}, "Alpha 25, Beta 15"},
 		"switching while paused": {25, func(c *clockedTimer) {
 			c.keys(" ").tick(20).keys(" ", "j").tick(600).keys(" ").tick(15).keys("s", "y")
@@ -169,6 +172,134 @@ func TestB33SwitchingSubjectSplitsTheTime(t *testing.T) {
 	}
 }
 
+// pass moves the clock without counting: a pause, or the computer asleep.
+func (c *clockedTimer) pass(d time.Duration) *clockedTimer {
+	c.clock = c.clock.Add(d)
+	return c
+}
+
+// B48: a pause or a sleep of 5 minutes or longer begins a new session, so what
+// is stored is when the timer really ran.
+func TestB48LongPauseBeginsANewSession(t *testing.T) {
+	const half, short, long = 1800, 4*time.Minute + 59*time.Second, 5 * time.Minute
+	pause := func(c *clockedTimer, d time.Duration) { c.keys(" ").pass(d).keys(" ") }
+	for name, tc := range map[string]struct {
+		play   func(c *clockedTimer)
+		want   string
+		starts []int // seconds after noon
+	}{
+		"pause 4:59": {func(c *clockedTimer) {
+			c.keys(" ").tick(half)
+			pause(c, short)
+			c.tick(half)
+		}, "Alpha 3600", []int{0}},
+		"pause 5:00": {func(c *clockedTimer) {
+			c.keys(" ").tick(half)
+			pause(c, long)
+			c.tick(half)
+		}, "Alpha 1800, Alpha 1800", []int{0, half + 300}},
+		"short pauses add up to nothing": {func(c *clockedTimer) {
+			c.keys(" ").tick(600)
+			pause(c, short)
+			c.tick(600)
+			pause(c, short)
+			c.tick(600)
+		}, "Alpha 1800", []int{0}},
+		"asleep 5 minutes": {func(c *clockedTimer) {
+			c.keys(" ").tick(half).pass(long + time.Second).tick(half)
+		}, "Alpha 1800, Alpha 1800", []int{0, half + 300}},
+		"asleep 4:59": {func(c *clockedTimer) {
+			c.keys(" ").tick(half).pass(short + time.Second).tick(half)
+		}, "Alpha 3600", []int{0}},
+		"space just after waking, before the next tick": {func(c *clockedTimer) {
+			c.keys(" ").tick(half).pass(time.Hour).keys(" ", " ").tick(half)
+		}, "Alpha 1800, Alpha 1800", []int{0, half + 3600 - 1}},
+		"asleep before the first second": {func(c *clockedTimer) {
+			c.keys(" ").pass(time.Hour).tick(half)
+		}, "Alpha 1800", []int{3600 - 1}},
+		"paused before the first second": {func(c *clockedTimer) {
+			c.keys(" ")
+			pause(c, time.Hour)
+			c.tick(half)
+		}, "Alpha 1800", []int{3600}},
+		"missed question, answered y": {func(c *clockedTimer) {
+			c.keys(" ").tick(half).idle().tick(600).pass(long).keys("y").tick(half)
+		}, "Alpha 2400, Alpha 1800", []int{0, 2400 + 300}},
+		"missed question, answered y soon": {func(c *clockedTimer) {
+			c.keys(" ").tick(half).idle().tick(600).pass(short - 600*time.Second).keys("y").tick(half)
+		}, "Alpha 4200", []int{0}},
+		"missed question, time dropped": {func(c *clockedTimer) {
+			c.keys(" ").tick(half).idle().keys("y").tick(900).idle().tick(600).keys("n", " ").tick(half)
+		}, "Alpha 1800, Alpha 1800", []int{0, half + 1500}},
+		"5 s, then the long pause": {func(c *clockedTimer) {
+			c.keys(" ").tick(5)
+			pause(c, time.Hour)
+			c.tick(half)
+		}, "Alpha 1805", []int{3605}},
+		"the long pause, then 5 s": {func(c *clockedTimer) {
+			c.keys(" ").tick(half)
+			pause(c, time.Hour)
+			c.tick(5)
+		}, "Alpha 1805", []int{0}},
+		"two short stretches, then a long one": {func(c *clockedTimer) {
+			c.keys(" ").tick(5)
+			pause(c, time.Hour)
+			c.tick(3)
+			pause(c, time.Hour)
+			c.tick(half)
+		}, "Alpha 1808", []int{7208}},
+		"a short stretch joins another subject across the pause": {func(c *clockedTimer) {
+			c.keys(" ").tick(5)
+			pause(c, time.Hour)
+			c.keys("j").tick(half)
+		}, "Beta 1805", []int{3605}},
+		"j during the long pause": {func(c *clockedTimer) {
+			c.keys(" ").tick(half).keys(" ", "j").pass(time.Hour).keys(" ").tick(half)
+		}, "Alpha 1800, Beta 1800", []int{0, half + 3600}},
+		"j and back during the long pause": {func(c *clockedTimer) {
+			c.keys(" ").tick(half).keys(" ", "j", "k").pass(time.Hour).keys(" ").tick(half)
+		}, "Alpha 1800, Alpha 1800", []int{0, half + 3600}},
+		"a short stretch on each side joins the long one": {func(c *clockedTimer) {
+			c.keys(" ").tick(8)
+			pause(c, time.Hour)
+			c.tick(51)
+			pause(c, time.Hour)
+			c.tick(3)
+		}, "Alpha 62", []int{3608}},
+		"the run still counts to 2 hours": {func(c *clockedTimer) {
+			c.keys(" ").tick(3600)
+			pause(c, time.Hour)
+			c.tick(4000)
+		}, "Alpha 3600, Alpha 3600", []int{0, 7200}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newClocked(t, 25)
+			tc.play(c)
+			if c.state != Confirming {
+				c.keys("s")
+			}
+			c.keys("y")
+			if got := split(c.f); got != tc.want || c.state != Idle {
+				t.Fatalf("saved %q (state %v), want %q", got, c.state, tc.want)
+			}
+			for i, s := range c.f.sessions {
+				if want := noon.Add(length(tc.starts[i])); !s.start.Truncate(time.Second).Equal(want) {
+					t.Errorf("session %d starts %v, want %v", i, s.start.Format("15:04:05"), want.Format("15:04:05"))
+				}
+			}
+		})
+	}
+}
+
+// B48: the save question shows the two halves as it shows a switch.
+func TestB48SplitAtTheSaveQuestion(t *testing.T) {
+	c := newClocked(t, 25)
+	c.keys(" ").tick(1500).keys(" ").pass(time.Hour).keys(" ").tick(750).keys("s")
+	if !strings.Contains(c.View(), "Alpha 25:00 · Alpha 12:30") {
+		t.Errorf("no split:\n%s", c.View())
+	}
+}
+
 // B33: overtime is the part's own, the plan and "completed" are the run's, and
 // a part starts when its first second is counted from.
 func TestB33OvertimeAndStarts(t *testing.T) {
@@ -222,13 +353,14 @@ func TestB33SelectingASubjectSplits(t *testing.T) {
 	}
 }
 
-// B34: whatever is pressed, the sessions add up to the chosen length and each
-// subject keeps the time it was selected.
+// B34 and B48: whatever is pressed, and however long the pauses and sleeps of
+// the computer are, the sessions add up to the chosen length, each subject keeps
+// the time it was selected, and no session lies outside the time the timer ran.
 func TestB34SplittingGenerated(t *testing.T) {
 	const seed = 34
 	r := rand.New(rand.NewPCG(seed, 0))
 	ways := map[string]int{}
-	split := 0
+	split, breaks := 0, 0
 	for run := range 20000 {
 		planned := 5 * (1 + r.IntN(3))
 		c := newClocked(t, planned)
@@ -238,7 +370,7 @@ func TestB34SplittingGenerated(t *testing.T) {
 		do := func(s string) { log = append(log, s) }
 		for range 1 + r.IntN(10) {
 			c.clock = c.clock.Add(time.Duration(r.IntN(900)) * time.Millisecond)
-			switch n := r.IntN(12); {
+			switch n := r.IntN(13); {
 			case n < 4:
 				d := []int{r.IntN(12), r.IntN(60), r.IntN(400)}[r.IntN(3)]
 				do(fmt.Sprint("tick ", d))
@@ -250,9 +382,13 @@ func TestB34SplittingGenerated(t *testing.T) {
 			case n < 11:
 				do("space")
 				c.keys(" ")
-				if c.state == Paused {
-					c.clock = c.clock.Add(time.Duration(r.IntN(100000)) * time.Millisecond)
+				if c.state == Paused { // up to an hour, often under 5 minutes
+					c.clock = c.clock.Add(time.Duration(r.IntN([]int{100, 400, 3600}[r.IntN(3)]*1000)) * time.Millisecond)
 				}
+			case n == 11: // the computer sleeps
+				d := time.Duration(r.IntN([]int{400, 3600}[r.IntN(2)]*1000)) * time.Millisecond
+				do(fmt.Sprint("sleep ", d))
+				c.clock = c.clock.Add(d)
 			case r.IntN(16) == 0: // long enough to be asked, and maybe to miss it
 				do("tick 900, idle, tick 700, maybe y")
 				c.tick(900).idle().tick([]int{0, 700}[r.IntN(2)])
@@ -277,7 +413,7 @@ func TestB34SplittingGenerated(t *testing.T) {
 		}
 		last, elapsed, confirmed := c.habit.ID, c.elapsed, c.lastAnswer
 		missed, late := c.missed, c.stoppedLate()
-		counted := append([]int(nil), c.counted...)
+		counted, at := append([]int(nil), c.counted...), append([]time.Time(nil), c.at...)
 		c.keys("s")
 		chosen, way := elapsed, "y"
 		switch r.IntN(4) {
@@ -303,27 +439,47 @@ func TestB34SplittingGenerated(t *testing.T) {
 		if len(c.f.sessions) > 1 {
 			split++
 		}
-		for len(counted) < chosen {
+		ran := len(counted)
+		for len(counted) < chosen { // a longer time typed follows the last second
 			counted = append(counted, last)
+			at = append(at, at[len(at)-1].Add(time.Second))
 		}
-		if msg := wrongSplit(c.f, counted[:chosen], planned); msg != "" {
+		for i := 1; i < chosen; i++ {
+			if longBreakBefore(at, i) {
+				breaks++
+				break
+			}
+		}
+		msg := wrongSplit(c.f, counted[:chosen], at[:chosen], planned)
+		if msg == "" && chosen <= ran {
+			msg = outside(c.f, at[:chosen])
+		}
+		if msg != "" {
 			t.Fatalf("seed %d run %d (%s, save %q with %d): %s\nsaved %+v of %v",
 				seed, run, strings.Join(log, ", "), way, chosen, msg, c.f.sessions, c.f.habits)
 		}
 	}
-	t.Logf("seed %d, saved with %v, %d runs split", seed, ways, split)
-	if ways["p"] == 0 || ways["c"] == 0 || ways["e"] == 0 || split < 1000 {
+	t.Logf("seed %d, saved with %v, %d runs split, %d with a long break", seed, ways, split, breaks)
+	if ways["p"] == 0 || ways["c"] == 0 || ways["e"] == 0 || split < 1000 || breaks < 500 {
 		t.Errorf("the generator does not reach every way of saving")
 	}
 }
 
+// longBreakBefore reports whether 5 minutes or more lie between counted second
+// i-1 and i, each a second long and ending at its time in at.
+func longBreakBefore(at []time.Time, i int) bool {
+	return at[i].Sub(at[i-1])-time.Second >= 5*time.Minute
+}
+
 // wrongSplit says what is wrong with the saved sessions of a run whose counted
-// seconds, cut or filled to the chosen length, were on these subjects.
-func wrongSplit(f *fakeClient, counted []int, planned int) string {
+// seconds, cut or filled to the chosen length, were on these subjects and ended
+// at these times.
+func wrongSplit(f *fakeClient, counted []int, at []time.Time, planned int) string {
+	// A stretch is on one subject, without a long break.
 	type stretch struct{ habit, seconds int }
 	var runs []stretch
-	for _, h := range counted {
-		if n := len(runs); n > 0 && runs[n-1].habit == h {
+	for i, h := range counted {
+		if n := len(runs); n > 0 && runs[n-1].habit == h && !longBreakBefore(at, i) {
 			runs[n-1].seconds++
 		} else {
 			runs = append(runs, stretch{h, 1})
@@ -355,14 +511,22 @@ func wrongSplit(f *fakeClient, counted []int, planned int) string {
 			return fmt.Sprintf("session %d is under 10 s", i)
 		case !seen[h]:
 			return fmt.Sprintf("session %d is on a subject that got no second", i)
-		case i > 0 && f.habits[i-1] == h:
-			return fmt.Sprintf("sessions %d and %d share a subject", i-1, i)
 		case i > 0:
-			// The server keeps whole seconds.
+			// The server keeps whole seconds. A short stretch joined across a
+			// long pause may reach under 10 s past it.
 			prev := f.sessions[i-1]
 			end := prev.start.Truncate(time.Second).Add(length(prev.actual))
-			if at := s.start.Truncate(time.Second); !s.start.After(prev.start) || at.Before(end) {
-				return fmt.Sprintf("session %d starts %v, session %d ends %v", i, at, i-1, end)
+			slack := time.Duration(0)
+			if !allLong {
+				slack = 9 * time.Second
+			}
+			start := s.start.Truncate(time.Second)
+			if !s.start.After(prev.start) || end.Sub(start) > slack {
+				return fmt.Sprintf("session %d starts %v, session %d ends %v", i, start, i-1, end)
+			}
+			// Neighbours on one subject lie 5 minutes or more apart.
+			if f.habits[i-1] == h && s.start.Sub(prev.start.Add(length(prev.actual))) < 5*time.Minute {
+				return fmt.Sprintf("sessions %d and %d share a subject", i-1, i)
 			}
 		}
 	}
@@ -378,16 +542,59 @@ func wrongSplit(f *fakeClient, counted []int, planned int) string {
 		}
 	}
 	if allLong {
-		if len(f.sessions) != len(runs) {
-			return fmt.Sprintf("want %v", runs)
-		}
-		for i, s := range runs {
-			if f.habits[i] != s.habit || f.sessions[i].actual != s.seconds {
-				return fmt.Sprintf("want %v", runs)
+		// Each stretch is made of whole sessions of its subject.
+		i := 0
+		for _, r := range runs {
+			for left := r.seconds; left > 0; i++ {
+				if i == len(f.sessions) || f.habits[i] != r.habit || f.sessions[i].actual > left {
+					return fmt.Sprintf("want %v", runs)
+				}
+				left -= f.sessions[i].actual
 			}
 		}
 	}
 	return ""
+}
+
+// outside says which session lies outside the time the timer ran by more than
+// its short pauses and the stretches under 10 s joined to it: one on each side,
+// each across a long break, makes under 20 s.
+func outside(f *fakeClient, at []time.Time) string {
+	for i, s := range f.sessions {
+		end := s.start.Add(length(s.actual))
+		var ran, short time.Duration
+		last := noon // the run began here
+		for _, to := range at {
+			from := to.Add(-time.Second)
+			if d := minTime(to, end).Sub(maxTime(from, s.start)); d > 0 {
+				ran += d
+			}
+			if from.Sub(last) < 5*time.Minute {
+				if d := minTime(from, end).Sub(maxTime(last, s.start)); d > 0 {
+					short += d
+				}
+			}
+			last = to
+		}
+		if out := length(s.actual) - ran - short; out >= 20*time.Second {
+			return fmt.Sprintf("session %d (%v, %d s) lies %v outside the time the timer ran", i, s.start.Format("15:04:05"), s.actual, out)
+		}
+	}
+	return ""
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
 }
 
 // B33: killed after a switch, the split is what is offered and saved.

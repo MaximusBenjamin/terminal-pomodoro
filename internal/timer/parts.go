@@ -9,14 +9,18 @@ import (
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 )
 
-// A run is split where its subject changes, and each part is saved as a session
-// of its own.
+// A run is split where its subject changes and after a long break, and each part
+// is saved as a session of its own.
 
 // timeNow is the clock of the count; tests move it.
 var timeNow = time.Now
 
 // minPart is the shortest part that is saved by itself, in seconds.
 const minPart = 10
+
+// longBreak is a pause, or a sleep of the computer, after which the run goes on
+// as a new session: what is stored is then when the timer really ran.
+const longBreak = 5 * time.Minute
 
 // part is the stretch of a run on one subject: from the counted second from,
 // which is counted from start. The first part has no start of its own: it
@@ -47,10 +51,18 @@ func (m *Model) switchPart() {
 	m.parts = append(slices.Clip(kept), part{m.habit, m.elapsed, m.secondStart})
 }
 
+// apart reports whether a long break or more lies between a's counted seconds
+// and the start of b. Clock times: the monotonic reading can stand still while
+// the computer sleeps.
+func apart(a, b api.NewSession) bool {
+	end := a.Start.Round(0).Add(time.Duration(a.ActualSeconds) * time.Second)
+	return b.Start.Round(0).Sub(end) >= longBreak
+}
+
 // split is the sessions of the run saved with this length. The parts are filled
 // from the first on, and the last also takes what was not counted. A part under
 // 10 seconds joins the next one, the last one the one before it, and neighbours
-// on one subject are one.
+// on one subject are one unless a long break lies between them.
 func (m Model) split(seconds int) []api.NewSession {
 	// What each part gets; one that gets nothing has no say.
 	parts := m.runParts()
@@ -71,11 +83,15 @@ func (m Model) split(seconds int) []api.NewSession {
 	var short api.NewSession // too short so far: it joins the next part
 	for i, s := range filled {
 		if short.ActualSeconds > 0 {
-			s.ActualSeconds, s.Start = s.ActualSeconds+short.ActualSeconds, short.Start
+			// Across a long break the start of the longer of the two is kept.
+			if !apart(short, s) || s.ActualSeconds <= short.ActualSeconds {
+				s.Start = short.Start
+			}
+			s.ActualSeconds += short.ActualSeconds
 			short = api.NewSession{}
 		}
 		switch last := len(sessions) - 1; {
-		case last >= 0 && sessions[last].HabitID == s.HabitID:
+		case last >= 0 && sessions[last].HabitID == s.HabitID && !apart(sessions[last], s):
 			sessions[last].ActualSeconds += s.ActualSeconds
 		case s.ActualSeconds < minPart && i+1 < len(filled):
 			short = s

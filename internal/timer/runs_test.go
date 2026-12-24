@@ -54,8 +54,9 @@ func home(t *testing.T) {
 }
 
 // killed runs keys in another window and kills it. A key is pressed, "70s" is
-// time passing, "idle" is an hour without keyboard or mouse, and "window" opens
-// one more window beside the others, which die with it.
+// time passing, "idle" is an hour without keyboard or mouse, "later" is an hour
+// passing on the clock, and "window" opens one more window beside the others,
+// which die with it.
 func killed(t *testing.T, keys ...string) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestKilledWindow$")
@@ -72,12 +73,17 @@ func TestKilledWindow(t *testing.T) {
 		return
 	}
 	m, _ := open(t)
-	var others []Model // kept, so that their locks are too
+	var others []Model                   // kept, so that their locks are too
+	if strings.Contains(keys, "later") { // the clock is an hour behind until then
+		timeNow = func() time.Time { return time.Now().Add(-time.Hour) }
+	}
 	for _, k := range strings.Split(keys, ",") {
 		if d, err := time.ParseDuration(k); err == nil {
 			m = run(m, d)
 		} else if k == "idle" {
 			m = away(m)
+		} else if k == "later" {
+			timeNow = time.Now
 		} else if k == "window" {
 			others = append(others, m)
 			m, _ = open(t)
@@ -147,6 +153,23 @@ func TestB29KilledRunIsOfferedOnce(t *testing.T) {
 				t.Errorf("offered again after y")
 			}
 		})
+	}
+}
+
+// B48: killed after the start that followed a long pause, the run is offered and
+// saved with both parts.
+func TestB48KilledAfterALongPause(t *testing.T) {
+	home(t)
+	killed(t, " ", "70s", " ", "later", " ", "40s")
+	m, c := open(t)
+	offered(t, m, 110)
+	if !strings.Contains(m.View(), "Maths 1:10 · Maths 0:40") {
+		t.Errorf("no split:\n%s", m.View())
+	}
+	m = press(m, "y")
+	all := sessionsOf(t, c)
+	if m.state != Idle || len(all) != 2 || all[0].ActualSecs+all[1].ActualSecs != 110 {
+		t.Fatalf("state %v, %q, saved %+v", m.state, m.lastErr, all)
 	}
 }
 

@@ -92,6 +92,7 @@ func (m Model) resume() (Model, tea.Cmd) {
 // leaving the timer paused.
 func (m Model) dropUnconfirmed() Model {
 	m.elapsed = m.lastAnswer
+	m.countedAt = time.Time{} // over 5 minutes are dropped: a long break
 	m.missed = false
 	// The parts begun in that time go with it; the current subject stays.
 	n := len(m.parts)

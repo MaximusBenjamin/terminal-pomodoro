@@ -54,6 +54,8 @@ type Model struct {
 	// computer's clock changes nothing.
 	secondStart time.Time
 	spent       time.Duration
+	// countedAt is when the last counted second ended, by the clock.
+	countedAt time.Time
 
 	// "Still studying?" check (see checkin.go)
 	lastAnswer int  // elapsed when the user last showed they were there
@@ -353,6 +355,7 @@ func (m Model) handleStartPause() (Model, tea.Cmd) {
 		m.parts = []part{{habit: m.habit}}
 		m.tickCount = 0
 		m.secondStart, m.spent = timeNow(), 0 // not now: Local drops the monotonic reading
+		m.countedAt = now.Round(0)
 		m.segmentStart = now
 		m.segmentBaseElapsed = 0
 		m.remote = nil // a local run takes over the display from any mirrored one
@@ -392,7 +395,17 @@ func (m Model) handleTick() (Model, tea.Cmd) {
 		return m, nil
 	}
 
-	m.secondStart = timeNow()
+	now := timeNow()
+	// A long pause, or a sleep of the computer, lies before this second. Clock
+	// times: the monotonic reading can stand still during sleep.
+	if now.Round(0).Sub(m.countedAt)-time.Second >= longBreak {
+		m.secondStart = now.Add(-time.Second)
+		if m.elapsed == 0 {
+			m.startedAt = m.secondStart // nothing before the break to keep
+		}
+		m.switchPart()
+	}
+	m.secondStart, m.countedAt = now, now.Round(0)
 	m.elapsed++
 	m.tickCount++
 	cmds := []tea.Cmd{}
