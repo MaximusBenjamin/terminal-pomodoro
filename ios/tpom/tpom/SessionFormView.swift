@@ -1,4 +1,5 @@
 import SwiftUI
+import Supabase
 
 struct SessionFormView: View {
     var dataService: DataService
@@ -12,6 +13,12 @@ struct SessionFormView: View {
     @State private var durationHours: Int = 0
     @State private var durationMinutes: Int = 25
     @State private var isSaving = false
+    @State private var saveError: String?
+    @State private var unanswered = false // a try got no answer and may have arrived
+    // What the form showed for the session being edited.
+    @State private var shownHours = 0
+    @State private var shownMinutes = 0
+    @State private var shownStart: Date?
 
     private var isEditing: Bool { editing != nil }
 
@@ -70,7 +77,7 @@ struct SessionFormView: View {
                     Stepper(
                         "Hours: \(durationHours)",
                         value: $durationHours,
-                        in: 0...12
+                        in: 0...max(2, shownHours)
                     )
                     .foregroundStyle(Theme.fg)
 
@@ -95,6 +102,14 @@ struct SessionFormView: View {
                         .foregroundStyle(Theme.muted)
                 }
                 .listRowBackground(Theme.border.opacity(0.2))
+
+                if let message = lengthError ?? saveError {
+                    Section {
+                        Text(message)
+                            .foregroundStyle(Theme.overtime)
+                    }
+                    .listRowBackground(Theme.border.opacity(0.2))
+                }
             }
             .scrollContentBackground(.hidden)
             .background(Theme.bg)
@@ -114,7 +129,7 @@ struct SessionFormView: View {
                     }
                     .fontWeight(.semibold)
                     .foregroundStyle(Theme.accent)
-                    .disabled(isSaving || selectedHabitId == 0)
+                    .disabled(isSaving || selectedHabitId == 0 || lengthError != nil)
                 }
             }
             .onAppear {
@@ -133,6 +148,23 @@ struct SessionFormView: View {
         } else {
             return "\(totalMinutes)m"
         }
+    }
+
+    /// The length to store. Untouched steppers keep the exact length of the
+    /// edited session, which they show only roughly.
+    private var actualSeconds: Int {
+        if let editing, durationHours == shownHours, durationMinutes == shownMinutes {
+            return editing.session.actualSeconds
+        }
+        return durationHours * 3600 + durationMinutes * 60
+    }
+
+    /// At most 2 hours, except an older session whose length is not changed.
+    private var lengthError: String? {
+        if actualSeconds == editing?.session.actualSeconds || (1...maxSessionSeconds).contains(actualSeconds) {
+            return nil
+        }
+        return "A session lasts 1 second to 2 hours. Enter longer study as separate sessions."
     }
 
     // MARK: - Prefill
@@ -163,14 +195,52 @@ struct SessionFormView: View {
         } else {
             durationMinutes = durationMinutes - remainder
         }
+        shownHours = durationHours
+        shownMinutes = durationMinutes
+        shownStart = combinedStart
     }
 
     // MARK: - Save
 
     private func save() {
+        guard !isSaving else { return }
         isSaving = true
+        saveError = nil
 
-        // Combine sessionDate (date portion) with startTime (time portion)
+        let finalDate = combinedStart
+        let plannedMinutes = durationHours * 60 + durationMinutes
+
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        // An untouched date and time keep the stored start, seconds and all.
+        var startTimeString = formatter.string(from: finalDate)
+        if let editing, finalDate == shownStart {
+            startTimeString = editing.session.startTime
+        }
+
+        let newSession = NewSession(
+            habitId: selectedHabitId,
+            plannedMinutes: plannedMinutes,
+            actualSeconds: actualSeconds,
+            overtimeSeconds: 0,
+            completed: true,
+            startTime: startTimeString
+        )
+
+        Task {
+            do {
+                try await dataService.saveForm(newSession, editing: editing?.session, unanswered: unanswered)
+                dismiss()
+            } catch {
+                if !(error is Refusal || error is PostgrestError) { unanswered = true }
+                saveError = error.localizedDescription
+                isSaving = false
+            }
+        }
+    }
+
+    /// sessionDate's day with startTime's hour and minute.
+    private var combinedStart: Date {
         let calendar = Calendar.current
         let dateComponents = calendar.dateComponents([.year, .month, .day], from: sessionDate)
         let timeComponents = calendar.dateComponents([.hour, .minute], from: startTime)
@@ -183,32 +253,7 @@ struct SessionFormView: View {
         combined.minute = timeComponents.minute
         combined.second = 0
 
-        let finalDate = calendar.date(from: combined) ?? Date()
-
-        let actualSeconds = durationHours * 3600 + durationMinutes * 60
-        let plannedMinutes = durationHours * 60 + durationMinutes
-
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        let startTimeString = formatter.string(from: finalDate)
-
-        let newSession = NewSession(
-            habitId: selectedHabitId,
-            plannedMinutes: plannedMinutes,
-            actualSeconds: actualSeconds,
-            overtimeSeconds: 0,
-            completed: true,
-            startTime: startTimeString
-        )
-
-        Task {
-            if let editing {
-                await dataService.updateSession(id: editing.session.id, session: newSession)
-            } else {
-                await dataService.createSession(newSession)
-            }
-            dismiss()
-        }
+        return calendar.date(from: combined) ?? Date()
     }
 
     // MARK: - Helpers

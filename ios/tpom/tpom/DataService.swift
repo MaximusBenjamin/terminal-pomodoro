@@ -267,15 +267,98 @@ class DataService {
 
     // MARK: - Sessions
 
-    func createSession(_ session: NewSession) async {
-        do {
-            try await supabase.from("sessions")
-                .insert(session)
-                .execute()
-            await fetchSessions()
-            writeWidgetSnapshot()
-        } catch {
-            self.error = friendlyError(error)
+    /// Stores what is still free of a finished run, in one request, and returns
+    /// what to say about time that was taken. When it throws, the caller keeps
+    /// the run and may try again: nothing is then stored twice.
+    func save(_ run: inout FinishedRun) async throws -> [String] {
+        for attempt in 1... {
+            do {
+                let stored = try await storedSessions(
+                    from: run.parts.map(\.whole.start).min()!,
+                    to: run.parts.map(\.whole.end).max()!)
+                var rows: [NewSession] = []
+                for i in run.parts.indices {
+                    let fitted = fit(run.parts[i].pieces, into: stored)
+                    run.parts[i].pieces = fitted.pieces
+                    run.parts[i].others += fitted.clashes
+                    rows += fitted.new.map { piece in
+                        NewSession(habitId: piece.habitId, plannedMinutes: run.plannedMinutes,
+                                   actualSeconds: piece.seconds, overtimeSeconds: piece.overtime,
+                                   completed: run.completed, startTime: iso(piece.start))
+                    }
+                }
+                if !rows.isEmpty {
+                    try await supabase.from("sessions").insert(rows).execute()
+                }
+                break
+            } catch let error as PostgrestError where error.hint == "tpom_overlap" && attempt == 1 {
+                // Another device saved in between: look again, once.
+            }
+        }
+        await fetchSessions()
+        writeWidgetSnapshot()
+        return run.parts.filter { !$0.others.isEmpty }.map { part in
+            cutMessage(part.whole, saved: part.pieces.reduce(0) { $0 + $1.seconds }, others: part.others)
+        }
+    }
+
+    /// Stores what the session form holds: as typed, or not at all.
+    /// `unanswered` says that an earlier try may have arrived.
+    func saveForm(_ session: NewSession, editing: Session?, unanswered: Bool) async throws {
+        guard let start = parseDate(session.startTime) else { return }
+        let typed = TimeSpan(start: start, seconds: session.actualSeconds, habitId: session.habitId)
+        // A change that takes no new time is always allowed; apps drop
+        // fractions of a second, hence the second of room.
+        var inside = false
+        if let editing, let old = parseDate(editing.startTime) {
+            inside = typed.start >= old.addingTimeInterval(-1)
+                && typed.end <= old.addingTimeInterval(Double(editing.actualSeconds) + 1)
+        }
+        for attempt in 1... {
+            if !inside {
+                let others = try await storedSessions(from: typed.start, to: typed.end, except: editing?.id)
+                if unanswered && editing == nil && others.contains(where: { isSame($0, typed) }) { break }
+                if let other = others.first(where: { overlaps(typed, $0) }) {
+                    throw Refusal(errorDescription: overlapMessage(other, editing: editing != nil))
+                }
+            }
+            do {
+                if let editing {
+                    try await supabase.from("sessions").update(session).eq("id", value: editing.id).execute()
+                } else {
+                    try await supabase.from("sessions").insert(session).execute()
+                }
+                break
+            } catch let error as PostgrestError where error.hint == "tpom_overlap" && attempt == 1 {
+                // Another device saved in between: look again, to name its session.
+            }
+        }
+        await fetchSessions()
+        writeWidgetSnapshot()
+    }
+
+    /// The sessions that may share time with the span between from and to, by
+    /// start. An older session may be 16 hours long.
+    private func storedSessions(from: Date, to: Date, except id: Int? = nil) async throws -> [TimeSpan] {
+        struct Row: Decodable {
+            struct Habit: Decodable { let name: String }
+            let id: Int
+            let habit_id: Int
+            let start_time: String
+            let actual_seconds: Int
+            let habits: Habit?
+        }
+        let rows: [Row] = try await supabase.from("sessions")
+            .select("id, habit_id, start_time, actual_seconds, habits(name)")
+            .gte("start_time", value: iso(from.addingTimeInterval(-16 * 3600)))
+            .lt("start_time", value: iso(to))
+            .order("start_time")
+            .execute()
+            .value
+        return rows.compactMap { row in
+            guard row.id != id, let start = parseDate(row.start_time) else { return nil }
+            return TimeSpan(start: start, seconds: row.actual_seconds, habitId: row.habit_id,
+                            name: row.habits?.name ?? "Unknown")
         }
     }
 
@@ -283,19 +366,6 @@ class DataService {
         do {
             try await supabase.from("sessions")
                 .delete()
-                .eq("id", value: id)
-                .execute()
-            await fetchSessions()
-            writeWidgetSnapshot()
-        } catch {
-            self.error = friendlyError(error)
-        }
-    }
-
-    func updateSession(id: Int, session: NewSession) async {
-        do {
-            try await supabase.from("sessions")
-                .update(session)
                 .eq("id", value: id)
                 .execute()
             await fetchSessions()
@@ -703,6 +773,26 @@ class DataService {
         f.formatOptions = [.withInternetDateTime]
         return f.date(from: str)
     }
+}
+
+// MARK: - Saving sessions
+
+/// A finished run of the timer on its way to the server.
+struct FinishedRun {
+    struct Part {
+        let whole: TimeSpan       // as it was counted
+        var pieces: [TimeSpan]    // what of it is, or is to be, stored
+        var others: [TimeSpan] = [] // the sessions that had the rest
+    }
+
+    let plannedMinutes: Int
+    let completed: Bool
+    var parts: [Part]
+}
+
+/// Why a typed session was not stored.
+struct Refusal: LocalizedError {
+    let errorDescription: String?
 }
 
 // MARK: - Calendar helpers
