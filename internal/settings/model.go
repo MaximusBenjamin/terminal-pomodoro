@@ -22,8 +22,12 @@ type Model struct {
 	client   *api.Client
 	settings Settings
 	habits   []common.Habit
-	cursor   int
-	lastErr  string
+	// loaded is set once the subjects have been read, and problem while the
+	// last read of them failed.
+	loaded  bool
+	problem string
+	cursor  int
+	lastErr string
 	// streakMin is the minutes a day needs to count for the streak (0 = any
 	// session); profileOK is false until it has been read from Supabase, so a
 	// key press never overwrites the stored value with the zero default.
@@ -46,7 +50,7 @@ func (m *Model) SetNotice(text string) { m.notice = text }
 // New creates a new settings model, loading from local cache first.
 func New(c *api.Client) Model {
 	s, _ := Load()
-	return Model{client: c, settings: s}
+	return Model{client: c, settings: s, habits: c.CachedHabits()}
 }
 
 // Init loads the leeway and profile from Supabase on startup. The subject
@@ -86,9 +90,11 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		m.profileOK = true
 
 	case common.HabitsLoadedMsg:
+		m.problem = api.LoadProblem(msg.Err)
 		if msg.Err != nil {
 			break
 		}
+		m.loaded = true
 		id := 0
 		if m.cursor < len(m.habits) {
 			id = m.habits[m.cursor].ID
@@ -275,6 +281,9 @@ func (m Model) View() string {
 	hints := helpEntry("-/+", "leeway") + "  " + key.Render("[")+"/"+key.Render("]") + " " + common.HelpDescStyle.Render("day minimum") + "  " +
 		helpEntry("j/k", "select subject") + "  " + helpEntry("space", "toggle")
 	bottom := []string{"", indent.Render(hints)}
+	if m.problem != "" && len(m.habits) > 0 {
+		bottom = append([]string{"", muted.Render("  " + m.problem)}, bottom...)
+	}
 	if m.lastErr != "" {
 		bottom = append([]string{"", common.OvertimeStyle.Render("  ⚠ " + m.lastErr)}, bottom...)
 	}
@@ -307,7 +316,14 @@ func (m Model) View() string {
 
 	room := max(need, budget-lipgloss.Height(strings.Join(lines, "\n"))-lipgloss.Height(strings.Join(bottom, "\n")))
 	if len(m.habits) == 0 {
-		lines = append(lines, muted.Render("  No subjects."))
+		text := "No subjects."
+		switch {
+		case m.problem != "":
+			text = m.problem
+		case !m.loaded:
+			text = "Loading…"
+		}
+		lines = append(lines, muted.Render("  "+text))
 	} else {
 		first, last := 0, len(m.habits)
 		if last > room {

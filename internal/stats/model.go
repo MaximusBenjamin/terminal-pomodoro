@@ -1,6 +1,7 @@
 package stats
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"strings"
@@ -22,6 +23,7 @@ type dataLoadedMsg struct {
 	minMinutes int
 	joined     time.Time
 	loadErr    string
+	at         time.Time // when the load began
 }
 
 // Model is the Stats tab: your own profile, laid out like everyone's
@@ -39,9 +41,10 @@ type Model struct {
 	height     int
 	loaded     bool
 	loadErr    string
-	scroll     int  // first body line shown
-	allShown   bool // the by-subject card is open to every subject
-	weekOffset int  // 0 = this week, -1 = last week, etc.
+	readAt     time.Time // when the load now on screen began
+	scroll     int       // first body line shown
+	allShown   bool      // the by-subject card is open to every subject
+	weekOffset int       // 0 = this week, -1 = last week, etc.
 }
 
 // New creates a new stats model.
@@ -75,10 +78,17 @@ func (m *Model) rebuild() {
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case dataLoadedMsg:
-		// A failed reload keeps the page, with a warning.
+		// A failed reload keeps the page, with a line saying why. One that began
+		// before the page on screen says nothing about now.
+		if msg.loadErr != "" && msg.at.Before(m.readAt) {
+			break
+		}
 		m.loadErr = msg.loadErr
 		if msg.loadErr == "" {
 			m.loaded = true
+			if msg.at.After(m.readAt) {
+				m.readAt = msg.at
+			}
 			m.sessions, m.habits, m.name, m.minMinutes = msg.sessions, msg.habits, msg.name, msg.minMinutes
 			if !msg.joined.IsZero() {
 				m.joined = msg.joined
@@ -121,11 +131,8 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 // View renders the stats view.
 func (m Model) View() string {
 	if !m.loaded {
-		text := common.MutedStyle.Render("Loading stats...")
-		if m.loadErr != "" {
-			text = common.OvertimeStyle.Render("⚠ " + m.loadErr)
-		}
-		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, text)
+		text := cmp.Or(m.loadErr, "Loading…")
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, common.MutedStyle.Render(text))
 	}
 	out, _ := m.render()
 	return out
@@ -167,7 +174,7 @@ func (m Model) render() (string, int) {
 			foot = foot[1:]
 		}
 		if m.loadErr != "" {
-			foot = []string{common.OvertimeStyle.Render("⚠ Could not refresh stats"), keys}
+			foot = []string{common.MutedStyle.Render(m.loadErr), keys}
 		}
 		return head, foot
 	}
@@ -512,17 +519,18 @@ func habitLess(a, b string) bool {
 func (m Model) loadData() tea.Cmd {
 	needJoined := m.joined.IsZero()
 	return func() tea.Msg {
-		var d dataLoadedMsg
+		d := dataLoadedMsg{at: time.Now()}
 		var err error
+		if d.sessions, err = m.client.AllSessionsWithHabits(); err == nil {
+			d.habits, err = m.client.ListHabits()
+		}
+		if err != nil {
+			d.loadErr = api.LoadProblem(err)
+			return d
+		}
 		if needJoined {
 			d.joined, _ = m.client.JoinedAt()
 		}
-		d.sessions, err = m.client.AllSessionsWithHabits()
-		if err != nil {
-			d.loadErr = "Failed to load stats"
-			return d
-		}
-		d.habits, _ = m.client.ListHabits()
 		// The streak minimum and your name come from your settings; leeway
 		// from the settings tab, which may be newer.
 		if p, err := m.client.GetProfile(); err == nil {

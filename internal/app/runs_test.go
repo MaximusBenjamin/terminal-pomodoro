@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -44,6 +45,11 @@ func (s *liveServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if r.Method != "GET" {
+		// The row filter is obeyed: a write meant for a terminal's row leaves a
+		// phone's alone.
+		if want := r.URL.Query().Get("source"); want != "" && want != "eq."+fmt.Sprint(s.row["source"]) {
+			return
+		}
 		if s.row == nil {
 			s.row = map[string]interface{}{}
 		}

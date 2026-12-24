@@ -333,17 +333,17 @@ func TestB17FailedLoadIsNotAnEmptyDay(t *testing.T) {
 	check := func(when string, m Model) {
 		t.Helper()
 		v := m.View()
-		if !strings.Contains(v, "⚠ Failed to load todos") || strings.Contains(v, "No todos") || strings.Contains(v, "Loading…") {
+		if !strings.Contains(v, "Could not load: ") || strings.Contains(v, "No todos") || strings.Contains(v, "Loading…") {
 			t.Errorf("%s:\n%s", when, v)
 		}
 	}
 
 	s.fail(true, false)
-	m := New(c)
+	m := reload(New(c))
 	check("first load", m)
 
 	m, cmd := press(m, "left")
-	if v := m.View(); strings.Contains(v, "⚠") || !strings.Contains(v, "Loading…") {
+	if v := m.View(); strings.Contains(v, "Could not load") || !strings.Contains(v, "Loading…") {
 		t.Errorf("the old day's warning stays on the new day:\n%s", v)
 	}
 	m = deliver(m, cmd)
@@ -351,14 +351,14 @@ func TestB17FailedLoadIsNotAnEmptyDay(t *testing.T) {
 
 	s.fail(false, false)
 	m = reload(m)
-	if len(shown(m)) != 2 || strings.Contains(m.View(), "⚠") {
+	if len(shown(m)) != 2 || strings.Contains(m.View(), "Could not load") {
 		t.Errorf("after the server is back:\n%s", m.View())
 	}
 
 	// A failed reload of the day on screen keeps its list.
 	s.fail(true, false)
 	m = reload(m)
-	if len(shown(m)) != 2 || !strings.Contains(m.View(), "⚠ Failed to load todos") {
+	if len(shown(m)) != 2 || !strings.Contains(m.View(), "Could not load: ") {
 		t.Errorf("a failed reload:\n%s", m.View())
 	}
 }
@@ -378,7 +378,7 @@ func TestB17FailedChange(t *testing.T) {
 	}
 	for _, change := range changes {
 		s.fail(false, false)
-		m := New(c)
+		m := reload(New(c))
 		var cmd tea.Cmd
 		for _, key := range change.keys {
 			m, cmd = press(m, key)
@@ -392,7 +392,7 @@ func TestB17FailedChange(t *testing.T) {
 
 	// The failure of a change made on another day is not about this one.
 	s.fail(false, false)
-	m := New(c)
+	m := reload(New(c))
 	m, toggle := press(m, " ")
 	m, yesterday := press(m, "left")
 	m = deliver(m, yesterday)
@@ -408,7 +408,7 @@ func TestB18DeleteQuestionStaysWithItsTodo(t *testing.T) {
 	s, c := newClient(t)
 	s.add(0, "Write essay", 10)
 	s.add(0, "Read", 20)
-	m := New(c)
+	m := reload(New(c))
 	m, _ = press(m, "d")
 
 	s.add(0, "Added on the phone", 1) // sorts above the one asked about
@@ -427,7 +427,7 @@ func TestB18DeletedElsewhereFirst(t *testing.T) {
 	s, c := newClient(t)
 	essay := s.add(0, "Write essay", 10)
 	s.add(0, "Read", 20)
-	m := New(c)
+	m := reload(New(c))
 	m, _ = press(m, "d")
 
 	s.remove(essay)
@@ -447,7 +447,7 @@ func TestB18CursorStaysOnItsTodo(t *testing.T) {
 	s.add(0, "Write essay", 10)
 	read := s.add(0, "Read", 20)
 	s.add(0, "Run", 30)
-	m := New(c)
+	m := reload(New(c))
 	m, _ = press(m, "j")
 
 	selected := func(m Model) string {
@@ -490,7 +490,7 @@ func TestB18RandomReloadsDuringTheQuestion(t *testing.T) {
 		for i := rng.Intn(5) + 1; i > 0; i-- {
 			add()
 		}
-		m := New(c)
+		m := reload(New(c))
 		for i := rng.Intn(6); i > 0; i-- {
 			m, _ = press(m, "j")
 		}

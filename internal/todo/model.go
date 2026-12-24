@@ -24,14 +24,19 @@ const (
 type todosLoadedMsg struct {
 	day   time.Time // the day the list, or the failed change, belongs to
 	todos []common.Todo
-	err   string // set when a load or change failed; there is then no list
+	err   string // set when a change failed; there is then no list
+	// problem is set when the load failed, and at is when the load began.
+	problem string
+	at      time.Time
 }
 
 // Model is the Bubble Tea sub-model for the todo view.
 type Model struct {
 	client      *api.Client
 	todos       []common.Todo
-	loaded      bool // todos holds the list of viewingDate
+	loaded      bool      // todos holds the list of viewingDate
+	problem     string    // why the last load failed, "" when it worked
+	readAt      time.Time // when the load now on screen began
 	cursor      int
 	mode        viewMode
 	input       textinput.Model
@@ -43,8 +48,8 @@ type Model struct {
 	lastErr     string
 }
 
-// New creates a new todo Model. Loads today's todos eagerly so the view has
-// data before Init runs (matches the habits package pattern).
+// New creates a new todo Model. It asks the server nothing: the todos are
+// loading until Init's read answers. Offline use reads its file right away.
 func New(c *api.Client) Model {
 	ti := textinput.New()
 	ti.Placeholder = "e.g. review chapter 3"
@@ -57,8 +62,9 @@ func New(c *api.Client) Model {
 		viewingDate: api.EffectiveDate(time.Now().Local()),
 	}
 
-	first := m.loadTodos().(todosLoadedMsg)
-	m.todos, m.loaded, m.lastErr = first.todos, first.err == "", first.err
+	if c.Offline() {
+		m, _ = m.Update(m.loadTodos())
+	}
 	return m
 }
 
@@ -68,17 +74,15 @@ func (m Model) Init() tea.Cmd {
 }
 
 func (m Model) loadTodos() tea.Msg {
+	at := time.Now()
 	todos, err := m.client.ListTodos(m.viewingDate)
-	if err != nil {
-		return todosLoadedMsg{day: m.viewingDate, err: "Failed to load todos"}
-	}
-	return todosLoadedMsg{day: m.viewingDate, todos: todos}
+	return todosLoadedMsg{day: m.viewingDate, todos: todos, problem: api.LoadProblem(err), at: at}
 }
 
 // showDay switches to another day. Its list is not there until loaded.
 func (m Model) showDay(day time.Time) (Model, tea.Cmd) {
 	m.viewingDate = day
-	m.todos, m.loaded, m.cursor, m.lastErr = nil, false, 0, ""
+	m.todos, m.loaded, m.cursor, m.lastErr, m.problem = nil, false, 0, "", ""
 	return m, m.loadTodos
 }
 
@@ -107,7 +111,17 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			m.lastErr = msg.err
 			return m, nil
 		}
-		m.lastErr = ""
+		if msg.problem != "" {
+			// A load that began before the list on screen says nothing about now.
+			if !msg.at.Before(m.readAt) {
+				m.problem = msg.problem
+			}
+			return m, nil
+		}
+		m.lastErr, m.problem = "", ""
+		if msg.at.After(m.readAt) {
+			m.readAt = msg.at
+		}
 		// Stay on the same todo; when it is gone, on the same line.
 		if m.cursor < len(m.todos) {
 			id := m.todos[m.cursor].ID
@@ -303,11 +317,10 @@ func (m Model) View() string {
 
 	// List.
 	var items []string
-	if !m.loaded {
-		// A failed load shows only the warning below.
-		if m.lastErr == "" {
-			items = []string{common.MutedStyle.Render("  Loading…")}
-		}
+	if len(m.todos) == 0 && m.problem != "" {
+		items = []string{common.MutedStyle.Render("  " + m.problem)}
+	} else if !m.loaded {
+		items = []string{common.MutedStyle.Render("  Loading…")}
 	} else if len(m.todos) == 0 {
 		if m.isToday() {
 			items = []string{common.MutedStyle.Render("  No todos yet. Press [a] to add one.")}
@@ -332,8 +345,15 @@ func (m Model) View() string {
 		}
 	}
 
-	// Everything under the list: input or confirm, warning, keys.
+	// Everything under the list: why it could not be read, input or confirm,
+	// warning, keys.
 	var b strings.Builder
+	if m.problem != "" && len(m.todos) > 0 {
+		b.WriteString("\n")
+		b.WriteString(common.MutedStyle.Render("  " + m.problem))
+		b.WriteString("\n")
+	}
+
 	if m.mode == modeAdd {
 		b.WriteString("\n  ")
 		b.WriteString(common.MutedStyle.Render("New: "))

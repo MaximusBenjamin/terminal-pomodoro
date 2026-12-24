@@ -62,6 +62,13 @@ type HabitsLoadedMsg struct {
 	Err    error
 }
 
+// NoConnection is said when something could not be read from the server.
+const NoConnection = "No connection. Trying again…"
+
+// BackOnlineMsg says that the subjects could be read again after a failure: the
+// app then sends what waits and reads the rest again.
+type BackOnlineMsg struct{}
+
 // LogRefreshMsg triggers a log data reload.
 type LogRefreshMsg struct{}
 

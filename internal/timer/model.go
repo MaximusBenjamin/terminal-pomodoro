@@ -60,10 +60,14 @@ type Model struct {
 	askedFor   int  // seconds the open question has waited
 	missed     bool // a question went unanswered and paused the timer
 
-	habit         common.Habit
-	habits        []common.Habit // all available habits
-	habitIdx      int            // current index in habits slice
-	habitGone     bool           // habit was archived during this run
+	habit     common.Habit
+	habits    []common.Habit // all available habits
+	habitIdx  int            // current index in habits slice
+	habitGone bool           // habit was archived during this run
+	// unread is set until there is a subject list, and problem while the last
+	// read of it failed: both stand in the place of a missing subject.
+	unread        bool
+	problem       string
 	client        sessionClient
 	width, height int
 	progress      progress.Model
@@ -175,6 +179,7 @@ func New(c *api.Client) Model {
 		plannedMinutes: 25,
 		client:         c,
 		progress:       p,
+		unread:         true,
 		live:           &liveQueue{},
 	}
 }
@@ -301,6 +306,7 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 		m.setHabitByID(msg.ID)
 
 	case common.HabitsLoadedMsg:
+		m.problem = api.LoadProblem(msg.Err)
 		if msg.Err == nil {
 			m.SetHabits(msg.Habits)
 		}
@@ -497,7 +503,7 @@ func playBells() tea.Cmd {
 // listed. One that is gone stays until the run and its save question are
 // over, as the hours are its own.
 func (m *Model) SetHabits(habits []common.Habit) {
-	m.habits = habits
+	m.habits, m.unread = habits, false
 	for i, h := range habits {
 		if h.ID == m.habit.ID {
 			m.habitIdx, m.habit, m.habitGone = i, h, false
@@ -509,6 +515,21 @@ func (m *Model) SetHabits(habits []common.Habit) {
 		return
 	}
 	m.firstHabit()
+}
+
+// KeepRecovered saves, without asking, the runs of a minute or more that tpom
+// was closed during; shorter ones are removed. For offline hours that are about
+// to move to an account: an offline run is not offered there. One that cannot
+// be saved keeps its note.
+func (m *Model) KeepRecovered() {
+	for m.Recover(); m.state == Confirming; m.offer() {
+		sessions := m.split(m.elapsed)
+		m.Saving(sessions)
+		if m.client.KeepSessions(sessions) == nil {
+			m.Forget()
+		}
+		m.run, m.state = nil, Idle
+	}
 }
 
 // IsRunning returns true if the timer is actively running or in overtime.
@@ -761,12 +782,17 @@ func (m Model) renderProgress() string {
 }
 
 func (m Model) renderHabit() string {
-	name := m.habit.Name
 	if m.habit.ID == 0 {
-		name = "no subjects yet: add one in Habits"
-		return common.MutedStyle.Render(name)
+		text := "no subjects yet: add one in Habits"
+		switch {
+		case m.problem != "":
+			text = m.problem
+		case m.unread:
+			text = "Loading…"
+		}
+		return common.MutedStyle.Render(text)
 	}
-	return lipgloss.NewStyle().Foreground(lipgloss.Color(m.habit.Color)).Render(name)
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(m.habit.Color)).Render(m.habit.Name)
 }
 
 func (m Model) renderStatus() string {

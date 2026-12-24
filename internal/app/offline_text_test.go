@@ -64,6 +64,9 @@ func newTestApp(t *testing.T) *testApp {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := c.ListHabits(); err != nil { // used once: the subject is known
+		t.Fatal(err)
+	}
 	a.m = New(c)
 	a.send(tea.WindowSizeMsg{Width: 120, Height: 40})
 	return a
@@ -179,5 +182,28 @@ func TestB14TabsAreReadAgainOnlyWhenSomethingWasSent(t *testing.T) {
 		if more := a.board.Load() - board; (more > 0) != c.want {
 			t.Errorf("%+v: %d reads of the board", c.msg, more)
 		}
+	}
+}
+
+// B14 in the Log: the offline line there goes once nothing waits any more.
+func TestB14OfflineLineInTheLogGoesWhenSent(t *testing.T) {
+	a := newTestApp(t)
+	for range 5 { // to the Log
+		a.key("l")
+	}
+	a.wait(500 * time.Millisecond)
+	a.down.Store(true)
+	a.key("a")
+	a.key("1m maths")
+	a.send(tea.KeyMsg{Type: tea.KeyEnter})
+	a.wait(500 * time.Millisecond)
+	if !strings.Contains(a.m.View(), "Offline:") {
+		t.Fatalf("no offline line:\n%s", a.m.View())
+	}
+	a.down.Store(false)
+	a.send(statsPollMsg{})
+	a.wait(500 * time.Millisecond)
+	if strings.Contains(a.m.View(), "Offline:") {
+		t.Errorf("sent, but the line stays:\n%s", a.m.View())
 	}
 }

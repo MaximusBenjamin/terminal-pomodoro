@@ -544,6 +544,12 @@ func TestB8AnswersInAnyOrder(t *testing.T) {
 			s, c := newAccount(t, "sub0", "sub1")
 			// At start only the cached list has to arrive, and there are many runs.
 			a := open(c, 100*time.Millisecond)
+			// The read at the start may take longer than that.
+			first, err := c.ListHabits()
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.send(common.HabitsLoadedMsg{Habits: first})
 
 			var todo []tea.Cmd // started, not yet run
 			var mail []tea.Msg // run, answer not yet delivered

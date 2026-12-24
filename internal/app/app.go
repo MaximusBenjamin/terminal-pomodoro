@@ -152,9 +152,11 @@ func New(c *api.Client) Model {
 	l := logview.New(c)
 	td := todo.New(c)
 
-	// The timer starts on the first subject. Runs tpom was closed during are
-	// taken before the first screen.
-	t.SetHabits(h.Habits())
+	// The timer starts on the first subject known from last time. Runs tpom was
+	// closed during are taken before the first screen.
+	if len(h.Habits()) > 0 {
+		t.SetHabits(h.Habits())
+	}
 	t.Recover()
 
 	return Model{
@@ -359,10 +361,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, cmd)
 		return m, tea.Batch(cmds...)
 
+	case common.BackOnlineMsg:
+		send := func() tea.Msg { return m.client.SendPendingAfter().Msg() }
+		cmds := []tea.Cmd{send, m.board.Refresh(), m.settings.Init()}
+		var cmd tea.Cmd
+		m.stats, cmd = m.stats.Update(common.StatsRefreshMsg{})
+		cmds = append(cmds, cmd)
+		m.log, cmd = m.log.Update(common.LogRefreshMsg{})
+		cmds = append(cmds, cmd)
+		m.todo, cmd = m.todo.Update(common.TodoRefreshMsg{})
+		cmds = append(cmds, cmd)
+		return m, tea.Batch(cmds...)
+
 	case common.PendingMsg:
 		var cmds []tea.Cmd
 		var cmd tea.Cmd
 		m.timer, cmd = m.timer.Update(msg)
+		cmds = append(cmds, cmd)
+		m.log, cmd = m.log.Update(msg)
 		cmds = append(cmds, cmd)
 		for _, r := range msg.Refused {
 			m.AddWarning(r.Text())

@@ -608,15 +608,15 @@ func TestB7FailedReloadKeepsTheSessions(t *testing.T) {
 	a.set(func() { a.failSessions, a.failHabits = true, true })
 	m = reload(m)
 	s := screen(m)
-	if !strings.Contains(s, "Maths") || strings.Contains(s, "No sessions yet") || !strings.Contains(s, "⚠ Failed to load sessions") {
+	if !strings.Contains(s, "Maths") || strings.Contains(s, "No sessions yet") || !strings.Contains(s, "Could not load: ") {
 		t.Fatalf("want the session and a warning:\n%s", s)
 	}
 	m = press(m, "j")
-	if !strings.Contains(screen(m), "⚠ Failed to load sessions") {
+	if !strings.Contains(screen(m), "Could not load: ") {
 		t.Fatalf("a key removed the warning while the list is old:\n%s", screen(m))
 	}
 	a.set(func() { a.failSessions, a.failHabits = false, false })
-	if s := screen(reload(m)); strings.Contains(s, "⚠") {
+	if s := screen(reload(m)); strings.Contains(s, "Could not load") {
 		t.Fatalf("the warning stayed after a good reload:\n%s", s)
 	}
 }
@@ -624,7 +624,7 @@ func TestB7FailedReloadKeepsTheSessions(t *testing.T) {
 func TestB7FirstLoadFails(t *testing.T) {
 	a, c := newFakeAccount(t)
 	a.failSessions = true
-	if s := screen(open(c)); !strings.Contains(s, "⚠ Failed to load sessions") {
+	if s := screen(open(c)); !strings.Contains(s, "Could not load: ") {
 		t.Fatalf("no warning:\n%s", s)
 	}
 }
@@ -638,7 +638,7 @@ func TestB7OnlyTheSubjectsFail(t *testing.T) {
 	a.set(func() { a.failHabits = true })
 	m = reload(m)
 	s := screen(m)
-	if !strings.Contains(s, "Art") || !strings.Contains(s, "⚠ Failed to load habits") {
+	if !strings.Contains(s, "Art") || !strings.Contains(s, "Could not load: ") {
 		t.Fatalf("want the new session and a warning:\n%s", s)
 	}
 	m = press(m, "a")

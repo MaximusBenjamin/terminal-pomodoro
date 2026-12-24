@@ -122,6 +122,9 @@ func TestB35QuitWaitsItsTurn(t *testing.T) {
 				w.Write([]byte("[]"))
 			}
 		})
+		if _, err := client.ListHabits(); err != nil { // used once: the subjects are known
+			t.Fatal(err)
+		}
 		var m tea.Model = app.New(client)
 		for i, key := range keys {
 			next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{key}})
@@ -208,5 +211,69 @@ func TestB42DamagedOfflineFileWhileSignedIn(t *testing.T) {
 	}
 	if _, ok := offlineUnread(errors.New("no network")); ok {
 		t.Error("another error is called a damaged file")
+	}
+}
+
+func sideBySide(cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	go func() {
+		if batch, ok := cmd().(tea.BatchMsg); ok {
+			for _, c := range batch {
+				sideBySide(c)
+			}
+		}
+	}()
+}
+
+// B35: quitting while the last write is being sent and nothing else waits: it
+// has arrived when tpom is gone. And a switch of subject is written.
+func TestB35QuitWaitsForTheWriteBeingSent(t *testing.T) {
+	var mu sync.Mutex
+	var got []string
+	sending := make(chan struct{}, 1)
+	client, out := quitting(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "live_state") && r.Method != "GET":
+			var row struct {
+				State string
+				Habit int `json:"habit_id"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&row)
+			if row.State == "idle" {
+				sending <- struct{}{}
+				time.Sleep(500 * time.Millisecond)
+			}
+			if row.State == "" && row.Habit == 2 {
+				row.State = "switch"
+			}
+			mu.Lock()
+			got = append(got, row.State)
+			mu.Unlock()
+		case strings.HasSuffix(r.URL.Path, "habits"):
+			w.Write([]byte(`[{"id":1,"name":"Maths"},{"id":2,"name":"Art"}]`))
+		default:
+			w.Write([]byte("[]"))
+		}
+	})
+	if _, err := client.ListHabits(); err != nil { // used once: the subjects are known
+		t.Fatal(err)
+	}
+	var m tea.Model = app.New(client)
+	for _, key := range " jsx" {
+		next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{key}})
+		m = next
+		sideBySide(cmd)
+		time.Sleep(50 * time.Millisecond)
+	}
+	<-sending
+	am := m.(app.Model)
+	leave := am.LeaveLive()
+	finishRun(leaving{client, leave}, &am, nil, leave != nil, out, out)
+	mu.Lock()
+	defer mu.Unlock()
+	if s := strings.Join(got, " "); s != "running switch idle" {
+		t.Errorf("arrived %q by the time tpom is gone", s)
 	}
 }

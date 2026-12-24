@@ -45,7 +45,8 @@ type startKey struct {
 type sessionsLoadedMsg struct {
 	sessions []api.SessionWithHabit
 	habits   []common.Habit
-	err      string // what could not be loaded
+	err      string    // why something could not be loaded
+	at       time.Time // when the load began
 	// The list that did not load stays as it was.
 	sessionsFailed, habitsFailed bool
 }
@@ -74,7 +75,9 @@ type Model struct {
 	// not show yet.
 	entered map[startKey]bool
 
-	loadErr  string // set while the last reload failed
+	loadErr  string    // set while the last reload failed
+	loaded   bool      // the sessions have been read
+	readAt   time.Time // when the load now on screen began
 	width    int
 	height   int
 	scroll   int
@@ -91,6 +94,7 @@ func New(c *api.Client) Model {
 		client:  c,
 		input:   ti,
 		entered: map[startKey]bool{},
+		habits:  c.CachedHabits(), // for logging by hand before the server answers
 	}
 }
 
@@ -100,15 +104,16 @@ func (m Model) Init() tea.Cmd {
 }
 
 func (m Model) loadData() tea.Msg {
+	at := time.Now()
 	sessions, err := m.client.ListSessionsWithHabits(100)
 	if err != nil {
-		return sessionsLoadedMsg{err: "Failed to load sessions", sessionsFailed: true, habitsFailed: true}
+		return sessionsLoadedMsg{err: api.LoadProblem(err), at: at, sessionsFailed: true, habitsFailed: true}
 	}
 	habits, err := m.client.ListHabits()
 	if err != nil {
-		return sessionsLoadedMsg{sessions: sessions, err: "Failed to load habits", habitsFailed: true}
+		return sessionsLoadedMsg{sessions: sessions, err: api.LoadProblem(err), at: at, habitsFailed: true}
 	}
-	return sessionsLoadedMsg{sessions: sessions, habits: habits}
+	return sessionsLoadedMsg{sessions: sessions, habits: habits, at: at}
 }
 
 // IsEditing returns true if the log is in add or edit mode.
@@ -120,8 +125,15 @@ func (m Model) IsEditing() bool {
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case sessionsLoadedMsg:
+		if msg.err != "" && msg.at.Before(m.readAt) {
+			return m, nil // a late failure of a load older than the one on screen
+		}
 		m.loadErr = msg.err
+		if msg.err == "" && msg.at.After(m.readAt) {
+			m.readAt = msg.at
+		}
 		if !msg.sessionsFailed {
+			m.loaded = true
 			m.setSessions(msg.sessions)
 		}
 		if !msg.habitsFailed {
@@ -131,6 +143,10 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		return m.done(msg)
 	case common.LogRefreshMsg:
 		return m, m.loadData
+	case common.PendingMsg:
+		if msg.Left == 0 && m.report == offlineText {
+			m.report = ""
+		}
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
@@ -350,15 +366,25 @@ func (m Model) updateConfirmDelete(msg tea.KeyMsg) (Model, tea.Cmd) {
 
 // View renders the log view.
 func (m Model) View() string {
-	// The error line, above the keys in every mode.
+	// The error line, above the keys in every mode. A failed load is quieter:
+	// with nothing to show it stands in the place of the list instead.
 	warning := ""
-	if text := cmp.Or(m.parseErr, m.report, m.loadErr); text != "" {
+	if text := cmp.Or(m.parseErr, m.report); text != "" {
 		warning = common.OvertimeStyle.Render("  ⚠ "+text) + "\n"
+	} else if m.loadErr != "" && (len(m.sessions) > 0 || m.mode != modeNormal) {
+		warning = common.MutedStyle.Render("  "+m.loadErr) + "\n"
 	}
 
 	if len(m.sessions) == 0 && m.mode == modeNormal {
+		empty := "No sessions yet. Press [a] to add one."
+		switch {
+		case m.loadErr != "":
+			empty = m.loadErr
+		case !m.loaded:
+			empty = "Loading…"
+		}
 		content := common.TitleStyle.Render("Log") + "\n\n" +
-			common.MutedStyle.Render("  No sessions yet. Press [a] to add one.") + "\n\n" +
+			common.MutedStyle.Render("  "+empty) + "\n\n" +
 			warning +
 			m.renderHelp()
 

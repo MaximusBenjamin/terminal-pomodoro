@@ -50,6 +50,20 @@ func listServer(t *testing.T, n int, todoText func(int) string) *api.Client {
 	return api.NewClientWithToken("test")
 }
 
+// opened is New with the subjects and todos read, as after Init.
+func opened(t *testing.T, c *api.Client) Model {
+	t.Helper()
+	habits, err := c.ListHabits()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m tea.Model = New(c)
+	m, _ = m.Update(common.HabitsLoadedMsg{Habits: habits})
+	m, cmd := m.Update(common.TodoRefreshMsg{})
+	m, _ = m.Update(cmd())
+	return m.(Model)
+}
+
 func shortTodo(i int) string { return fmt.Sprintf("item-%03d", i) }
 
 // longTodo is 200 characters.
@@ -145,7 +159,7 @@ func checkLists(t *testing.T, sizes [][2]int, long bool, below func(tea.Model) t
 			text = longTodo
 		}
 		for _, n := range listCounts {
-			m := New(listServer(t, n, text))
+			m := opened(t, listServer(t, n, text))
 			m.StartOn(tab)
 			for _, size := range sizes {
 				for _, cursor := range []int{0, n / 2, n - 1} {
@@ -203,7 +217,7 @@ func TestB39SmallWindows(t *testing.T) {
 	for name, tab := range listTabs {
 		for _, text := range []func(int) string{shortTodo, longTodo} {
 			for _, n := range []int{0, 1, 17} {
-				m := New(listServer(t, n, text))
+				m := opened(t, listServer(t, n, text))
 				m.StartOn(tab)
 				for _, size := range [][2]int{{40, 12}, {20, 6}, {5, 3}} {
 					var at tea.Model = m
@@ -231,7 +245,7 @@ func TestB39SmallWindows(t *testing.T) {
 // window shrinks.
 func TestB39FieldFitsTheWindow(t *testing.T) {
 	for name, tab := range listTabs {
-		m := New(listServer(t, 0, shortTodo))
+		m := opened(t, listServer(t, 0, shortTodo))
 		m.StartOn(tab)
 		var at tea.Model = m
 		at, _ = at.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
@@ -257,7 +271,7 @@ func TestB39FieldFitsTheWindow(t *testing.T) {
 // B40: a tab that still fits above a message does not move, also when blank
 // lines at its end are cut off.
 func TestB40TabThatFitsStaysPut(t *testing.T) {
-	m := New(listServer(t, 3, shortTodo))
+	m := opened(t, listServer(t, 3, shortTodo))
 	var at tea.Model = m
 	at, _ = at.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	for _, tab := range []common.Tab{common.TimerTab, common.TodoTab, common.HabitsTab, common.LogTab} {

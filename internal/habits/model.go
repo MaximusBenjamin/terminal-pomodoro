@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -15,6 +16,21 @@ import (
 // savedMsg is the answer to an add or an archive. failed is the text to show
 // ("" when it worked); notAdded is the name of a subject that was not stored.
 type savedMsg struct{ failed, notAdded string }
+
+// retryEvery is how long after a failed read of the list the next one is tried.
+var retryEvery = 5 * time.Second
+
+type retryMsg struct{}
+
+// retriedMsg is the answer to a try.
+type retriedMsg struct {
+	habits []common.Habit
+	err    error
+}
+
+func retryCmd() tea.Cmd {
+	return tea.Tick(retryEvery, func(time.Time) tea.Msg { return retryMsg{} })
+}
 
 // Model is the Bubble Tea sub-model for the habits view.
 type Model struct {
@@ -37,42 +53,40 @@ type Model struct {
 	// side by side could answer out of order and leave the older list.
 	reading   bool
 	readAgain bool
+
+	loaded   bool   // the list has been read
+	problem  string // why the last read failed, "" when it worked
+	retrying bool   // the next try is scheduled
 }
 
-// New creates a new habits Model with initial data loaded from the API.
+// New creates a new habits Model with the list as last read, without asking the
+// server: Init reads it.
 func New(c *api.Client) Model {
 	ti := textinput.New()
 	ti.Placeholder = "habit name..."
 	ti.CharLimit = 40
 	ti.Width = 30
 
-	m := Model{
-		client: c,
-		input:  ti,
+	return Model{
+		client:  c,
+		input:   ti,
+		habits:  c.CachedHabits(),
+		reading: !c.Offline(), // by Init; offline use has its list already
 	}
-
-	// Eagerly load habits so we have data before Init runs.
-	if habits, err := c.ListHabits(); err == nil {
-		m.habits = habits
-	} else {
-		m.reading = true // Init tries again
-	}
-
-	return m
 }
 
-// Init hands the list to the other tabs, reading it again if New could not.
-func (m Model) Init() tea.Cmd {
-	if m.reading {
-		return m.loadHabits
-	}
-	habits := m.habits
-	return func() tea.Msg { return common.HabitsLoadedMsg{Habits: habits} }
-}
+// Init reads the list, which every tab gets.
+func (m Model) Init() tea.Cmd { return m.loadHabits }
 
 func (m Model) loadHabits() tea.Msg {
 	habits, err := m.client.ListHabits()
 	return common.HabitsLoadedMsg{Habits: habits, Err: err}
+}
+
+// tryAgain is loadHabits after a failure.
+func (m Model) tryAgain() tea.Msg {
+	habits, err := m.client.ListHabits()
+	return retriedMsg{habits, err}
 }
 
 // reload reads the list, after the read under way if there is one.
@@ -110,14 +124,42 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 
 	case common.HabitsLoadedMsg:
 		m.reading = false
+		var cmds []tea.Cmd
 		if msg.Err == nil {
+			if m.problem != "" {
+				cmds = append(cmds, func() tea.Msg { return common.BackOnlineMsg{} })
+			}
+			m.loaded, m.problem = true, ""
 			m.setHabits(msg.Habits)
+		} else {
+			m.problem = api.LoadProblem(msg.Err)
+			if !m.retrying {
+				m.retrying = true
+				cmds = append(cmds, retryCmd())
+			}
 		}
 		if m.readAgain {
 			m.readAgain = false
-			return m, m.reload()
+			cmds = append(cmds, m.reload())
 		}
-		return m, nil
+		return m, tea.Batch(cmds...)
+
+	// Tried every few seconds until the list is there, also while an earlier try
+	// still waits for its answer.
+	case retryMsg:
+		if m.problem == "" {
+			m.retrying = false
+			return m, nil
+		}
+		return m, tea.Batch(retryCmd(), m.tryAgain)
+
+	// Every tab gets the answer only if it is news: once a list is there a later
+	// answer is old, and failing in the same way again changes nothing.
+	case retriedMsg:
+		if m.problem == "" || api.LoadProblem(msg.err) == m.problem {
+			return m, nil
+		}
+		return m, func() tea.Msg { return common.HabitsLoadedMsg{Habits: msg.habits, Err: msg.err} }
 
 	case savedMsg:
 		m.saving--
@@ -266,7 +308,14 @@ func (m Model) updateNormal(msg tea.KeyMsg) (Model, tea.Cmd) {
 func (m Model) View() string {
 	var items []string
 	if len(m.habits) == 0 {
-		items = []string{common.MutedStyle.Render("  No habits yet. Press [a] to add one.")}
+		text := "No habits yet. Press [a] to add one."
+		switch {
+		case m.problem != "":
+			text = m.problem
+		case !m.loaded:
+			text = "Loading…"
+		}
+		items = []string{common.MutedStyle.Render("  " + text)}
 	}
 
 	for i, h := range m.habits {
@@ -285,6 +334,12 @@ func (m Model) View() string {
 
 	// Everything under the list.
 	var b strings.Builder
+	if m.problem != "" && len(m.habits) > 0 {
+		b.WriteString("\n")
+		b.WriteString(common.MutedStyle.Render("  " + m.problem))
+		b.WriteString("\n")
+	}
+
 	if m.confirming {
 		b.WriteString("\n")
 		b.WriteString(common.WarningStyle.Render(fmt.Sprintf("  Archive \"%s\"? It leaves your lists; its hours stay.", m.archiving.Name)))

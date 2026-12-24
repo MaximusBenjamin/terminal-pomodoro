@@ -51,8 +51,9 @@ type Client struct {
 	ahead atomic.Int64
 }
 
-// NewClient creates a new Supabase API client with the stored auth token.
-// It renews the sign-in right away.
+// NewClient creates a new Supabase API client with the stored auth token. It
+// asks the server nothing: an old sign-in is renewed by the first request that
+// is refused for it.
 func NewClient() (*Client, error) {
 	base, key, err := backend()
 	if err != nil {
@@ -71,11 +72,6 @@ func NewClient() (*Client, error) {
 		userID:       userIDFromJWT(auth.AccessToken),
 		email:        auth.Email,
 		httpClient:   &http.Client{Timeout: 15 * time.Second},
-	}
-	// Renew proactively to avoid 401s. If that fails, the first request that
-	// needs a newer sign-in says why.
-	if auth.RefreshToken != "" {
-		_ = c.renew(auth.AccessToken)
 	}
 	return c, nil
 }
@@ -271,6 +267,7 @@ func (c *Client) ListHabits() ([]common.Habit, error) {
 			CountsForStreak: h.CountsForStreak,
 		}
 	}
+	c.remember(func(r *remembered) { r.Habits = apiHabits })
 	return habits, nil
 }
 
@@ -946,7 +943,7 @@ func (c *Client) HeartbeatLiveState() error {
 	return err
 }
 
-// ClearLiveState marks the run finished (idle/inactive).
+// ClearLiveState marks the run finished (idle/inactive). A phone's stays.
 func (c *Client) ClearLiveState() error {
 	if c.userID == "" || c.local != nil {
 		return nil // best-effort; never emit an unscoped (all-rows) UPDATE
@@ -958,7 +955,7 @@ func (c *Client) ClearLiveState() error {
 		"elapsed_base_seconds": 0,
 		"updated_at":           time.Now().UTC().Format(time.RFC3339),
 	}
-	_, err := c.doRequest("PATCH", "/rest/v1/live_state"+c.liveStateFilter(), body, nil)
+	_, err := c.doRequest("PATCH", "/rest/v1/live_state"+c.liveStateFilter()+"&source=eq.terminal", body, nil)
 	return err
 }
 

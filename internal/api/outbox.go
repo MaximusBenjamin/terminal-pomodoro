@@ -459,21 +459,28 @@ func (c *Client) lockSending(wait bool) (unlock func(), err error) {
 // unless it has a session of its own that is not sent yet: then it waits.
 // Sessions can be added meanwhile: each row that is done is taken out of the
 // file as it is then, not as it was when the upload began.
-func (c *Client) SendPending() PendingResult {
+func (c *Client) SendPending() PendingResult { return c.sendPending(false) }
+
+// SendPendingAfter is SendPending that also waits for an upload under way, in
+// this window or another, and then sends what that one left: for when the
+// connection has just come back, while an older try may still hang.
+func (c *Client) SendPendingAfter() PendingResult { return c.sendPending(true) }
+
+func (c *Client) sendPending(wait bool) PendingResult {
 	res := PendingResult{Sent: c.queue.takeDirect()}
 	if c.local != nil {
 		return res
 	}
 	if c.PendingSessions() > 0 {
-		c.sendQueued(&res)
+		c.sendQueued(&res, wait)
 	}
 	res.Left = c.PendingSessions()
 	res.SetAside = takeSetAside()
 	return res
 }
 
-func (c *Client) sendQueued(res *PendingResult) {
-	unlock, err := c.lockSending(c.queue.hasFresh())
+func (c *Client) sendQueued(res *PendingResult, wait bool) {
+	unlock, err := c.lockSending(wait || c.queue.hasFresh())
 	if err != nil {
 		return // another window is sending, or the lock cannot be had
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/board"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/setup"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/timer"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/update"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/welcome"
 	tea "github.com/charmbracelet/bubbletea"
@@ -59,6 +60,7 @@ func runApp() error {
 			}
 			if api.HasOfflineData() {
 				// Signed in with `tpom login` after using tpom offline.
+				fmt.Println("Moving your offline hours to your account…")
 				if n, err := moveOfflineData(c); err == nil && n != "" {
 					notice = n
 				} else if text, ok := offlineUnread(err); ok {
@@ -68,7 +70,7 @@ func runApp() error {
 			// Signed up with `tpom register`, or set up nowhere yet: the
 			// setup questions first. Skipped when the settings cannot be
 			// read.
-			if setup.Needed(c) {
+			if setupNeeded(c, os.Stdout) {
 				p := tea.NewProgram(welcome.NewSetup(welcomeDeps(), c), tea.WithAltScreen())
 				final, err := p.Run()
 				if err != nil {
@@ -166,6 +168,27 @@ func runApp() error {
 			return nil
 		}
 		wantSignIn, tab = true, am.Tab()
+	}
+}
+
+// setupWait is how long the start waits to learn whether setup is needed.
+const setupWait = 5 * time.Second
+
+// setupNeeded is setup.Needed for the start of the app: the server is only
+// asked while it has never said that setup is done, and waited for no longer
+// than setupWait.
+func setupNeeded(c *api.Client, out io.Writer) bool {
+	if c.SetupDone() {
+		return false
+	}
+	fmt.Fprintln(out, "Connecting…")
+	answer := make(chan bool, 1)
+	go func() { answer <- setup.Needed(c) }()
+	select {
+	case needed := <-answer:
+		return needed
+	case <-time.After(setupWait):
+		return false
 	}
 }
 
@@ -337,6 +360,13 @@ func welcomeDeps() welcome.Deps {
 // moveOfflineData adds what was studied offline on this computer to the
 // signed-in account, and says what moved ("" for nothing).
 func moveOfflineData(c *api.Client) (string, error) {
+	// An offline run that tpom was closed during moves along.
+	offline, err := api.NewOfflineClient()
+	if err != nil {
+		return "", err
+	}
+	t := timer.New(offline)
+	t.KeepRecovered()
 	sum, err := c.UploadOffline()
 	if err != nil {
 		return "", err

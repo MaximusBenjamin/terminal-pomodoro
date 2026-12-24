@@ -751,8 +751,8 @@ func TestB20SameNameAgain(t *testing.T) {
 func TestB21FailedReloadKeepsThePage(t *testing.T) {
 	ss, habits := sampleData()
 	good := dataLoadedMsg{sessions: ss, habits: habits, name: "Alex"}
-	bad := dataLoadedMsg{loadErr: "Failed to load stats"}
-	const warning = "⚠ Could not refresh stats"
+	bad := dataLoadedMsg{loadErr: common.NoConnection}
+	const warning = common.NoConnection
 	for _, size := range []struct{ w, h int }{{158, 47}, {152, 41}, {80, 24}, {40, 30}} {
 		m := New(nil, 1)
 		m, _ = m.Update(tea.WindowSizeMsg{Width: size.w, Height: size.h})
@@ -791,14 +791,14 @@ func TestB21FirstLoadThatFails(t *testing.T) {
 	ss, habits := sampleData()
 	m := New(nil, 1)
 	m, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
-	m, _ = m.Update(dataLoadedMsg{loadErr: "Failed to load stats"})
+	m, _ = m.Update(dataLoadedMsg{loadErr: common.NoConnection})
 	m.SetLeeway(2)
 	out := plain(press(m, "down").View())
-	if !strings.Contains(out, "⚠ Failed to load stats") || strings.Contains(out, "By subject") {
+	if !strings.Contains(out, common.NoConnection) || strings.Contains(out, "By subject") {
 		t.Errorf("first load failed, want the full-page message:\n%s", out)
 	}
 	m, _ = m.Update(dataLoadedMsg{sessions: ss, habits: habits, name: "Alex"})
-	if out := plain(m.View()); !strings.Contains(out, "By subject") || strings.Contains(out, "⚠") {
+	if out := plain(m.View()); !strings.Contains(out, "By subject") || strings.Contains(out, common.NoConnection) {
 		t.Errorf("the page after a later load:\n%s", out)
 	}
 }

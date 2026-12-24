@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 )
 
 // B35: A pauses on subject 1, B runs on subject 2 and stops, A resumes: the
@@ -71,6 +72,36 @@ func TestB35RecoveryLeavesALaterTimer(t *testing.T) {
 		open(t, nil).wait(time.Second)
 		if got := s.state(); got != c.want {
 			t.Errorf("%s: live status %q, want %q", name, got, c.want)
+		}
+	}
+}
+
+// B43: paused here, a timer starts on the phone; then here the subject changes,
+// the run is stopped, or tpom quits: the phone's row does not change.
+func TestB43PausedHereRunningOnThePhone(t *testing.T) {
+	for _, key := range []string{"j", "s", "quit"} {
+		s := signedInLive(t)
+		a := open(t, nil)
+		a.send(common.HabitsLoadedMsg{Habits: []common.Habit{{ID: 1, Name: "Maths"}, {ID: 2, Name: "Art"}}})
+		a.key(" ")
+		a.wait(1300 * time.Millisecond)
+		a.key(" ")
+		a.wait(300 * time.Millisecond)
+		now := time.Now().UTC().Format(time.RFC3339)
+		s.mu.Lock()
+		s.row = map[string]interface{}{"state": "running", "active": true, "source": "ios", "habit_id": 7, "planned_minutes": 50, "started_at": now, "updated_at": now, "elapsed_base_seconds": 0}
+		s.mu.Unlock()
+		if key != "quit" {
+			a.key(key)
+		} else if leave := a.m.(Model).LeaveLive(); leave != nil {
+			_ = leave()
+		}
+		a.wait(500 * time.Millisecond)
+		s.mu.Lock()
+		got := fmt.Sprint(s.row["source"], " ", s.row["state"], " ", s.row["habit_id"])
+		s.mu.Unlock()
+		if got != "ios running 7" {
+			t.Errorf("%s here: the phone's row says %q", key, got)
 		}
 	}
 }
