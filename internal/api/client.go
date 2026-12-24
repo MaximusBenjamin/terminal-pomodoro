@@ -384,7 +384,7 @@ type SessionWithHabit struct {
 func (c *Client) CreateManualSession(habitID int, startTime, endTime time.Time, actualSeconds int) error {
 	plannedMinutes := actualSeconds / 60
 	if c.local != nil {
-		return c.local.createSession(habitID, plannedMinutes, actualSeconds, 0, true, startTime)
+		return c.local.createSession(habitID, plannedMinutes, actualSeconds, 0, true, startTime, nil)
 	}
 	body := map[string]interface{}{
 		"habit_id":         habitID,
@@ -400,10 +400,11 @@ func (c *Client) CreateManualSession(habitID int, startTime, endTime time.Time, 
 
 // UpdateSession changes a session's habit, start and length. Planned minutes
 // and completed are left as recorded; overtime moves with the length change
-// (see EditedOvertime) so an edit does not wipe it.
+// (see EditedOvertime) so an edit does not wipe it. The database checks the
+// rules for sessions (see EditSession, which checks them first).
 func (c *Client) UpdateSession(id, habitID int, startTime time.Time, actualSeconds, overtimeSeconds int) error {
 	if c.local != nil {
-		return c.local.updateSession(id, habitID, startTime, actualSeconds, overtimeSeconds)
+		return c.local.updateSession(id, habitID, startTime, actualSeconds, overtimeSeconds, nil)
 	}
 	body := map[string]interface{}{
 		"habit_id":         habitID,
@@ -412,8 +413,8 @@ func (c *Client) UpdateSession(id, habitID int, startTime time.Time, actualSecon
 		"start_time":       startTime.Format(time.RFC3339),
 	}
 	path := fmt.Sprintf("/rest/v1/sessions?id=eq.%d", id)
-	_, err := c.doRequest("PATCH", path, body, nil)
-	return err
+	_, err := c.doRequest("PATCH", path, body, rulesHeader)
+	return c.refusedChange(err)
 }
 
 func (c *Client) DeleteSession(id int) error {

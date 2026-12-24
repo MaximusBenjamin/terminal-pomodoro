@@ -2,6 +2,7 @@ package log
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -26,20 +27,15 @@ const (
 // offlineText says that a saved session is still waiting for the server.
 const offlineText = "Offline: session kept on this computer, will save when back online"
 
+// timeNow is when something is typed; tests set it.
+var timeNow = time.Now
+
 // doneMsg is how a save, a change or a delete ended.
 type doneMsg struct {
 	op     int // its number (see Model.busy)
 	remove bool
-	added  startKey // the new session's, when it was one
-	kept   bool     // still waiting for the server
+	kept   bool // still waiting for the server
 	err    error
-}
-
-// startKey is a subject and a start second: no two sessions entered here get
-// the same one.
-type startKey struct {
-	habit int
-	start int64
 }
 
 type sessionsLoadedMsg struct {
@@ -71,9 +67,6 @@ type Model struct {
 	// report is how a save or delete ended when that is not shown in a field:
 	// kept for later, or failed after the field was closed.
 	report string
-	// entered are the new sessions saved from this window, which the list may
-	// not show yet.
-	entered map[startKey]bool
 
 	loadErr  string    // set while the last reload failed
 	loaded   bool      // the sessions have been read
@@ -91,10 +84,9 @@ func New(c *api.Client) Model {
 	ti.Width = 50
 
 	return Model{
-		client:  c,
-		input:   ti,
-		entered: map[startKey]bool{},
-		habits:  c.CachedHabits(), // for logging by hand before the server answers
+		client: c,
+		input:  ti,
+		habits: c.CachedHabits(), // for logging by hand before the server answers
 	}
 }
 
@@ -231,11 +223,11 @@ func (m Model) updateInput(msg tea.KeyMsg, isEdit bool) (Model, tea.Cmd) {
 		if isEdit && m.input.Value() == m.prefill {
 			return m.closeInput(), nil // nothing to save
 		}
-		habits := m.habits
+		habits, had := m.habits, 0
 		if isEdit {
-			habits = editHabits(m.editing, habits)
+			habits, had = editHabits(m.editing, habits), m.editing.ActualSecs
 		}
-		parsed, err := ParseSessionInput(m.input.Value(), habits)
+		parsed, err := parse(m.input.Value(), habits, timeNow(), had)
 		if err != nil {
 			m.parseErr = err.Error()
 			return m, nil
@@ -262,46 +254,49 @@ func (m *Model) begin() int {
 	return m.ops
 }
 
-// add saves a new session: kept on this computer first, then sent. One with
-// the subject and start of another starts a second later, so that entering the
-// same twice on purpose gives two.
+// add saves a new session, as typed or not at all.
 func (m Model) add(parsed ParsedSession) (Model, tea.Cmd) {
-	start := parsed.StartTime
-	key := startKey{parsed.HabitID, start.Unix()}
-	for m.taken(key) {
-		start = start.Add(time.Second)
-		key.start = start.Unix()
-	}
-	m.entered[key] = true
 	session := api.NewSession{
 		HabitID:        parsed.HabitID,
 		PlannedMinutes: parsed.DurationSecs / 60,
 		ActualSeconds:  parsed.DurationSecs,
 		Completed:      true,
-		Start:          start,
+		Start:          parsed.StartTime,
 	}
-	op, client := m.begin(), m.client
+	op, client, known := m.begin(), m.client, spans(m.sessions)
 	return m, func() tea.Msg {
-		kept, err := client.SaveNow(session)
-		return doneMsg{op: op, added: key, kept: kept, err: err}
+		kept, err := client.LogSession(session, parsed.Placed, known, timeNow())
+		return doneMsg{op: op, kept: kept, err: explain(err, parsed)}
 	}
-}
-
-// taken reports whether a session with this subject and start is listed, or
-// was saved from here.
-func (m Model) taken(key startKey) bool {
-	return m.entered[key] || slices.ContainsFunc(m.sessions, func(s api.SessionWithHabit) bool {
-		return s.HabitID == key.habit && s.StartTime.Unix() == key.start
-	})
 }
 
 // change saves an edit. Doing it twice is harmless, so it is not queued.
 func (m Model) change(parsed ParsedSession) (Model, tea.Cmd) {
 	start, actual, overtime := applyEdit(m.editing, parsed)
-	id, op, client := m.editing.ID, m.begin(), m.client
+	session := api.NewSession{HabitID: parsed.HabitID, ActualSeconds: actual, OvertimeSeconds: overtime, Start: start}
+	old, op, client, known := m.editing, m.begin(), m.client, spans(m.sessions)
 	return m, func() tea.Msg {
-		return doneMsg{op: op, err: client.UpdateSession(id, parsed.HabitID, start, actual, overtime)}
+		err := client.EditSession(old, session, parsed.Placed, known, timeNow())
+		return doneMsg{op: op, err: explain(err, parsed)}
 	}
+}
+
+// spans is the time the listed sessions take.
+func spans(sessions []api.SessionWithHabit) []api.Span {
+	out := make([]api.Span, len(sessions))
+	for i, s := range sessions {
+		out[i] = api.Span{ID: s.ID, HabitID: s.HabitID, Name: s.HabitName, Start: s.StartTime, Seconds: s.ActualSecs}
+	}
+	return out
+}
+
+// explain words the one refusal that names what was typed.
+func explain(err error, parsed ParsedSession) error {
+	if !errors.Is(err, api.ErrNoRoom) {
+		return err
+	}
+	return api.Refusal(fmt.Sprintf("There is no free %s on %s. Type a start time, or a shorter length.",
+		formatDuration(parsed.DurationSecs), api.EffectiveDate(parsed.EndTime).Format("2 January")))
 }
 
 // done shows how a save or delete ended. The field or question that waited for
@@ -309,12 +304,14 @@ func (m Model) change(parsed ParsedSession) (Model, tea.Cmd) {
 // result is a line in the Log.
 func (m Model) done(msg doneMsg) (Model, tea.Cmd) {
 	failed := ""
+	var refusal api.Refusal
 	switch {
 	case msg.err != nil && msg.remove:
 		failed = "Failed to delete session"
+	case errors.As(msg.err, &refusal):
+		failed = refusal.Error()
 	case msg.err != nil:
 		failed = "Could not save session: " + api.Reason(msg.err)
-		delete(m.entered, msg.added)
 	}
 
 	waiting := msg.op == m.busy
@@ -373,7 +370,12 @@ func (m Model) View() string {
 	// with nothing to show it stands in the place of the list instead.
 	warning := ""
 	if text := cmp.Or(m.parseErr, m.report); text != "" {
-		warning = common.OvertimeStyle.Render("  ⚠ "+text) + "\n"
+		line := common.OvertimeStyle.Render("  ⚠ " + text)
+		if m.width > 0 && lipgloss.Width(line) > m.width {
+			// Wrapped here, so that its lines are counted and the keys stay.
+			line = common.OvertimeStyle.Width(m.width).Render("  ⚠ " + text)
+		}
+		warning = line + "\n"
 	} else if m.loadErr != "" && (len(m.sessions) > 0 || m.mode != modeNormal) {
 		warning = common.MutedStyle.Render("  "+m.loadErr) + "\n"
 	}
@@ -547,7 +549,7 @@ func helpEntry(key, desc string) string {
 // formatDateGroup names the day a session counts for: days start at 4:00,
 // as in Stats and on the Board, so 01:30 belongs to the evening before.
 func formatDateGroup(t time.Time) string {
-	today := api.EffectiveDate(time.Now().Local())
+	today := api.EffectiveDate(timeNow().Local())
 	d := api.EffectiveDate(t.Local())
 
 	if d.Equal(today) {

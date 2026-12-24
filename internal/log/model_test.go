@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
@@ -36,7 +37,7 @@ type fakeAccount struct {
 	failSessions, failHabits, failDelete bool
 	patches                              int
 	// mode is how the sessions table misbehaves: "down", "lost" (stored, the
-	// reply dropped) or "refuse". While hold is open, writes wait for it (at
+	// reply dropped), "refuse" or "hang" (no answer, for 30 s). While hold is open, writes wait for it (at
 	// most 3 s) and then fail.
 	mode string
 	hold chan struct{}
@@ -62,6 +63,15 @@ type fakeSession struct {
 
 func (a *fakeAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
+	if a.mode == "hang" && r.URL.Path == "/rest/v1/sessions" {
+		a.mu.Unlock()
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(30 * time.Second):
+		}
+		return
+	}
 	hold := a.hold
 	if hold != nil && r.Method != "GET" {
 		a.held++
@@ -852,11 +862,11 @@ func TestB27RefusedAfterEsc(t *testing.T) {
 	}
 }
 
-// B28: the same entry twice is the same time twice, so it is saved once, with a
-// message about the second: online, with no server, when the second reply is
-// lost, and before the list has reloaded.
-func TestB28TwiceOnPurpose(t *testing.T) {
-	const text = "30m math 9:00 yesterday"
+// B28: without a typed time the same entry twice is two sessions side by side,
+// also with no server, when the second reply is lost, and before the list has
+// reloaded (then the server's sessions show the first).
+func TestB28TwiceSideBySide(t *testing.T) {
+	const text = "30m math yesterday"
 	for _, mode := range []string{"online", "down", "second lost", "not reloaded"} {
 		t.Run(mode, func(t *testing.T) {
 			a, c := newFakeAccount(t)
@@ -878,7 +888,6 @@ func TestB28TwiceOnPurpose(t *testing.T) {
 					first() // saved, but the Log never hears of it
 				}
 				m = press(m, "esc")
-				a.set(func() { a.mode = "down" })
 				enter(m, text)
 			default:
 				m = enter(enter(m, text), text)
@@ -886,8 +895,9 @@ func TestB28TwiceOnPurpose(t *testing.T) {
 			a.set(func() { a.mode = "" })
 			c.SendPending()
 			got := a.starts()
-			if notes := c.OverlapNotes(); len(got) != 1 || !got[0].Equal(daysAgo(1, 9, 0)) || len(notes) != 1 {
-				t.Errorf("starts in the account %v with messages %+v, want 9:00 yesterday once and a message", got, notes)
+			want := []time.Time{daysAgo(1, 11, 0), daysAgo(1, 11, 30)}
+			if notes := c.OverlapNotes(); !slices.EqualFunc(got, want, time.Time.Equal) || len(notes) != 0 {
+				t.Errorf("starts in the account %v with messages %+v, want 11:00 and 11:30 yesterday", got, notes)
 			}
 		})
 	}
@@ -1075,7 +1085,8 @@ func TestF12ChangeAndDeleteDoNotFreeze(t *testing.T) {
 }
 
 // Without an account a hand-logged session is saved at once, the same time
-// typed twice is saved once, and nothing is said about being offline.
+// typed twice is refused the second time, and nothing is said about being
+// offline.
 func TestF12HandLogInOfflineUse(t *testing.T) {
 	emptyHome(t)
 	t.Setenv(api.EnvSupabaseURL, "http://127.0.0.1:1")
@@ -1087,12 +1098,16 @@ func TestF12HandLogInOfflineUse(t *testing.T) {
 	if _, err := c.AddHabit("math", "#ff9e64"); err != nil {
 		t.Fatal(err)
 	}
-	m := enter(enter(open(c), "30m math 9:00 yesterday"), "30m math 9:00 yesterday")
+	m := enter(open(c), "30m math 9:00 yesterday")
+	if m.IsEditing() || strings.Contains(screen(m), "Offline:") {
+		t.Errorf("\n%s", screen(m))
+	}
+	m = enter(m, "30m math 9:00 yesterday")
 	all, err := c.AllSessionsWithHabits()
-	if err != nil || len(all) != 1 || len(c.OverlapNotes()) != 1 {
+	if err != nil || len(all) != 1 || len(c.OverlapNotes()) != 0 {
 		t.Errorf("%v %+v", err, all)
 	}
-	if m.IsEditing() || strings.Contains(screen(m), "Offline:") {
+	if !m.IsEditing() || !strings.Contains(screen(m), "That overlaps math 09:00-09:30") || strings.Contains(screen(m), "Offline:") {
 		t.Errorf("\n%s", screen(m))
 	}
 }

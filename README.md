@@ -190,6 +190,8 @@ from 9am to 11am programming monday
 
 Habit names support prefix matching: `math` -> `mathematics`, `prog` -> `programming`.
 
+A session is at most 2 hours, and two sessions cannot overlap. Without a start time, tpom uses the last free time before now (or before noon on another day).
+
 ## Migrating from Local SQLite
 
 If you previously used tpom with local-only storage, you can migrate your data:

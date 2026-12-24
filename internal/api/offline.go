@@ -267,8 +267,18 @@ func checkSession(d *offlineData, habitID int, start time.Time, actual, overtime
 	return nil
 }
 
-func (s *offlineStore) createSession(habitID, planned, actual, overtime int, completed bool, start time.Time) error {
+// createSession adds a session typed by hand. settle, if not nil, says where it
+// starts, seeing the file as it is when it is written, or why it is not saved.
+func (s *offlineStore) createSession(habitID, planned, actual, overtime int, completed bool, start time.Time,
+	settle func(*offlineData) (time.Time, error)) error {
 	return s.update(func(d *offlineData) error {
+		habitID = s.restoreSubject(d, habitID)
+		if settle != nil {
+			var err error
+			if start, err = settle(d); err != nil {
+				return err
+			}
+		}
 		if err := checkSession(d, habitID, start, actual, overtime, planned); err != nil {
 			return err
 		}
@@ -355,13 +365,21 @@ func (s *offlineStore) restoreSubject(d *offlineData, id int) int {
 	return was.ID
 }
 
-func (s *offlineStore) updateSession(id, habitID int, start time.Time, actual, overtime int) error {
+// updateSession changes a session. settle is as in createSession.
+func (s *offlineStore) updateSession(id, habitID int, start time.Time, actual, overtime int,
+	settle func(*offlineData) (time.Time, error)) error {
 	return s.update(func(d *offlineData) error {
 		for i := range d.Sessions {
 			if d.Sessions[i].ID != id {
 				continue
 			}
 			se := &d.Sessions[i]
+			if settle != nil {
+				var err error
+				if start, err = settle(d); err != nil {
+					return err
+				}
+			}
 			if err := checkSession(d, habitID, start, actual, overtime, se.PlannedMinutes); err != nil {
 				return err
 			}

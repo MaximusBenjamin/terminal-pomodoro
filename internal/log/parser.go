@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 )
 
@@ -21,6 +22,7 @@ type ParsedSession struct {
 	HabitName    string
 	StartTime    time.Time
 	EndTime      time.Time
+	Placed       bool // no time was typed: StartTime is only a guess
 }
 
 var dateWords = map[string]bool{
@@ -98,14 +100,14 @@ var (
 )
 
 const (
-	maxSessionSecs = 16 * 60 * 60
+	maxSessionSecs = 2 * 60 * 60
 	// How far past now a session may end, for a clock that runs behind.
 	futureGrace = 5 * time.Minute
 )
 
 var (
 	errCouldNotParse = errors.New(`could not parse. Examples: "30m math", "1pm to 2pm programming", "1:30pm-2:30pm math yesterday"`)
-	errLength        = errors.New("A session lasts 1 second to 16 hours.")
+	errLength        = error(api.ErrTooLong)
 	errFuture        = errors.New("That ends in the future.")
 	errTooOld        = errors.New("Sessions start in 2020 at the earliest.")
 	errShortYear     = errors.New("Write the year in full, like 5/12/2025.")
@@ -135,6 +137,12 @@ func ParseSessionInput(input string, habits []common.Habit) (ParsedSession, erro
 
 // parseSession is ParseSessionInput at a given time.
 func parseSession(input string, habits []common.Habit, now time.Time) (ParsedSession, error) {
+	return parse(input, habits, now, 0)
+}
+
+// parse is parseSession for a new session (had is 0), or for the edit of one of
+// had seconds, which may stay over 2 hours as long as its length is not changed.
+func parse(input string, habits []common.Habit, now time.Time, had int) (ParsedSession, error) {
 	now = now.Local()
 	words := strings.Fields(tidy(input))
 	if len(words) == 0 {
@@ -164,7 +172,7 @@ func parseSession(input string, habits []common.Habit, now time.Time) (ParsedSes
 						first.habit.Name, second.habit.Name)
 				}
 			}
-			return r.session(s.habit, now)
+			return r.session(s.habit, now, had)
 		}
 		if closest == nil || len(r.unknown) < len(closest.unknown) {
 			closest = &r
@@ -622,12 +630,16 @@ func (r reading) err(now time.Time) error {
 
 // session places an understood reading in time and checks the limits, so that
 // the server never has to refuse it.
-func (r reading) session(habit common.Habit, now time.Time) (ParsedSession, error) {
+func (r reading) session(habit common.Habit, now time.Time, had int) (ParsedSession, error) {
 	q := r.quantity
 	if q.unclear {
 		return ParsedSession{}, errWhichHalf
 	}
-	if q.kind == lengthPart && (q.secs < 1 || q.secs > maxSessionSecs) {
+	// The text to edit holds whole minutes (see editPrefill).
+	tooLong := func(secs float64) bool {
+		return secs > maxSessionSecs && secs != float64(had) && secs != float64(had/60*60)
+	}
+	if q.kind == lengthPart && (q.secs < 1 || tooLong(q.secs)) {
 		return ParsedSession{}, errLength
 	}
 	today := dateIn(now)
@@ -668,7 +680,7 @@ func (r reading) session(habit common.Habit, now time.Time) (ParsedSession, erro
 
 	secs := int(end.Sub(start) / time.Second)
 	switch {
-	case secs < 1 || secs > maxSessionSecs:
+	case secs < 1 || tooLong(float64(secs)):
 		return ParsedSession{}, errLength
 	case end.After(latest):
 		return ParsedSession{}, errFuture
@@ -681,6 +693,7 @@ func (r reading) session(habit common.Habit, now time.Time) (ParsedSession, erro
 		HabitName:    habit.Name,
 		StartTime:    start,
 		EndTime:      end,
+		Placed:       q.kind == lengthPart && r.start == nil,
 	}, nil
 }
 

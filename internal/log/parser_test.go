@@ -35,7 +35,7 @@ func TestParseDuration(t *testing.T) {
 		{"1.5h finance", 90 * 60, false},
 		{"1h 30m math", 90 * 60, false},
 		{"1h30m math", 90 * 60, false},
-		{"2h15m programming", 135 * 60, false},
+		{"2h15m programming", 0, true}, // over 2 hours
 		{"1h30 math", 90 * 60, false},
 		{"1h 30 min math", 90 * 60, false},
 		{"math 1h30m yesterday", 90 * 60, false},
@@ -279,16 +279,13 @@ func TestB2HandLogging(t *testing.T) {
 		start time.Time
 	}{
 		{"1,5h math", 90 * 60, localTime(2026, 12, 23, 13, 30)},
-		{"2,25h math", 135 * 60, localTime(2026, 12, 23, 12, 45)},
 		{"30m math 25 march 2025", 30 * 60, localTime(2025, 3, 25, 11, 30)},
 		{"30m math march 25th, 2025", 30 * 60, localTime(2025, 3, 25, 11, 30)},
 		{"42s math", 42, b2Now.Add(-42 * time.Second)},
 		{"42 sec math", 42, b2Now.Add(-42 * time.Second)},
 		{"42 seconds math", 42, b2Now.Add(-42 * time.Second)},
 		{"math, 30m, at 9 am on 1st april", 30 * 60, localTime(2026, 4, 1, 9, 0)},
-		{"16h math yesterday", 16 * 3600, localTime(2026, 12, 21, 20, 0)},
 		{"30m math 2.3.2026", 30 * 60, localTime(2026, 3, 2, 11, 30)},
-		{"5 to 3pm math", 10 * 3600, localTime(2026, 12, 23, 5, 0)},
 		{"3:05pm to 3:05pm math yesterday", 0, time.Time{}}, // a whole day
 		{"1.50h math", 90 * 60, localTime(2026, 12, 23, 13, 30)},
 		{"1:30-2:30pm math", 3600, localTime(2026, 12, 23, 13, 30)},
@@ -296,10 +293,10 @@ func TestB2HandLogging(t *testing.T) {
 		{"7 to 9pm math yesterday", 2 * 3600, localTime(2026, 12, 22, 19, 0)},
 		{"8pm to 10 math yesterday", 2 * 3600, localTime(2026, 12, 22, 20, 0)},
 		{"11 to 1pm math", 2 * 3600, localTime(2026, 12, 23, 11, 0)},
-		{"9 to 5pm math yesterday", 8 * 3600, localTime(2026, 12, 22, 9, 0)},
 		{"13 to 14 math", 3600, localTime(2026, 12, 23, 13, 0)},
 		{"9:00 to 10:30 math", 90 * 60, localTime(2026, 12, 23, 9, 0)},
-		{"22:00 to 6:00 math yesterday", 8 * 3600, localTime(2026, 12, 22, 22, 0)},
+		{"2h math yesterday", 2 * 3600, localTime(2026, 12, 22, 10, 0)},
+		{"22:00 to 0:00 math yesterday", 2 * 3600, localTime(2026, 12, 22, 22, 0)},
 	}
 	for _, tt := range read {
 		t.Run(tt.input, func(t *testing.T) {
@@ -328,7 +325,7 @@ func TestB2HandLogging(t *testing.T) {
 	const (
 		hint      = `I don't understand "30". Write 1h30 or 1h 30m.`
 		shortYear = "Write the year in full, like 5/12/2025."
-		length    = "A session lasts 1 second to 16 hours."
+		length    = "A session lasts 1 second to 2 hours. Enter longer study as separate sessions."
 		future    = "That ends in the future."
 		tooOld    = "Sessions start in 2020 at the earliest."
 		unparsed  = `could not parse. Examples: "30m math", "1pm to 2pm programming", "1:30pm-2:30pm math yesterday"`
@@ -364,6 +361,12 @@ func TestB2HandLogging(t *testing.T) {
 		{"1,30h math", unknown("1.30h")},
 		{"1,000m math", unknown("1.000m")},
 		{"17h math", length},
+		{"2h1m math", length},
+		{"2,25h math", length},
+		{"16h math yesterday", length},
+		{"5 to 3pm math", length},
+		{"9 to 5pm math yesterday", length},
+		{"22:00 to 6:00 math yesterday", length},
 		{"0m math", length},
 		{"99999999999999999999999h math", length},
 		{"9am to 3am math", length},
@@ -467,7 +470,7 @@ func randomTyped(r *rand.Rand) typed {
 		var start, end time.Time
 		if r.IntN(4) == 0 { // a time range
 			fh, fm := r.IntN(24), r.IntN(4)*15
-			minutes := 15 * (1 + r.IntN(60))
+			minutes := 15 * (1 + r.IntN(10))
 			until := (fh*60 + fm + minutes) % (24 * 60)
 			// Mixed styles are read differently: see TestB2HourPairs.
 			twelve := r.IntN(4) != 0
@@ -486,17 +489,17 @@ func randomTyped(r *rand.Rand) typed {
 			var length string
 			switch r.IntN(5) {
 			case 0:
-				n := 1 + r.IntN(960)
+				n := 1 + r.IntN(150)
 				secs, length = n*60, fmt.Sprintf("%d%s", n, pick("m", " m", "min", " mins", " minutes", "M"))
 			case 1:
-				n := 1 + r.IntN(16)
+				n := 1 + r.IntN(3)
 				secs, length = n*3600, fmt.Sprintf("%d%s", n, pick("h", " h", "hr", " hrs", " hours"))
 			case 2:
-				n := 1 + r.IntN(64) // quarter hours
+				n := 1 + r.IntN(10) // quarter hours
 				dec := fmt.Sprintf("%d%s", n/4, []string{".0", ".25", ".5", ".75"}[n%4])
 				secs, length = n*900, strings.Replace(dec, ".", pick(".", ","), 1)+"h"
 			case 3:
-				h, mins := 1+r.IntN(15), r.IntN(60)
+				h, mins := 1+r.IntN(2), r.IntN(60)
 				secs = h*3600 + mins*60
 				length = fmt.Sprintf(pick("%dh%02d", "%dh%02dm", "%dh %02dm", "%dh %02d min", "%d hours %d minutes"), h, mins)
 			default:
@@ -563,7 +566,12 @@ func TestB2Generated(t *testing.T) {
 		text := in.text(r)
 		got, err := parseSession(text, testHabits, b2Now)
 		w := in.want
-		if err != nil || got.HabitID != w.HabitID || got.DurationSecs != w.DurationSecs ||
+		if w.DurationSecs > maxSessionSecs {
+			if err != errLength {
+				t.Errorf("%q: %ds (err %v), want it refused as too long", text, got.DurationSecs, err)
+				failed++
+			}
+		} else if err != nil || got.HabitID != w.HabitID || got.DurationSecs != w.DurationSecs ||
 			!got.StartTime.Equal(w.StartTime) || !got.EndTime.Equal(w.EndTime) {
 			t.Errorf("%q: got habit %d, %ds, %v (err %v); want habit %d, %ds, %v", text,
 				got.HabitID, got.DurationSecs, got.StartTime, err, w.HabitID, w.DurationSecs, w.StartTime)
@@ -602,7 +610,12 @@ func TestB2HourPairs(t *testing.T) {
 					fmt.Sprintf("%d%s to %d math yesterday", a, half, b),
 				} {
 					got, err := read(text)
-					if err != nil || got.DurationSecs != shorter*60 {
+					switch {
+					case shorter*60 > maxSessionSecs:
+						if err != errLength {
+							t.Errorf("%q: %ds (err %v), want it refused as too long", text, got.DurationSecs, err)
+						}
+					case err != nil || got.DurationSecs != shorter*60:
 						t.Errorf("%q: %ds (err %v), want %ds", text, got.DurationSecs, err, shorter*60)
 					}
 				}
@@ -618,7 +631,11 @@ func TestB2HourPairs(t *testing.T) {
 				if err != errWhichHalf {
 					t.Errorf("%q: %ds (err %v), want %v", text, got.DurationSecs, err, errWhichHalf)
 				}
-			case b-a <= 16:
+			case (b-a)*3600 > maxSessionSecs:
+				if err != errLength {
+					t.Errorf("%q: %ds (err %v), want it refused as too long", text, got.DurationSecs, err)
+				}
+			default:
 				if err != nil || got.DurationSecs != (b-a)*3600 {
 					t.Errorf("%q: %ds (err %v), want %ds", text, got.DurationSecs, err, (b-a)*3600)
 				}

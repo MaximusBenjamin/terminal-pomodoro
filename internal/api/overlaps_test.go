@@ -369,7 +369,9 @@ func TestB49OverlapAtSaving(t *testing.T) {
 				if r := c.SendPending(); r.Left != 1 {
 					t.Errorf("no connection: %+v, want it to wait", r)
 				}
+				d.mu.Lock() // fault reads it under this lock
 				down = false
+				d.mu.Unlock()
 				sendAll(t, c)
 				check("sent later", d, path)
 
@@ -712,8 +714,9 @@ func TestB51KilledBetweenEveryTwoSteps(t *testing.T) {
 
 			var cmd *exec.Cmd
 			var exit error
-			dead := make(chan struct{})
+			started, dead := make(chan struct{}), make(chan struct{})
 			kill := func() {
+				<-started // cmd is set
 				_ = cmd.Process.Kill()
 				<-dead
 			}
@@ -742,6 +745,7 @@ func TestB51KilledBetweenEveryTwoSteps(t *testing.T) {
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
+			close(started)
 			go func() { exit = cmd.Wait(); close(dead) }()
 			<-dead
 			s.Close()

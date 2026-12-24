@@ -650,6 +650,13 @@ func (c *Client) SaveNow(s NewSession) (kept bool, err error) {
 	if row == nil {
 		return false, nil
 	}
+	return c.sendKept(row)
+}
+
+// sendKept sends a row this window has just kept. kept means it still waits for
+// the network; a refused one is taken off this computer again and err is the
+// server's reason. Call it while holding lockSending.
+func (c *Client) sendKept(row map[string]interface{}) (kept bool, err error) {
 	c.send(row, func(row map[string]interface{}, failed error) {
 		if failed != nil && isRetryable(failed) {
 			kept = true
