@@ -83,9 +83,12 @@ func (m Model) split(seconds int) []api.NewSession {
 	var short api.NewSession // too short so far: it joins the next part
 	for i, s := range filled {
 		if short.ActualSeconds > 0 {
-			// Across a long break the start of the longer of the two is kept.
+			// Across a long break it stays with the longer of the two: just before
+			// s, in the break, or after short.
 			if !apart(short, s) || s.ActualSeconds <= short.ActualSeconds {
 				s.Start = short.Start
+			} else {
+				s.Start = s.Start.Add(-time.Duration(short.ActualSeconds) * time.Second)
 			}
 			s.ActualSeconds += short.ActualSeconds
 			short = api.NewSession{}

@@ -235,7 +235,7 @@ func TestB48LongPauseBeginsANewSession(t *testing.T) {
 			c.keys(" ").tick(5)
 			pause(c, time.Hour)
 			c.tick(half)
-		}, "Alpha 1805", []int{3605}},
+		}, "Alpha 1805", []int{3600}},
 		"the long pause, then 5 s": {func(c *clockedTimer) {
 			c.keys(" ").tick(half)
 			pause(c, time.Hour)
@@ -247,12 +247,12 @@ func TestB48LongPauseBeginsANewSession(t *testing.T) {
 			c.tick(3)
 			pause(c, time.Hour)
 			c.tick(half)
-		}, "Alpha 1808", []int{7208}},
+		}, "Alpha 1808", []int{7200}},
 		"a short stretch joins another subject across the pause": {func(c *clockedTimer) {
 			c.keys(" ").tick(5)
 			pause(c, time.Hour)
 			c.keys("j").tick(half)
-		}, "Beta 1805", []int{3605}},
+		}, "Beta 1805", []int{3600}},
 		"j during the long pause": {func(c *clockedTimer) {
 			c.keys(" ").tick(half).keys(" ", "j").pass(time.Hour).keys(" ").tick(half)
 		}, "Alpha 1800, Beta 1800", []int{0, half + 3600}},
@@ -265,7 +265,14 @@ func TestB48LongPauseBeginsANewSession(t *testing.T) {
 			c.tick(51)
 			pause(c, time.Hour)
 			c.tick(3)
-		}, "Alpha 62", []int{3608}},
+		}, "Alpha 62", []int{3600}},
+		"a pause of 5:00 after a joined short stretch": {func(c *clockedTimer) {
+			c.keys(" ").tick(9)
+			pause(c, 45*time.Minute)
+			c.tick(83)
+			pause(c, long)
+			c.tick(58)
+		}, "Alpha 92, Alpha 58", []int{2700, 9 + 2700 + 83 + 300}},
 		"the run still counts to 2 hours": {func(c *clockedTimer) {
 			c.keys(" ").tick(3600)
 			pause(c, time.Hour)
@@ -353,6 +360,13 @@ func TestB33SelectingASubjectSplits(t *testing.T) {
 	}
 }
 
+// breakOf is a pause or a sleep of up to an hour: often short, often close to
+// 5 minutes.
+func breakOf(r *rand.Rand) time.Duration {
+	ms := []int{r.IntN(100_000), r.IntN(400_000), 295_000 + r.IntN(20_000), r.IntN(3_600_000)}[r.IntN(4)]
+	return time.Duration(ms) * time.Millisecond
+}
+
 // B34 and B48: whatever is pressed, and however long the pauses and sleeps of
 // the computer are, the sessions add up to the chosen length, each subject keeps
 // the time it was selected, and no session lies outside the time the timer ran.
@@ -372,7 +386,7 @@ func TestB34SplittingGenerated(t *testing.T) {
 			c.clock = c.clock.Add(time.Duration(r.IntN(900)) * time.Millisecond)
 			switch n := r.IntN(13); {
 			case n < 4:
-				d := []int{r.IntN(12), r.IntN(60), r.IntN(400)}[r.IntN(3)]
+				d := []int{r.IntN(12), r.IntN(12), r.IntN(20), r.IntN(90), r.IntN(400)}[r.IntN(5)]
 				do(fmt.Sprint("tick ", d))
 				c.tick(d)
 			case n < 8:
@@ -383,10 +397,10 @@ func TestB34SplittingGenerated(t *testing.T) {
 				do("space")
 				c.keys(" ")
 				if c.state == Paused { // up to an hour, often under 5 minutes
-					c.clock = c.clock.Add(time.Duration(r.IntN([]int{100, 400, 3600}[r.IntN(3)]*1000)) * time.Millisecond)
+					c.clock = c.clock.Add(breakOf(r))
 				}
 			case n == 11: // the computer sleeps
-				d := time.Duration(r.IntN([]int{400, 3600}[r.IntN(2)]*1000)) * time.Millisecond
+				d := breakOf(r)
 				do(fmt.Sprint("sleep ", d))
 				c.clock = c.clock.Add(d)
 			case r.IntN(16) == 0: // long enough to be asked, and maybe to miss it
@@ -512,16 +526,11 @@ func wrongSplit(f *fakeClient, counted []int, at []time.Time, planned int) strin
 		case !seen[h]:
 			return fmt.Sprintf("session %d is on a subject that got no second", i)
 		case i > 0:
-			// The server keeps whole seconds. A short stretch joined across a
-			// long pause may reach under 10 s past it.
+			// The server keeps whole seconds.
 			prev := f.sessions[i-1]
 			end := prev.start.Truncate(time.Second).Add(length(prev.actual))
-			slack := time.Duration(0)
-			if !allLong {
-				slack = 9 * time.Second
-			}
 			start := s.start.Truncate(time.Second)
-			if !s.start.After(prev.start) || end.Sub(start) > slack {
+			if !s.start.After(prev.start) || start.Before(end) {
 				return fmt.Sprintf("session %d starts %v, session %d ends %v", i, start, i-1, end)
 			}
 			// Neighbours on one subject lie 5 minutes or more apart.
