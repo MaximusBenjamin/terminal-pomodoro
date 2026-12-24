@@ -103,13 +103,12 @@ tpom logout
 |-----|--------|
 | `space` | Start / pause |
 | `s` | Stop (prompts save/discard) |
-| `r` | Reset (prompts save/discard) |
 | `j` / `k` | Cycle habit |
 | `+` / `-` | Adjust time by 5 min |
 
 #### "Still studying?"
 
-The timer asks every 2 hours of timer time; running past the planned time does not trigger an extra question. Press `y` to answer. After 10 minutes without an answer it pauses, and the time since your last answer is only counted if you confirm it (`y`), not if you press `n`. On macOS and Windows it also asks sooner after 15 minutes without keyboard or mouse input.
+A session lasts at most 2 hours: then the timer stops and asks whether to save it. On macOS and Windows tpom asks "Still studying?" after 15 minutes without keyboard or mouse input. Press `y` to answer. After 10 minutes without an answer it pauses, and the time since your last answer is only counted if you confirm it (`y`), not if you press `n`.
 
 If you stop late, you can save all the time, only the planned time (`p`), or type the real time (`e`).
 

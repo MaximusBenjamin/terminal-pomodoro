@@ -54,8 +54,8 @@ func home(t *testing.T) {
 }
 
 // killed runs keys in another window and kills it. A key is pressed, "70s" is
-// time passing, and "window" opens one more window beside the others, which die
-// with it.
+// time passing, "idle" is an hour without keyboard or mouse, and "window" opens
+// one more window beside the others, which die with it.
 func killed(t *testing.T, keys ...string) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestKilledWindow$")
@@ -76,6 +76,8 @@ func TestKilledWindow(t *testing.T) {
 	for _, k := range strings.Split(keys, ",") {
 		if d, err := time.ParseDuration(k); err == nil {
 			m = run(m, d)
+		} else if k == "idle" {
+			m = away(m)
 		} else if k == "window" {
 			others = append(others, m)
 			m, _ = open(t)
@@ -118,10 +120,9 @@ func TestB29KilledRunIsOfferedOnce(t *testing.T) {
 		"running, up to 10 s are lost":   {[]string{" ", "79s"}, 70},
 		"paused":                         {[]string{" ", "73s", " "}, 73},
 		"at the save question":           {[]string{" ", "73s", "s"}, 73},
-		"at the reset question":          {[]string{" ", "73s", "r"}, 73},
 		"in overtime":                    {[]string{"-", "-", "-", "-", " ", "330s"}, 330},
-		"paused without an answer":       {[]string{" ", "7800s"}, 7800},
-		"after dropping unanswered time": {[]string{" ", "7200s", "y", "7800s", "n"}, 7200},
+		"paused without an answer":       {[]string{" ", "900s", "idle", "700s"}, 1500},
+		"after dropping unanswered time": {[]string{" ", "900s", "idle", "y", "900s", "idle", "700s", "n"}, 900},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home(t)
@@ -185,9 +186,9 @@ func TestB29TwoKilledWindows(t *testing.T) {
 	}
 }
 
-// B13: a plan read from a note is brought within 5 to 960 minutes.
+// B13: a plan read from a note is brought within 5 to 120 minutes.
 func TestB13PlanFromANoteIsBroughtWithinRange(t *testing.T) {
-	for from, want := range map[int]int{1: 5, 5: 5, 50: 50, 960: 960, 961: 960, 100000: 960} {
+	for from, want := range map[int]int{1: 5, 5: 5, 50: 50, 120: 120, 121: 120, 100000: 120} {
 		home(t)
 		killed(t, " ", "70s")
 		dir, err := api.DataDir()
@@ -255,11 +256,9 @@ func TestB32TimerElsewhere(t *testing.T) {
 	if m = press(m, " "); m.state != Paused || m.lastErr != elsewhere {
 		t.Fatalf("resume: state %v, %q", m.state, m.lastErr)
 	}
-	for _, key := range []string{"s", "r"} {
-		got, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
-		if got.state != Confirming || cmd != nil || got.lastErr != "" {
-			t.Errorf("%s from paused: state %v, a live write %v, %q", key, got.state, cmd != nil, got.lastErr)
-		}
+	got, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
+	if got.state != Confirming || cmd != nil || got.lastErr != "" {
+		t.Errorf("s from paused: state %v, a live write %v, %q", got.state, cmd != nil, got.lastErr)
 	}
 	if m.MayClearLive() {
 		t.Error("quitting would clear the other window's live status")
@@ -267,5 +266,51 @@ func TestB32TimerElsewhere(t *testing.T) {
 	f.taken = false
 	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")}); cmd == nil || !m.MayClearLive() {
 		t.Error("stopping with no other timer does not clear the live status")
+	}
+}
+
+// B44: killed at the question the limit opened, the run is offered once, at 2 h.
+func TestB44KilledAtTheQuestion(t *testing.T) {
+	home(t)
+	killed(t, " ", "7300s")
+	m, c := open(t)
+	offered(t, m, 7200)
+	m = press(m, "y")
+	if all := sessionsOf(t, c); m.state != Idle || len(all) != 1 || all[0].ActualSecs != 7200 {
+		t.Fatalf("state %v, saved %+v", m.state, all)
+	}
+	if again, _ := open(t); again.IsConfirming() {
+		t.Error("offered again")
+	}
+}
+
+// B44: a run of 3 hours noted by an older build is offered with its real length.
+func TestB44LongerNoteFromAnOlderBuild(t *testing.T) {
+	home(t)
+	killed(t, " ", "70s")
+	dir, err := api.DataDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes, _ := filepath.Glob(filepath.Join(dir, "runs", "offline", "*.json"))
+	if len(notes) != 1 {
+		t.Fatalf("notes: %v", notes)
+	}
+	data, err := os.ReadFile(notes[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := strings.Replace(string(data), `"elapsed":70`, `"elapsed":10800`, 1)
+	if err := os.WriteFile(notes[0], []byte(changed), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m, c := open(t)
+	offered(t, m, 10800)
+	if view := m.View(); !showsBig(view, "3:00:00") || strings.Contains(view, "at most 2 hours") {
+		t.Errorf("the question:\n%s", view)
+	}
+	m = press(m, "y")
+	if all := sessionsOf(t, c); m.state != Idle || len(all) != 1 || all[0].ActualSecs != 10800 {
+		t.Errorf("state %v, saved %+v", m.state, all)
 	}
 }

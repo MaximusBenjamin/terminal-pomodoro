@@ -125,7 +125,7 @@ func TestB35LiveStatusInTheOrderOfTheKeys(t *testing.T) {
 	for range 2000 {
 		keys := []string{" "}
 		for range 2 + r.IntN(10) {
-			switch k := []string{" ", " ", "j", "k", "s", "r", "x", "y", "tick"}[r.IntN(9)]; k {
+			switch k := []string{" ", " ", "j", "k", "s", "x", "y", "tick"}[r.IntN(8)]; k {
 			case "tick":
 				for range 1 + r.IntN(15) {
 					keys = append(keys, k)

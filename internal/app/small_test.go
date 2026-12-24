@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -229,6 +231,15 @@ func bigRow(text string) string {
 	return strings.Join(parts, " ")
 }
 
+// asked is m with "Still studying?" open. Only the computer's idle time raises
+// it, which a test cannot set, so this does what the timer then does.
+func asked(m tea.Model) tea.Model {
+	a := m.(Model)
+	open := reflect.ValueOf(&a.timer).Elem().FieldByName("asking")
+	reflect.NewAt(open.Type(), unsafe.Pointer(open.UnsafeAddr())).Elem().SetBool(true)
+	return a
+}
+
 // timerStates is the timer in each state, with what the screen has to say.
 func timerStates(t *testing.T) map[string]struct {
 	m    tea.Model
@@ -239,7 +250,7 @@ func timerStates(t *testing.T) map[string]struct {
 	running, wait := ticks(t, idle)
 	running = wait(running, 775)
 	over := wait(running, 800) // 25 minutes planned, 26:15 counted
-	asking := wait(running, 2*60*60-775)
+	asking := asked(wait(running, 30*60-775))
 	missed := wait(asking, 10*60)
 	stopped := keys(running, "s")
 	type state = struct {
@@ -251,8 +262,8 @@ func timerStates(t *testing.T) map[string]struct {
 		"running":  {running, []string{"12:05", "running", "space"}},
 		"paused":   {keys(running, " "), []string{"12:05", "paused", "space"}},
 		"overtime": {over, []string{"26:15", "overtime", "space"}},
-		"asking":   {asking, []string{"120:00", "overtime", "Still studying?", "y still studying"}},
-		"missed":   {missed, []string{"130:00", "no answer", "Were you still studying?", "y count it"}},
+		"asking":   {asking, []string{"30:00", "overtime", "Still studying?", "y still studying"}},
+		"missed":   {missed, []string{"40:00", "no answer", "Were you still studying?", "y count it"}},
 		"stopped":  {stopped, []string{"12:55", "save this session?", "y save"}},
 	}
 }
@@ -265,12 +276,6 @@ func TestB41TimerShowsTimeSubjectState(t *testing.T) {
 			// On a narrow line the subject is cut short to keep time and state.
 			for i, want := range append(s.want, "sub") {
 				if i == 0 { // the time, as text or in big digits
-					if len(want) == 6 {
-						want = "2:00:00" // 100 minutes and more
-						if name == "missed" {
-							want = "2:10:00"
-						}
-					}
 					if strings.Contains(said, want) || strings.Contains(screen, bigRow(want)) {
 						continue
 					}
@@ -335,7 +340,7 @@ func TestB41TabBarTakesOneLine(t *testing.T) {
 	}
 	m := studying(t)
 	asking, wait := ticks(t, m)
-	asking = wait(asking, 2*60*60)
+	asking = asked(wait(asking, 15*60))
 	for tab := common.TimerTab; tab <= common.SettingsTab; tab++ {
 		for _, width := range []int{20, 30, 40, 46, 47, 55, 65, 74, 80, 100, 158} {
 			m.StartOn(tab)

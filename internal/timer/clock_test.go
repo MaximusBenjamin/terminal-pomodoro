@@ -54,20 +54,23 @@ func showsBig(view, text string) bool {
 // B12: the big digits read the real time, counting down, in overtime, paused,
 // at the save question and mirrored from a phone, and fit 40 columns.
 func TestB12ClockShowsTheRealTime(t *testing.T) {
-	const most = 960 * 60
-	for _, s := range []int{0, 59, 59 * 60, 99*60 + 59, 100 * 60, 129*60 + 59, 600 * 60, most} {
+	// A run here goes to 2 hours; one mirrored from a phone may show any time.
+	const most, far = 120 * 60, 960 * 60
+	for _, s := range []int{0, 59, 59 * 60, 99*60 + 59, 100 * 60, most, 129*60 + 59, 600 * 60, far} {
 		cases := map[string]Model{
-			"counting down":   {state: Running, plannedMinutes: 960, elapsed: most - s},
-			"paused":          {state: Paused, plannedMinutes: 960, elapsed: most - s},
-			"overtime":        {state: Overtime, elapsed: s},
-			"paused overtime": {state: Paused, elapsed: s},
-			"save question":   {state: Confirming, plannedMinutes: 25, elapsed: s},
 			"mirrored overtime": {remote: &common.LiveState{
 				State: "overtime", PlannedMinutes: 0, ElapsedBaseSeconds: s, Source: "ios"}},
 		}
 		if s > 0 {
 			cases["mirrored"] = Model{remote: &common.LiveState{
-				State: "paused", PlannedMinutes: 960, ElapsedBaseSeconds: most - s, Source: "ios"}}
+				State: "paused", PlannedMinutes: 960, ElapsedBaseSeconds: far - s, Source: "ios"}}
+		}
+		if s <= most {
+			cases["counting down"] = Model{state: Running, plannedMinutes: 120, elapsed: most - s}
+			cases["paused"] = Model{state: Paused, plannedMinutes: 120, elapsed: most - s}
+			cases["overtime"] = Model{state: Overtime, elapsed: s}
+			cases["paused overtime"] = Model{state: Paused, elapsed: s}
+			cases["save question"] = Model{state: Confirming, plannedMinutes: 25, elapsed: s}
 		}
 		for name, m := range cases {
 			// An 80x24 terminal and a 40 column one (the app takes 8 off).
@@ -86,23 +89,23 @@ func TestB12ClockShowsTheRealTime(t *testing.T) {
 	}
 }
 
-// B13: + stops at 960 minutes, and a session of that plan can be saved.
+// B13: + stops at 120 minutes, and a session of that plan can be saved.
 func TestB13PlanStopsAtTheMaximum(t *testing.T) {
 	f := &fakeClient{}
 	m := Model{client: f, plannedMinutes: 25, habit: common.Habit{ID: 1}}
 	for range 400 {
 		m = press(m, "+")
 	}
-	if m.plannedMinutes != 960 {
-		t.Fatalf("planned %d minutes after 400 presses of +, want 960", m.plannedMinutes)
+	if m.plannedMinutes != 120 {
+		t.Fatalf("planned %d minutes after 400 presses of +, want 120", m.plannedMinutes)
 	}
 	m = press(run(press(m, " "), 2*time.Second), "s")
 	press(m, "y")
-	if len(f.sessions) != 1 || f.sessions[0].planned != 960 || f.sessions[0].actual != 2 {
-		t.Fatalf("saved %+v, want 2 s of a 960 minute plan", f.sessions)
+	if len(f.sessions) != 1 || f.sessions[0].planned != 120 || f.sessions[0].actual != 2 {
+		t.Fatalf("saved %+v, want 2 s of a 120 minute plan", f.sessions)
 	}
-	if m = press(press(m, "x"), "-"); m.plannedMinutes != 955 {
-		t.Errorf("planned %d after one -, want 955", m.plannedMinutes)
+	if m = press(press(m, "x"), "-"); m.plannedMinutes != 115 {
+		t.Errorf("planned %d after one -, want 115", m.plannedMinutes)
 	}
 }
 

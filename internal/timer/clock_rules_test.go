@@ -14,7 +14,7 @@ import (
 // B12 for every second up to past the longest session.
 func TestB12ClockAtEverySecond(t *testing.T) {
 	m := Model{client: &fakeClient{}, state: Confirming}
-	for s := 0; s <= 961*60; s++ {
+	for s := 0; s <= 121*60; s++ {
 		m.elapsed = s
 		if !showsBig(m.renderBigTime(), wantClock(s)) {
 			t.Fatalf("at %d s: want %s\n%s", s, wantClock(s), m.renderBigTime())
@@ -28,7 +28,7 @@ func TestB12ClockAtEverySecond(t *testing.T) {
 func TestB15GeneratedPausesLoseNoTime(t *testing.T) {
 	for seed := range uint64(3000) {
 		r := rand.New(rand.NewPCG(seed, 15))
-		m, _ := started(960)
+		m, _ := started(120)
 		var ran time.Duration
 		pauses := 1 + r.IntN(40)
 		for range pauses {
@@ -102,12 +102,12 @@ func (c *flakyClient) KeepSessions([]api.NewSession) error {
 
 // B14 and B13 over generated key presses: a run in progress never shows a
 // warning, an idle timer shows at most the offline text, and the plan stays
-// within 5 to 960.
+// within 5 to 120.
 func TestB14B13GeneratedKeysLeaveNoStaleWarning(t *testing.T) {
-	keys := []string{" ", " ", "s", "r", "x", "y", "c", "p", "e", "n", "esc", "enter", "1", "h", "j", "+", "+", "-", "tick", "tick", "tick", "sent"}
+	keys := []string{" ", " ", "s", "x", "y", "c", "p", "e", "n", "esc", "enter", "1", "h", "j", "+", "+", "-", "tick", "tick", "tick", "sent"}
 	for seed := range uint64(4000) {
 		r := rand.New(rand.NewPCG(seed, 14))
-		m := Model{client: &flakyClient{r: r}, plannedMinutes: []int{5, 25, 950, 960}[r.IntN(4)]}
+		m := Model{client: &flakyClient{r: r}, plannedMinutes: []int{5, 25, 110, 120}[r.IntN(4)]}
 		m.SetHabits([]common.Habit{art, maths})
 		var pressed []string
 		for range 120 {
@@ -122,7 +122,7 @@ func TestB14B13GeneratedKeysLeaveNoStaleWarning(t *testing.T) {
 				m = press(m, k)
 			}
 			switch {
-			case m.plannedMinutes < 5 || m.plannedMinutes > 960:
+			case m.plannedMinutes < 5 || m.plannedMinutes > 120:
 				t.Fatalf("seed %d: planned %d after %q", seed, m.plannedMinutes, pressed)
 			case m.IsActive() && m.lastErr != "":
 				t.Fatalf("seed %d: a run shows %q after %q", seed, m.lastErr, pressed)

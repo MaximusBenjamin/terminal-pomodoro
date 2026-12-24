@@ -53,7 +53,7 @@ func TestB8IdleTimerFollowsTheList(t *testing.T) {
 // leaves the list, the session is saved on it, and only then it goes.
 func TestB9RunKeepsItsArchivedSubject(t *testing.T) {
 	for name, keys := range map[string][]string{
-		"running": nil, "paused": {" "}, "asking": {"s"}, "reset": {"r"},
+		"running": nil, "paused": {" "}, "asking": {"s"},
 	} {
 		for _, end := range []string{"y", "x"} {
 			f := &fakeClient{}

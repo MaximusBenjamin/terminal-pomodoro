@@ -178,7 +178,9 @@ func TestB32SpaceAtTheSameMoment(t *testing.T) {
 		}
 		for _, w := range []*testApp{a, b} {
 			if w.running() {
-				w.m, _ = w.m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")}) // nothing counted: reset
+				for _, k := range []string{"s", "x"} { // stop and discard
+					w.m, _ = w.m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)})
+				}
 			}
 		}
 	}

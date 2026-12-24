@@ -61,7 +61,7 @@ func (m Model) handleEntry(msg tea.KeyMsg) (Model, tea.Cmd) {
 	case tea.KeyEnter:
 		seconds, ok := parseStudyTime(m.entry)
 		if !ok {
-			m.lastErr = "Enter minutes, 1h30m or 1:30"
+			m.lastErr = "Enter at most 2 hours: minutes, 1h30m or 1:30"
 			return m, nil
 		}
 		return m.save(seconds)
@@ -69,8 +69,8 @@ func (m Model) handleEntry(msg tea.KeyMsg) (Model, tea.Cmd) {
 	return m, nil
 }
 
-// maxSession is the longest session the database accepts (sessions_sane).
-const maxSession = 16 * time.Hour
+// maxSession is the longest run, and so the longest session.
+const maxSession = 2 * time.Hour
 
 // clampPlan brings planned minutes within 5 and the longest session.
 func clampPlan(minutes int) int {
@@ -89,15 +89,15 @@ func offline(n int) string {
 }
 
 // parseStudyTime accepts minutes ("90"), a duration ("1h30m") or h:mm ("1:30")
-// and returns seconds. Anything under a minute or over 16 hours (the longest
-// session the database accepts) is rejected.
+// and returns seconds. Anything under a minute or over the longest session is
+// rejected.
 func parseStudyTime(s string) (int, bool) {
 	s = strings.ToLower(strings.ReplaceAll(s, " ", ""))
 	var d time.Duration
 	if h, min, found := strings.Cut(s, ":"); found {
 		hours, errH := strconv.Atoi(h)
 		minutes, errM := strconv.Atoi(min)
-		if errH != nil || errM != nil || hours < 0 || hours > 16 || len(min) != 2 || minutes < 0 || minutes > 59 {
+		if errH != nil || errM != nil || hours < 0 || hours > int(maxSession/time.Hour) || len(min) != 2 || minutes < 0 || minutes > 59 {
 			return 0, false
 		}
 		d = time.Duration(hours)*time.Hour + time.Duration(minutes)*time.Minute

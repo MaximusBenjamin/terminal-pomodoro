@@ -310,30 +310,25 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, tea.Quit
 
-		case "l":
-			if m.timer.IsConfirming() {
-				break
-			}
+		case "h", "l":
 			if m.activeTab == common.LogTab && m.log.IsEditing() {
 				break
 			}
 			if m.activeTab == common.TodoTab && (m.todo.IsEditing() || m.todo.IsConfirming()) {
 				break
 			}
-			m.setTab((m.activeTab + 1) % numTabs)
-			return m, m.refreshTab()
-
-		case "h":
+			next := (m.activeTab + 1) % numTabs
+			if msg.String() == "h" {
+				next = (m.activeTab + numTabs - 1) % numTabs
+			}
+			// The save question holds the Timer; from another tab both lead there.
 			if m.timer.IsConfirming() {
-				break
+				if m.activeTab == common.TimerTab {
+					break
+				}
+				next = common.TimerTab
 			}
-			if m.activeTab == common.LogTab && m.log.IsEditing() {
-				break
-			}
-			if m.activeTab == common.TodoTab && (m.todo.IsEditing() || m.todo.IsConfirming()) {
-				break
-			}
-			m.setTab((m.activeTab + numTabs - 1) % numTabs)
+			m.setTab(next)
 			return m, m.refreshTab()
 		}
 
@@ -485,7 +480,7 @@ func (m Model) updateActiveTab(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m Model) updateAll(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 	var cmd tea.Cmd
-	wasAsking := m.timer.NeedsAnswer()
+	wasAsking, wasConfirming := m.timer.NeedsAnswer(), m.timer.IsConfirming()
 
 	m.timer, cmd = m.timer.Update(msg)
 	cmds = append(cmds, cmd)
@@ -502,9 +497,11 @@ func (m Model) updateAll(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.todo, cmd = m.todo.Update(msg)
 	cmds = append(cmds, cmd)
 
-	// Bring a new "Still studying?" question into view, unless that would
-	// interrupt typing on another tab.
-	if !wasAsking && m.timer.NeedsAnswer() && !m.isTyping() {
+	// Bring a new "Still studying?" question, or a run that stopped by itself,
+	// into view, unless that would interrupt typing on another tab.
+	asks := !wasAsking && m.timer.NeedsAnswer()
+	stopped := !wasConfirming && m.timer.IsConfirming()
+	if (asks || stopped) && !m.isTyping() {
 		m.setTab(common.TimerTab)
 	}
 
@@ -515,7 +512,7 @@ func (m Model) updateAll(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m Model) isTyping() bool {
 	switch m.activeTab {
 	case common.LogTab:
-		return m.log.IsEditing()
+		return m.log.IsEditing() || m.log.IsConfirming()
 	case common.TodoTab:
 		return m.todo.IsEditing() || m.todo.IsConfirming()
 	case common.HabitsTab:

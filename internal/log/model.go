@@ -121,6 +121,9 @@ func (m Model) IsEditing() bool {
 	return m.mode == modeAdd || m.mode == modeEdit
 }
 
+// IsConfirming returns true when the delete confirm prompt is open.
+func (m Model) IsConfirming() bool { return m.mode == modeConfirmDelete }
+
 // Update handles messages.
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {

@@ -74,10 +74,9 @@ type Model struct {
 	progress      progress.Model
 
 	// Confirming state
-	confirmIsReset bool // true = reset confirmation, false = stop confirmation
-	entering       bool // typing the real study time
-	entry          string
-	lastErr        string
+	entering bool // typing the real study time
+	entry    string
+	lastErr  string
 
 	// live_state anchor for cross-device sync (see internal/api live_state methods).
 	// segmentStart / segmentBaseElapsed describe the current running segment so a
@@ -264,8 +263,6 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 			if m.state == Idle && m.plannedMinutes > 5 {
 				m.plannedMinutes -= 5
 			}
-		case "r":
-			return m.handleReset()
 		case "j", "down":
 			return m.cycleHabit(1), nil
 		case "k", "up":
@@ -304,7 +301,10 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 		}
 
 	case common.HabitSelectedMsg:
-		m.setHabitByID(msg.ID)
+		// At the save question the subject shown stays the one that is saved.
+		if m.state != Confirming {
+			m.setHabitByID(msg.ID)
+		}
 
 	case common.HabitsLoadedMsg:
 		m.problem = api.LoadProblem(msg.Err)
@@ -380,28 +380,10 @@ func (m Model) handleStop() (Model, tea.Cmd) {
 	}
 
 	m.asking = false
-	m.confirmIsReset = false
 	m.state = Confirming
 	m.lastErr = ""
 	// The run is over (ticking stopped); clear the published live state now.
 	// Saving the session is independent and happens in handleConfirm.
-	return m, m.publish(m.client.ClearLiveState)
-}
-
-func (m Model) handleReset() (Model, tea.Cmd) {
-	if m.state == Idle || m.state == Confirming {
-		return m, nil
-	}
-	// If there's elapsed time, ask for confirmation
-	if m.elapsed > 0 {
-		m.asking = false
-		m.confirmIsReset = true
-		m.state = Confirming
-		m.lastErr = ""
-		return m, m.publish(m.client.ClearLiveState)
-	}
-	// Nothing elapsed, just reset
-	m.reset()
 	return m, m.publish(m.client.ClearLiveState)
 }
 
@@ -414,6 +396,15 @@ func (m Model) handleTick() (Model, tea.Cmd) {
 	m.elapsed++
 	m.tickCount++
 	cmds := []tea.Cmd{}
+
+	// The longest session: the run stops as with s, and a question still open
+	// counts as missed.
+	if m.elapsed >= secs(maxSession) {
+		unanswered := m.asking
+		m, stop := m.handleStop()
+		m.missed = unanswered
+		return m, tea.Batch(playBells(), stop)
+	}
 
 	if m.state == Running && m.remaining() == 0 {
 		m.state = Overtime
@@ -436,8 +427,6 @@ func (m Model) handleTick() (Model, tea.Cmd) {
 				return client.PatchLiveState("paused", nil, base)
 			}))
 		}
-	} else if m.checkDue() {
-		cmds = append(cmds, m.ask())
 	} else if m.elapsed%secs(idlePoll) == 0 {
 		cmds = append(cmds, idleCmd())
 	}
@@ -575,6 +564,9 @@ func (m Model) View() string {
 	// What stands between the status and the keys; "" is a blank line.
 	var more []string
 	if m.state == Confirming {
+		if m.elapsed == secs(maxSession) {
+			more = append(more, common.MutedStyle.Render("A session lasts at most 2 hours."))
+		}
 		if split := m.renderSplit(); split != "" {
 			more = append(more, split)
 		}
@@ -859,9 +851,6 @@ func (m Model) renderStatus() string {
 	case Overtime:
 		return common.SuccessStyle.Render("overtime")
 	case Confirming:
-		if m.confirmIsReset {
-			return common.WarningStyle.Render("save before resetting?")
-		}
 		return common.WarningStyle.Render("save this session?")
 	}
 	return ""
@@ -903,7 +892,7 @@ func (m Model) helpKeys() []keyHelp {
 	case m.NeedsAnswer():
 		return []keyHelp{{"y", "still studying"}, {"s", "stop"}, {"space", "pause"}}
 	}
-	return []keyHelp{{"space", "start/pause"}, {"s", "stop"}, {"j/k", "habit"}, {"+/-", "adjust time"}, {"r", "reset"}}
+	return []keyHelp{{"space", "start/pause"}, {"s", "stop"}, {"j/k", "habit"}, {"+/-", "adjust time"}}
 }
 
 // renderHelp is the keys, wrapped to width; on one line when it is 0.

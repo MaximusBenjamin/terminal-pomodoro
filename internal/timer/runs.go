@@ -157,6 +157,6 @@ func (m *Model) offer() {
 	}
 	m.plannedMinutes = clampPlan(n.PlannedMinutes)
 	m.elapsed, m.startedAt = n.Elapsed, n.Parts[0].Start
-	m.state, m.confirmIsReset, m.remote = Confirming, false, nil
+	m.state, m.remote = Confirming, nil
 	m.lastErr = fmt.Sprintf("tpom was closed during this session (until %s). Save it?", n.UpdatedAt.Local().Format("15:04"))
 }

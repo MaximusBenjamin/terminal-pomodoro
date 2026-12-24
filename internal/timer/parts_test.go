@@ -71,6 +71,12 @@ func (c *clockedTimer) tick(n int) *clockedTimer {
 	return c
 }
 
+// idle lets an hour without keyboard or mouse input be noticed.
+func (c *clockedTimer) idle() *clockedTimer {
+	c.Model = away(c.Model)
+	return c
+}
+
 // split is the saved sessions as "Alpha 20, Beta 15".
 func split(f *fakeClient) string {
 	var s []string
@@ -147,11 +153,11 @@ func TestB33SwitchingSubjectSplitsTheTime(t *testing.T) {
 			c.keys(" ").tick(295).keys("j").tick(200).keys("s", "p")
 		}, "Alpha 300"},
 		"confirmed only": {25, func(c *clockedTimer) {
-			c.keys(" ").tick(3600).keys("j").tick(3600).keys("y", "k").tick(9000).keys("s", "c")
-		}, "Alpha 3600, Beta 3600"},
+			c.keys(" ").tick(1800).keys("j").tick(1800).idle().keys("y", "k").tick(900).idle().tick(600).keys("s", "c")
+		}, "Alpha 1800, Beta 1800"},
 		"unanswered time dropped, after a switch in it": {25, func(c *clockedTimer) {
-			c.keys(" ").tick(7200).keys("y").tick(100).keys("j").tick(9000).keys("n", " ").tick(30).keys("s", "y")
-		}, "Alpha 7200, Beta 30"},
+			c.keys(" ").tick(3600).idle().keys("y").tick(100).keys("j").tick(900).idle().tick(600).keys("n", " ").tick(30).keys("s", "y")
+		}, "Alpha 3600, Beta 30"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newClocked(t, tc.planned)
@@ -248,14 +254,14 @@ func TestB34SplittingGenerated(t *testing.T) {
 					c.clock = c.clock.Add(time.Duration(r.IntN(100000)) * time.Millisecond)
 				}
 			case r.IntN(16) == 0: // long enough to be asked, and maybe to miss it
-				do("tick 7300, maybe y")
-				c.tick(7300)
+				do("tick 900, idle, tick 700, maybe y")
+				c.tick(900).idle().tick([]int{0, 700}[r.IntN(2)])
 				if c.asking && r.IntN(2) == 0 {
 					c.keys("y")
 				}
 				if r.IntN(2) == 0 {
-					do("k, tick 8000, maybe n")
-					c.keys("k").tick(8000)
+					do("k, tick 900, idle, tick 700, maybe n")
+					c.keys("k").tick(900).idle().tick(700)
 					if c.missed && r.IntN(2) == 0 {
 						c.keys("n")
 					}
@@ -286,15 +292,12 @@ func TestB34SplittingGenerated(t *testing.T) {
 		case 3:
 			if late {
 				minutes := 1 + r.IntN(2+elapsed/30)
-				chosen, way = min(minutes, 960)*60, "e"
+				chosen, way = min(minutes, 120)*60, "e"
 				c.enter(strconv.Itoa(chosen / 60))
 			}
 		}
 		if way != "e" {
 			c.keys(way)
-		}
-		if chosen > 57600 {
-			continue // no server takes it, split or not
 		}
 		ways[way]++
 		if len(c.f.sessions) > 1 {
@@ -344,7 +347,7 @@ func wrongSplit(f *fakeClient, counted []int, planned int) string {
 		h := f.habits[i]
 		total, overtime, got[h] = total+s.actual, overtime+s.overtime, got[h]+s.actual
 		switch {
-		case s.actual < 1 || s.actual > 57600 || s.overtime < 0 || s.overtime > s.actual:
+		case s.actual < 1 || s.actual > 7200 || s.overtime < 0 || s.overtime > s.actual:
 			return fmt.Sprintf("session %d out of bounds", i)
 		case s.planned != planned || s.completed != (len(counted) >= planned*60):
 			return fmt.Sprintf("session %d: not the run's plan", i)
