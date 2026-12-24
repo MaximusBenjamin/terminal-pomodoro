@@ -42,13 +42,13 @@ type Model struct {
 	// exporting is set while an export runs; exported is what the last one
 	// came to, and exportErr why it failed.
 	exporting bool
-	exported  string
+	exported  api.Exported
 	exportErr error
 }
 
 // exportedMsg is what an export came to.
 type exportedMsg struct {
-	path string
+	made api.Exported
 	err  error
 }
 
@@ -120,7 +120,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		}
 
 	case exportedMsg:
-		m.exporting, m.exported, m.exportErr = false, msg.path, msg.err
+		m.exporting, m.exported, m.exportErr = false, msg.made, msg.err
 
 	case tea.KeyMsg:
 		m.notice = ""
@@ -144,8 +144,8 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			if !m.exporting {
 				m.exporting = true
 				return m, func() tea.Msg {
-					path, err := m.client.Export("")
-					return exportedMsg{path, err}
+					made, err := m.client.Export("")
+					return exportedMsg{made, err}
 				}
 			}
 		case "p":
@@ -278,8 +278,11 @@ func (m Model) View() string {
 		add(0, indent.Render(common.WarningStyle.Render("Exporting your data…")))
 	case m.exportErr != nil:
 		add(0, indent.Render(common.WarningStyle.Render("Not exported: "+m.exportErr.Error())))
-	case m.exported != "":
-		add(0, indent.Render(common.SuccessStyle.Render("Your data is in "+m.exported)))
+	case m.exported.Path != "":
+		add(0, indent.Render(common.SuccessStyle.Render("Your data is in "+m.exported.Path)))
+		if warning := m.exported.Warning(); warning != "" {
+			add(0, indent.Render(common.WarningStyle.Render(warning)))
+		}
 	}
 	add(1, "")
 

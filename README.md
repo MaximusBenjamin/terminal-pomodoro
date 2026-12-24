@@ -215,7 +215,7 @@ This makes a new folder `tpom-export-<date>` in your home folder (or in the fold
 - `subjects.csv` (archived ones too) and `todos.csv` (every day).
 - `tpom-data.json`: everything, exactly as it is stored: also your settings, profile, groups, live status, email, and what is only on this computer, such as sessions still waiting to be sent and timer runs not yet saved.
 
-The CSV files open in Excel with a double click. In them a text that begins with `=`, `+`, `-` or `@` gets a `'` in front, so that Excel does not run it as a formula. Your password and sign-in are never in an export. Signed in, it needs an internet connection; used offline, it exports what is on this computer.
+The CSV files open in Excel with a double click. In them a text that begins with `=`, `+`, `-` or `@` gets a `'` in front, so that Excel does not run it as a formula. If a file on this computer is damaged, the rest is still exported: the damaged file is put in the folder as it is, and tpom names it. Your password and sign-in are never in an export. Signed in, it needs an internet connection; used offline, it exports what is on this computer.
 
 ## Data
 

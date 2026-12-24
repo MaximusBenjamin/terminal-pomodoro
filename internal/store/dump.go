@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // Dump is everything in the database that tpom kept on this computer before
@@ -22,8 +23,7 @@ func ReadDump(path string) (*Dump, error) {
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
-	name := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: "mode=ro"}
-	db, err := sql.Open("sqlite", name.String())
+	db, err := sql.Open("sqlite", address(filepath.ToSlash(path)))
 	if err != nil {
 		return nil, err
 	}
@@ -38,6 +38,14 @@ func ReadDump(path string) (*Dump, error) {
 		CAST(end_time AS TEXT) AS end_time, planned_minutes, actual_seconds, overtime_seconds, completed
 		FROM sessions ORDER BY id`)
 	return &d, err
+}
+
+// address is the address of the database at path, to read only.
+func address(path string) string {
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path // C:/Users/…: without it C: is taken for a server
+	}
+	return (&url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro"}).String()
 }
 
 func readAll(db *sql.DB, query string) ([]map[string]any, error) {

@@ -37,6 +37,9 @@ type exportData struct {
 	TimeZone   string         `json:"time_zone"` // of the times in the CSV files
 	Account    *accountExport `json:"account"`   // null in offline use
 	Computer   computerExport `json:"this_computer"`
+	// Unreadable are the files on this computer that could not be read, with
+	// what became of them.
+	Unreadable []string `json:"unreadable_files"`
 }
 
 // accountExport holds the rows as the server has them, so a column added later
@@ -65,16 +68,14 @@ type computerExport struct {
 	Waiting []json.RawMessage `json:"waiting_sessions"`
 	Refused []refusedRow      `json:"refused_sessions"`
 	Runs    []localFile       `json:"saved_runs"`
-	Damaged []localFile       `json:"damaged_files"`
 	Offline *offlineData      `json:"offline"`
 	OldDB   *store.Dump       `json:"old_database"`
 }
 
-// localFile is a file of tpom as it is: Text when it is not readable JSON.
+// localFile is a JSON file of tpom as it is.
 type localFile struct {
 	File string          `json:"file"`
-	Data json.RawMessage `json:"data,omitempty"`
-	Text string          `json:"text,omitempty"`
+	Data json.RawMessage `json:"data"`
 }
 
 // The rows of the CSV files.
@@ -107,15 +108,45 @@ type exporter struct {
 	sessions []exportSession
 	habits   []exportHabit
 	todos    []exportTodo
+	aside    []exportFile // see setAside
+}
+
+// setAside puts a file that cannot be understood in the export as it is, and
+// notes its name, so that it does not stop the rest.
+func (e *exporter) setAside(path string) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	name, note := filepath.Base(path), "copied as it is"
+	if err != nil {
+		note = "not copied: " + withoutPath(err).Error()
+	} else {
+		e.aside = append(e.aside, exportFile{name, data})
+	}
+	e.data.Unreadable = append(e.data.Unreadable, name+" ("+note+")")
+}
+
+// Exported is what an export made.
+type Exported struct {
+	Path       string // of the folder
+	Unreadable []string
+}
+
+// Warning says what is missing from the export; "" when it is complete.
+func (x Exported) Warning() string {
+	if len(x.Unreadable) == 0 {
+		return ""
+	}
+	return "Not complete. tpom could not read: " + strings.Join(x.Unreadable, ", ")
 }
 
 // errExportOffline means the account could not be read for lack of a connection.
 var errExportOffline = errors.New("a full export needs an internet connection. Nothing was written")
 
 // Export writes all data of this person to a new folder in the folder dir ("":
-// the home folder) and returns its full path. On an error nothing is left
-// behind.
-func (c *Client) Export(dir string) (string, error) {
+// the home folder). On an error nothing is left behind.
+func (c *Client) Export(dir string) (Exported, error) {
 	var err error
 	if dir == "" {
 		dir, err = os.UserHomeDir()
@@ -123,18 +154,19 @@ func (c *Client) Export(dir string) (string, error) {
 		dir, err = filepath.Abs(dir)
 	}
 	if err != nil {
-		return "", err
+		return Exported{}, err
 	}
 	now := time.Now()
 	e := exporter{zone: time.Local, data: exportData{Format: "tpom-export", Version: exportVersion, ExportedAt: now.UTC()}}
 	if err := c.collect(&e); err != nil {
-		return "", exportError(err)
+		return Exported{}, exportError(err)
 	}
 	files, err := e.files(listSeparator())
 	if err != nil {
-		return "", err
+		return Exported{}, err
 	}
-	return writeExport(dir, "tpom-export-"+now.Format("2006-01-02"), files)
+	path, err := writeExport(dir, "tpom-export-"+now.Format("2006-01-02"), append(files, e.aside...))
+	return Exported{path, e.data.Unreadable}, err
 }
 
 // exportError says in plain words why the account could not be read.
@@ -161,33 +193,39 @@ func (c *Client) collect(e *exporter) error {
 			return err
 		}
 		for _, kind := range []string{"pending", "refused"} {
-			damaged, err := readLocal(folder, kind+"_sessions_"+c.userID+".damaged-*.json")
-			if err != nil {
-				return err
+			for _, path := range e.matching(folder, kind+"_sessions_"+c.userID+".damaged-*.json") {
+				e.setAside(path)
 			}
-			here.Damaged = append(here.Damaged, damaged...)
 		}
 	}
 	// Signed in, there is an offline file too while it could not be moved to
 	// the account.
 	if HasOfflineData() {
 		if err := e.collectOffline(c.local); err != nil {
-			return err
+			if c.local != nil {
+				return err // there is nothing else to export
+			}
+			e.setAside(filepath.Join(folder, offlineFile))
 		}
 	}
 	for _, user := range []string{c.userID, "offline"} {
 		if user == "" {
 			continue
 		}
-		runs, err := readLocal(filepath.Join(folder, "runs", user), "*.json")
-		if err != nil {
-			return err
+		for _, path := range e.matching(filepath.Join(folder, "runs", user), "*.json") {
+			data, err := os.ReadFile(path)
+			if err == nil && json.Valid(data) {
+				here.Runs = append(here.Runs, localFile{filepath.Base(path), data})
+			} else {
+				e.setAside(path) // nothing, if it has just been saved
+			}
 		}
-		here.Runs = append(here.Runs, runs...)
 	}
 	old := filepath.Join(folder, "pomo.db")
 	if here.OldDB, err = store.ReadDump(old); err != nil {
-		return fmt.Errorf("reading %s: %w", old, err)
+		here.OldDB = nil
+		e.setAside(old)
+		e.setAside(old + "-wal") // its newest rows, if they are not in it yet
 	}
 	e.data.TimeZone = e.zoneName()
 	return nil
@@ -259,56 +297,67 @@ func (c *Client) collectAccount(e *exporter) error {
 	if err != nil {
 		return err
 	}
-	saved := map[slot]bool{}
+	// The same session has the same length too; another one that began in the
+	// same second is exported as well.
+	type key struct {
+		slot
+		seconds int
+	}
+	saved := map[key]bool{}
 	for _, s := range sessions {
-		saved[slot{strconv.Itoa(s.HabitID), s.StartTime.Unix()}] = true
+		saved[key{slot{strconv.Itoa(s.HabitID), s.StartTime.Unix()}, s.ActualSeconds}] = true
 		e.sessions = append(e.sessions, exportSession{s, names[s.HabitID], inAccount})
 	}
 
 	// A waiting session can be in the account already, when the reply to it
 	// was lost.
-	addWaiting := func(row map[string]interface{}, stored string) (json.RawMessage, error) {
-		if saved[slotOf(row)] {
+	addWaiting := func(row map[string]interface{}, stored string) (raw json.RawMessage, err error) {
+		k := key{slotOf(row), toInt(row["actual_seconds"])}
+		if saved[k] {
 			return nil, nil
 		}
-		saved[slotOf(row)] = true
-		raw, err := json.Marshal(row)
-		if err != nil {
+		saved[k] = true
+		if raw, err = json.Marshal(row); err != nil {
 			return nil, err
 		}
 		var s apiSession
 		if err := json.Unmarshal(raw, &s); err != nil {
-			return nil, fmt.Errorf("decoding a waiting session: %w", err)
+			return raw, err
 		}
 		e.sessions = append(e.sessions, exportSession{s, names[s.HabitID], stored})
 		return raw, nil
 	}
-	return withOutbox(c.userID, func(rows []map[string]interface{}) error {
-		here := &e.data.Computer
+	here := &e.data.Computer
+	var badQueue, badRefused bool
+	err = withOutbox(c.userID, func(rows []map[string]interface{}) error {
 		for _, row := range rows {
 			raw, err := addWaiting(row, onComputer+", waiting to be sent")
-			if err != nil {
-				return err
-			}
+			badQueue = badQueue || err != nil
 			if raw != nil {
 				here.Waiting = append(here.Waiting, raw)
 			}
 		}
 		refused, err := readRefused(c.userID)
-		if err != nil {
-			return err
-		}
+		badRefused = err != nil
 		for _, r := range refused {
 			raw, err := addWaiting(r.Row, onComputer+", refused by the server: "+r.Reason)
-			if err != nil {
-				return err
-			}
+			badRefused = badRefused || err != nil
 			if raw != nil {
 				here.Refused = append(here.Refused, r)
 			}
 		}
 		return nil
 	})
+	// These paths fail only without an account.
+	queue, _ := outboxPath(c.userID)
+	refused, _ := refusedPath(c.userID)
+	if badQueue || err != nil {
+		e.setAside(queue)
+	}
+	if badRefused || err != nil {
+		e.setAside(refused)
+	}
+	return nil
 }
 
 // readTable reads all of this person's rows, page by page in the order of key,
@@ -410,36 +459,18 @@ func (e *exporter) zoneName() string {
 	return e.zone.String()
 }
 
-// readLocal reads the files in dir whose names match pattern.
-func readLocal(dir, pattern string) ([]localFile, error) {
+// matching returns the files in dir whose names match pattern.
+func (e *exporter) matching(dir, pattern string) (paths []string) {
 	entries, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
 	if err != nil {
-		return nil, err
+		e.setAside(dir) // nothing, if there is no such folder
 	}
-	var files []localFile
 	for _, entry := range entries {
-		if ok, _ := filepath.Match(pattern, entry.Name()); !ok {
-			continue
+		if ok, _ := filepath.Match(pattern, entry.Name()); ok {
+			paths = append(paths, filepath.Join(dir, entry.Name()))
 		}
-		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
-		if errors.Is(err, fs.ErrNotExist) {
-			continue // a run that has just been saved
-		}
-		if err != nil {
-			return nil, err
-		}
-		f := localFile{File: entry.Name()}
-		if json.Valid(data) {
-			f.Data = data
-		} else {
-			f.Text = string(data)
-		}
-		files = append(files, f)
 	}
-	return files, nil
+	return paths
 }
 
 // --- the files ---
@@ -572,9 +603,13 @@ func writeExport(dir, name string, files []exportFile) (path string, err error) 
 }
 
 func cannotWrite(dir string, err error) error {
+	return fmt.Errorf("cannot write in %s: %w", dir, withoutPath(err))
+}
+
+func withoutPath(err error) error {
 	var pathErr *fs.PathError
 	if errors.As(err, &pathErr) {
-		err = pathErr.Err // without the name of the unfinished folder
+		return pathErr.Err
 	}
-	return fmt.Errorf("cannot write in %s: %w", dir, err)
+	return err
 }

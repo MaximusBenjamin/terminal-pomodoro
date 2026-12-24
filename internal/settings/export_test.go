@@ -53,6 +53,10 @@ func TestExportFromSettings(t *testing.T) {
 	if s := screen(t, m); !strings.Contains(s, "Exportmydata") || !strings.Contains(s, "[e]") {
 		t.Errorf("no export line: %s", s)
 	}
+	home, _ := os.UserHomeDir()
+	if err := os.WriteFile(filepath.Join(home, ".pomo", "pomo.db"), []byte("not a database"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	e := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("e")}
 	m, cmd := m.Update(e)
 	if s := screen(t, m); !strings.Contains(s, "Exportingyourdata…") {
@@ -62,13 +66,14 @@ func TestExportFromSettings(t *testing.T) {
 		t.Error("a second export starts while one runs")
 	}
 	m, _ = m.Update(cmd())
-	home, _ := os.UserHomeDir()
 	made, _ := filepath.Glob(filepath.Join(home, "tpom-export-*"))
 	if len(made) != 1 {
 		t.Fatalf("exports made: %q", made)
 	}
 	if s := screen(t, m); !strings.Contains(s, strings.Join(strings.Fields(made[0]), "")) {
 		t.Errorf("the full path %s is not shown: %s", made[0], s)
+	} else if !strings.Contains(s, "Notcomplete.tpomcouldnotread:pomo.db(copiedasitis)") {
+		t.Errorf("does not say what is missing: %s", s)
 	}
 
 	// The next one fails: the reason takes the place of the path.

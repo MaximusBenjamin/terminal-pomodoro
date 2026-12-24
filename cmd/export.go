@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/spf13/cobra"
@@ -30,11 +31,14 @@ var exportCmd = &cobra.Command{
 			folder = args[0]
 		}
 		fmt.Println("Exporting your data…")
-		path, err := c.Export(folder)
+		made, err := c.Export(folder)
 		if err != nil {
 			return fmt.Errorf("not exported: %w", err)
 		}
-		fmt.Printf("Your data is in %s\n", path)
+		fmt.Printf("Your data is in %s\n", made.Path)
+		if warning := made.Warning(); warning != "" {
+			fmt.Fprintln(os.Stderr, warning)
+		}
 		return nil
 	},
 }

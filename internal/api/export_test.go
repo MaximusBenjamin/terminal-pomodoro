@@ -184,15 +184,12 @@ func TestExportHoldsEverything(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer run.Remove()
-	folder, _ := DataDir()
-	if err := os.WriteFile(filepath.Join(folder, "pending_sessions_user-a.damaged-1.json"), []byte("[{half"), 0600); err != nil {
-		t.Fatal(err)
-	}
 
-	path, err := c.Export("")
+	made, err := c.Export("")
 	if err != nil {
 		t.Fatal(err)
 	}
+	path := made.Path
 	if want := filepath.Join(home, "tpom-export-"+time.Now().Format("2006-01-02")); path != want {
 		t.Errorf("path %q, want %q", path, want)
 	}
@@ -232,7 +229,7 @@ func TestExportHoldsEverything(t *testing.T) {
 
 	d, text := readExport(t, path)
 	if len(d.Account.Sessions) != 2603 || len(d.Computer.Waiting) != 1 || len(d.Computer.Refused) != 1 ||
-		len(d.Computer.Runs) != 1 || len(d.Computer.Damaged) != 1 || d.Computer.Damaged[0].Text != "[{half" {
+		len(d.Computer.Runs) != 1 || d.Unreadable != nil {
 		t.Errorf("tpom-data.json: %d sessions, this computer %+v", len(d.Account.Sessions), d.Computer)
 	}
 	if d.Account.User.Email != "a@example.com" || d.Account.User.CreatedAt.IsZero() || d.TimeZone != "Europe/Amsterdam" {
@@ -252,11 +249,11 @@ func TestExportNeverOverwrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before, _ := readExport(t, first)
-	if second, err := c.Export(home); err != nil || second != first+"-2" {
-		t.Fatalf("second export %q, %v", second, err)
+	before, _ := readExport(t, first.Path)
+	if second, err := c.Export(home); err != nil || second.Path != first.Path+"-2" {
+		t.Fatalf("second export %q, %v", second.Path, err)
 	}
-	if after, _ := readExport(t, first); !after.ExportedAt.Equal(before.ExportedAt) {
+	if after, _ := readExport(t, first.Path); !after.ExportedAt.Equal(before.ExportedAt) {
 		t.Error("the first export changed")
 	}
 }
@@ -294,12 +291,12 @@ func TestExportAllOrNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c, s, home := exportClient(t)
 			s.before = test.before
-			path, err := c.Export("")
+			made, err := c.Export("")
 			if test.want == "" {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if d, _ := readExport(t, path); len(d.Account.Sessions) != 2600 {
+				if d, _ := readExport(t, made.Path); len(d.Account.Sessions) != 2600 {
 					t.Errorf("%d sessions", len(d.Account.Sessions))
 				}
 				return
@@ -370,10 +367,11 @@ func TestExportOffline(t *testing.T) {
 	}
 	old.Close()
 
-	path, err := c.Export("")
+	made, err := c.Export("")
 	if err != nil {
 		t.Fatal(err)
 	}
+	path := made.Path
 	r := readCSV(t, filepath.Join(path, "sessions.csv"))
 	if len(r) != 1 || r[0]["subject"] != "'+maths" || r[0]["length"] != "0:10:00" || r[0]["stored"] != "this computer" {
 		t.Errorf("sessions %q", r)
@@ -441,17 +439,17 @@ func TestExportEverySessionOnce(t *testing.T) {
 		waiting := []map[string]interface{}{NewSession{1, 25, 60, 0, false, time.Date(2026, 12, 1, 8, 0, i, 0, time.UTC)}.row()}
 		if len(rows) > 0 { // and one the server has: the reply was lost
 			first := rows[0]
-			waiting = append(waiting, NewSession{first["habit_id"].(int), 25, 60, 0, false, first["start_time"].(time.Time)}.row())
+			waiting = append(waiting, NewSession{first["habit_id"].(int), 25, first["actual_seconds"].(int), 0, false, first["start_time"].(time.Time)}.row())
 		}
 		if err := writeOutbox(c.userID, waiting); err != nil {
 			t.Fatal(err)
 		}
 
-		path, err := c.Export("")
+		made, err := c.Export("")
 		if err != nil {
 			t.Fatalf("case %d: %v", i, err)
 		}
-		d, _ := readExport(t, path)
+		d, _ := readExport(t, made.Path)
 		sessions, err := decodeRows[apiSession](d.Account.Sessions)
 		if err != nil {
 			t.Fatal(err)
@@ -473,8 +471,99 @@ func TestExportEverySessionOnce(t *testing.T) {
 		if len(rows) > 0 && !seen[1] {
 			want = 2
 		}
-		if csv := readCSV(t, filepath.Join(path, "sessions.csv")); len(d.Computer.Waiting) != want || len(csv) != len(sessions)+want {
+		if csv := readCSV(t, filepath.Join(made.Path, "sessions.csv")); len(d.Computer.Waiting) != want || len(csv) != len(sessions)+want {
 			t.Errorf("case %d: %d waiting, want %d; %d lines for %d sessions", i, len(d.Computer.Waiting), want, len(csv), len(sessions))
 		}
+	}
+}
+
+// Two sessions with the same subject and start are two when their lengths
+// differ.
+func TestExportSameStart(t *testing.T) {
+	c, s, _ := exportClient(t)
+	start := s.tables["sessions"][0]["start_time"].(time.Time) // of 1,500 seconds
+	if err := writeOutbox(c.userID, []map[string]interface{}{NewSession{1, 25, 4321, 0, false, start}.row()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.refuse(NewSession{1, 25, 722, 0, false, start}.row(), "too long"); err != nil {
+		t.Fatal(err)
+	}
+	made, err := c.Export("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _ := readExport(t, made.Path)
+	if n := len(readCSV(t, filepath.Join(made.Path, "sessions.csv"))); n != 2602 || len(d.Computer.Waiting) != 1 || len(d.Computer.Refused) != 1 {
+		t.Errorf("%d sessions, %d waiting, %d refused", n, len(d.Computer.Waiting), len(d.Computer.Refused))
+	}
+}
+
+// A damaged file on this computer does not stop the rest: it is in the export
+// as it is, and the result names it.
+func TestExportWithDamagedFile(t *testing.T) {
+	row := `{"habit_id":1,"planned_minutes":25,"actual_seconds":60,"overtime_seconds":0,"completed":false,"start_time":"2026-12-01T08:00:00Z"}`
+	for name, test := range map[string]struct {
+		file, text string
+		sessions   int
+	}{
+		"offline file":               {"offline.json", "{half", 2600},
+		"empty offline file":         {"offline.json", "", 2600},
+		"old database":               {"pomo.db", "not a database at all, really not", 2600},
+		"empty old database":         {"pomo.db", "", 2600},
+		"run note":                   {"runs/user-a/5-0000.json", "{half", 2600},
+		"offline run note":           {"runs/offline/5-0000.json", "{half", 2600},
+		"queue":                      {"pending_sessions_user-a.json", "[{half", 2600},
+		"refused file":               {"refused_sessions_user-a.json", "[{half", 2600},
+		"one session of the queue":   {"pending_sessions_user-a.json", `[{"start_time":"never"},` + row + `]`, 2601},
+		"one session of the refused": {"refused_sessions_user-a.json", `[{"row":{"start_time":"never"}},{"row":` + row + `}]`, 2601},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _, _ := exportClient(t)
+			folder, _ := DataDir()
+			path := filepath.Join(folder, filepath.FromSlash(test.file))
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(test.text), 0600); err != nil {
+				t.Fatal(err)
+			}
+			made, err := c.Export("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n := len(readCSV(t, filepath.Join(made.Path, "sessions.csv"))); n != test.sessions {
+				t.Errorf("%d sessions, want %d", n, test.sessions)
+			}
+			if len(made.Unreadable) != 1 {
+				t.Fatalf("named %q", made.Unreadable)
+			}
+			// A damaged queue gets ".damaged-<date>" in its name when read.
+			copied, ok := strings.CutSuffix(made.Unreadable[0], " (copied as it is)")
+			stem, _, _ := strings.Cut(filepath.Base(path), ".")
+			if !ok || !strings.HasPrefix(copied, stem+".") || !strings.Contains(made.Warning(), copied) {
+				t.Errorf("named %q in %q", made.Unreadable, made.Warning())
+			}
+			if data, err := os.ReadFile(filepath.Join(made.Path, copied)); err != nil || string(data) != test.text {
+				t.Errorf("the copy holds %q, %v", data, err)
+			}
+			if d, _ := readExport(t, made.Path); !slices.Equal(d.Unreadable, made.Unreadable) {
+				t.Errorf("tpom-data.json names %q", d.Unreadable)
+			}
+		})
+	}
+}
+
+// Without an account the offline file is all there is.
+func TestExportOfflineDamaged(t *testing.T) {
+	offlineHome(t)
+	c, err := NewOfflineClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.local.path, []byte("{half"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if made, err := c.Export(""); err == nil {
+		t.Errorf("exported to %s", made.Path)
 	}
 }
