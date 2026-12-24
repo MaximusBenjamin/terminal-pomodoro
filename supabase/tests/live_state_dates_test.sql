@@ -116,9 +116,10 @@ begin
   raise notice 'B1: % impossible writes, none refused, none reached a reader', writes;
 end $$;
 
--- B1: an ordinary start, pause, resume, heartbeat and stop is stored exactly
--- as written, and so are the two ends of the allowed range. Just outside them
--- the date is dropped.
+-- B1: an ordinary start, pause, resume, heartbeat and stop keeps the start it
+-- was written with; updated_at is the server's clock since
+-- 20261225000000_live_state_limits.sql, which has its own tests for the
+-- running time.
 do $$
 declare
   mallory uuid := (select id from t_who where key = 'mallory');
@@ -133,10 +134,7 @@ begin
       ('pause',     'paused',  null::timestamptz,             now() - interval '15 minutes'),
       ('resume',    'running', now() - interval '5 minutes',  now() - interval '5 minutes'),
       ('heartbeat', 'running', now() - interval '5 minutes',  now()),
-      ('stop',      'idle',    null,                          now()),
-      ('clock a minute fast', 'running', now() + interval '1 minute', now() + interval '1 minute'),
-      ('first allowed', 'running', timestamptz '2020-01-01 00:00:00+00', timestamptz '2020-01-01 00:00:00+00'),
-      ('last allowed',  'running', now() + interval '1 day',             now() + interval '1 day')
+      ('stop',      'idle',    null,                          now())
     ) x(what, state, started_at, updated_at)
   loop
     set local role authenticated;
@@ -146,7 +144,7 @@ begin
     where user_id = mallory;
     reset role;
     select started_at, updated_at into r from public.live_state where user_id = mallory;
-    if r.started_at is distinct from step.started_at or r.updated_at is distinct from step.updated_at then
+    if r.started_at is distinct from step.started_at or r.updated_at is distinct from now() then
       wrong := wrong || format('%s: stored %s / %s', step.what, r.started_at, r.updated_at);
     end if;
   end loop;
@@ -171,7 +169,7 @@ begin
   if cardinality(wrong) > 0 then
     raise exception E'B1, ordinary writes:\n%', array_to_string(wrong, E'\n');
   end if;
-  raise notice 'B1: ordinary writes are stored as written';
+  raise notice 'B1: ordinary writes keep their start';
 end $$;
 
 -- B1: the trigger's function is not an API, and takes nothing from the path.
