@@ -581,26 +581,7 @@ func (m Model) View() string {
 	// Separator line.
 	separator := common.MutedStyle.Render(strings.Repeat("─", innerWidth))
 
-	// Active tab content.
-	var content string
-	switch m.activeTab {
-	case common.TimerTab:
-		content = m.timer.View()
-	case common.TodoTab:
-		content = m.todo.View()
-	case common.StatsTab:
-		content = m.stats.View()
-	case common.BoardTab:
-		content = m.board.View()
-	case common.HabitsTab:
-		content = m.habits.View()
-	case common.LogTab:
-		content = m.log.View()
-	case common.SettingsTab:
-		content = m.settings.View()
-	}
-
-	// Messages under the tab: always in view, the tab is cut short instead.
+	// Messages under the tab: always in view, the tab is made lower instead.
 	extra := ""
 	if m.notice != "" {
 		extra += "\n\n" + common.SuccessStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(m.notice)
@@ -620,11 +601,41 @@ func (m Model) View() string {
 			"Quit with a session not saved?  [s] save and quit  [y] quit without saving  [other key] stay")
 	}
 
+	// Active tab content.
+	draw := func(m Model) string {
+		switch m.activeTab {
+		case common.TimerTab:
+			return m.timer.View()
+		case common.TodoTab:
+			return m.todo.View()
+		case common.StatsTab:
+			return m.stats.View()
+		case common.BoardTab:
+			return m.board.View()
+		case common.HabitsTab:
+			return m.habits.View()
+		case common.LogTab:
+			return m.log.View()
+		case common.SettingsTab:
+			return m.settings.View()
+		}
+		return ""
+	}
+	content := draw(m)
+
 	// Never taller than the panel: the tab bar must stay in view. (Border,
 	// padding, tab bar and separator take 6 lines.)
 	room := m.height - 6
 	if extra != "" {
-		room -= lipgloss.Height(extra) - 1
+		below := lipgloss.Height(extra) - 1
+		room -= below
+		// A tab that no longer fits is drawn again that much smaller, so that
+		// its bottom stays in view. Blank lines at its end may be cut off.
+		shown := strings.TrimRight(content, " \n")
+		if lipgloss.Height(lipgloss.NewStyle().Width(innerWidth).Render(shown)) > room {
+			lower, _ := m.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height - below})
+			content = draw(lower.(Model))
+		}
 	}
 	content = lipgloss.NewStyle().MaxHeight(max(1, room)).Render(content) + extra
 

@@ -128,6 +128,8 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		m.input.Width = max(1, min(50, msg.Width-10))
+		m.input.SetCursor(m.input.Position()) // scroll the text to the new width
 		return m, nil
 
 	case tea.KeyMsg:
@@ -290,33 +292,28 @@ func (m Model) updateConfirmDelete(msg tea.KeyMsg) (Model, tea.Cmd) {
 
 // View renders the todo view.
 func (m Model) View() string {
-	var b strings.Builder
-
 	// Header.
-	b.WriteString(common.TitleStyle.Render("Todo"))
-	b.WriteString("  ")
+	title := common.TitleStyle.Render("Todo") + "  "
 	if m.isToday() {
-		b.WriteString(common.MutedStyle.Render("Today"))
+		title += common.MutedStyle.Render("Today")
 	} else {
 		label := m.viewingDate.Format("Mon Jan 2")
-		b.WriteString(common.MutedStyle.Render(label + "  (press 0 for today)"))
+		title += common.MutedStyle.Render(label + "  (press 0 for today)")
 	}
-	b.WriteString("\n\n")
 
 	// List.
+	var items []string
 	if !m.loaded {
 		// A failed load shows only the warning below.
 		if m.lastErr == "" {
-			b.WriteString(common.MutedStyle.Render("  Loading…"))
-			b.WriteString("\n")
+			items = []string{common.MutedStyle.Render("  Loading…")}
 		}
 	} else if len(m.todos) == 0 {
 		if m.isToday() {
-			b.WriteString(common.MutedStyle.Render("  No todos yet. Press [a] to add one."))
+			items = []string{common.MutedStyle.Render("  No todos yet. Press [a] to add one.")}
 		} else {
-			b.WriteString(common.MutedStyle.Render("  No todos this day."))
+			items = []string{common.MutedStyle.Render("  No todos this day.")}
 		}
-		b.WriteString("\n")
 	} else {
 		for i, t := range m.todos {
 			cursor := "  "
@@ -331,13 +328,12 @@ func (m Model) View() string {
 			if t.Completed {
 				textStyle = common.MutedStyle.Strikethrough(true)
 			}
-			line := fmt.Sprintf("%s%s %s", cursor, box, textStyle.Render(t.Text))
-			b.WriteString(line)
-			b.WriteString("\n")
+			items = append(items, fmt.Sprintf("%s%s %s", cursor, box, textStyle.Render(t.Text)))
 		}
 	}
 
-	// Input / confirm.
+	// Everything under the list: input or confirm, warning, keys.
+	var b strings.Builder
 	if m.mode == modeAdd {
 		b.WriteString("\n  ")
 		b.WriteString(common.MutedStyle.Render("New: "))
@@ -385,7 +381,9 @@ func (m Model) View() string {
 			helpEntry("0", "today"))
 	}
 
-	return b.String()
+	head := []string{title, ""}
+	foot := strings.Split(b.String(), "\n")
+	return common.FitList(head, items, m.cursor, foot, m.width, m.height)
 }
 
 func helpEntry(key, desc string) string {

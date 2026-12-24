@@ -130,6 +130,8 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		m.input.Width = max(1, min(30, msg.Width-10))
+		m.input.SetCursor(m.input.Position()) // scroll the text to the new width
 		return m, nil
 
 	case tea.KeyMsg:
@@ -262,14 +264,9 @@ func (m Model) updateNormal(msg tea.KeyMsg) (Model, tea.Cmd) {
 
 // View renders the habits view.
 func (m Model) View() string {
-	var b strings.Builder
-
-	b.WriteString(common.TitleStyle.Render("Habits"))
-	b.WriteString("\n\n")
-
+	var items []string
 	if len(m.habits) == 0 {
-		b.WriteString(common.MutedStyle.Render("  No habits yet. Press [a] to add one."))
-		b.WriteString("\n")
+		items = []string{common.MutedStyle.Render("  No habits yet. Press [a] to add one.")}
 	}
 
 	for i, h := range m.habits {
@@ -283,11 +280,11 @@ func (m Model) View() string {
 			nameStyle = nameStyle.Background(lipgloss.Color("#24283b"))
 		}
 
-		line := fmt.Sprintf("%s%s", cursor, nameStyle.Render(h.Name))
-		b.WriteString(line)
-		b.WriteString("\n")
+		items = append(items, fmt.Sprintf("%s%s", cursor, nameStyle.Render(h.Name)))
 	}
 
+	// Everything under the list.
+	var b strings.Builder
 	if m.confirming {
 		b.WriteString("\n")
 		b.WriteString(common.WarningStyle.Render(fmt.Sprintf("  Archive \"%s\"? It leaves your lists; its hours stay.", m.archiving.Name)))
@@ -319,7 +316,9 @@ func (m Model) View() string {
 		helpEntry("esc", "back")
 	b.WriteString(help)
 
-	return b.String()
+	head := []string{common.TitleStyle.Render("Habits"), ""}
+	foot := strings.Split(b.String(), "\n")
+	return common.FitList(head, items, m.cursor, foot, m.width, m.height)
 }
 
 func helpEntry(key, desc string) string {
