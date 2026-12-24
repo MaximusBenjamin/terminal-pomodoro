@@ -60,7 +60,7 @@ func TestG3LeftoverOfflineRunsMoveAlong(t *testing.T) {
 		elapsed int
 		state   string
 	}{"1-0000": {70, "running"}, "2-0000": {59, "paused"}, "3-0000": {600, "asking"}} {
-		at := start.Add(time.Duration(name[0]-'0') * time.Second).Format(time.RFC3339)
+		at := start.Add(time.Duration(name[0]-'0') * 15 * time.Minute).Format(time.RFC3339)
 		note := fmt.Sprintf(`{"version":1,"planned_minutes":25,"elapsed":%d,"state":%q,"parts":[{"habit_id":%d,"from":0,"start":%q}],"updated_at":%q}`,
 			run.elapsed, run.state, habit, at, at)
 		if err := os.WriteFile(filepath.Join(runs, name+".json"), []byte(note), 0600); err != nil {

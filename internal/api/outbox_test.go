@@ -9,6 +9,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -92,6 +93,31 @@ func refusedRows(t *testing.T, c *Client) []refusedRow {
 	return entries
 }
 
+// writeSessions answers what a sender reads before posting: the sessions that
+// start in the asked range, with their subjects' names.
+func writeSessions(w io.Writer, q url.Values, stored []map[string]interface{}, habits []apiHabit) {
+	from, _ := time.Parse(time.RFC3339, strings.TrimPrefix(q["start_time"][0], "gte."))
+	to, _ := time.Parse(time.RFC3339, strings.TrimPrefix(q["start_time"][1], "lte."))
+	out := []map[string]interface{}{}
+	for i, s := range stored {
+		at, _ := time.Parse(time.RFC3339, fmt.Sprint(s["start_time"]))
+		if at.Before(from) || at.After(to) {
+			continue
+		}
+		row := map[string]interface{}{"id": i + 1}
+		for k, v := range s {
+			row[k] = v
+		}
+		for _, h := range habits {
+			if h.ID == toInt(s["habit_id"]) {
+				row["habits"] = map[string]interface{}{"name": h.Name}
+			}
+		}
+		out = append(out, row)
+	}
+	json.NewEncoder(w).Encode(out)
+}
+
 // pretend is a server that keeps sessions, and can be told to misbehave.
 type pretend struct {
 	mu       sync.Mutex
@@ -145,7 +171,17 @@ func (p *pretend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.URL.Path == "/rest/v1/habits" && r.Method == "GET":
-		json.NewEncoder(w).Encode(p.habits)
+		found := p.habits
+		if id := strings.TrimPrefix(r.URL.Query().Get("id"), "eq."); id != "" {
+			n, _ := strconv.Atoi(id)
+			found = []apiHabit{{ID: n, Name: "made up"}}
+			for _, h := range p.habits {
+				if h.ID == n {
+					found[0] = h
+				}
+			}
+		}
+		json.NewEncoder(w).Encode(found)
 	case r.URL.Path == "/rest/v1/habits" && r.Method == "POST":
 		var h apiHabit
 		json.NewDecoder(r.Body).Decode(&h)
@@ -156,16 +192,7 @@ func (p *pretend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode([]apiHabit{h})
 	case r.URL.Path == "/rest/v1/sessions" && r.Method == "GET":
 		p.gets++
-		q := r.URL.Query()
-		found := "[]"
-		want, _ := time.Parse(time.RFC3339, strings.TrimPrefix(q.Get("start_time"), "eq."))
-		for _, s := range p.stored {
-			at, _ := time.Parse(time.RFC3339, fmt.Sprint(s["start_time"]))
-			if "eq."+habitOf(s) == q.Get("habit_id") && at.Equal(want) {
-				found = `[{"id":1}]`
-			}
-		}
-		w.Write([]byte(found))
+		writeSessions(w, r.URL.Query(), p.stored, p.habits)
 	case r.URL.Path == "/rest/v1/sessions" && r.Method == "POST":
 		p.posts++
 		body, _ := io.ReadAll(r.Body)
@@ -263,13 +290,14 @@ func TestFlushSkipsRowAlreadySaved(t *testing.T) {
 	var posts atomic.Int32
 	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "GET" {
-			w.Write([]byte(`[{"id":7}]`)) // the earlier save did reach the server
+			// The earlier save did reach the server.
+			w.Write([]byte(`[{"id":7,"habit_id":1,"actual_seconds":600,"start_time":"2026-12-15T09:00:00Z"}]`))
 			return
 		}
 		posts.Add(1)
 		w.WriteHeader(http.StatusCreated)
 	})
-	if err := writeOutbox(c.userID, []map[string]interface{}{{"habit_id": 1, "start_time": "2026-12-15T10:00:00+01:00"}}); err != nil {
+	if err := writeOutbox(c.userID, []map[string]interface{}{{"habit_id": 1, "actual_seconds": 600, "start_time": "2026-12-15T10:00:00+01:00"}}); err != nil {
 		t.Fatal(err)
 	}
 	c.SendPending()
@@ -317,8 +345,9 @@ func TestB24KeepNeedsNoNetwork(t *testing.T) {
 	if n := len(queued(t, c)); n != 4 {
 		t.Fatalf("%d rows queued, want 4", n)
 	}
-	if r := c.SendPending(); r.Sent != 4 || len(p.sessions()) != 4 || p.gets != 0 {
-		t.Errorf("%+v, %d on the server, %d looked up: new rows are posted without looking", r, len(p.sessions()), p.gets)
+	// They are of the same time, so only the first has time of its own.
+	if r := c.SendPending(); r.Sent != 1 || r.Left != 0 || len(p.sessions()) != 1 || len(r.Overlaps) != 3 {
+		t.Errorf("%+v, %d on the server, want 1 and 3 messages", r, len(p.sessions()))
 	}
 }
 
@@ -520,8 +549,9 @@ func TestB26OtherClocks(t *testing.T) {
 	}
 }
 
-// B42d: two windows save the same subject with the same start second: both
-// arrive, whether both are queued or the first is already sent.
+// B42d: two windows save the same subject with the same start second, whether
+// both are queued or the first is already sent: it is the same time, so one
+// session arrives, with one message.
 func TestB42TwoWindowsSameSecond(t *testing.T) {
 	for _, mode := range []string{"down", "ok"} {
 		p := &pretend{mode: mode}
@@ -535,8 +565,8 @@ func TestB42TwoWindowsSameSecond(t *testing.T) {
 		p.set("ok")
 		a.SendPending()
 		b.SendPending()
-		if n := len(p.sessions()); n != 2 {
-			t.Errorf("%s: %d sessions on the server, want 2", mode, n)
+		if n, notes := len(p.sessions()), a.OverlapNotes(); n != 1 || len(notes) != 1 || notes[0].Saved != 0 {
+			t.Errorf("%s: %d sessions on the server and messages %+v, want 1 of each", mode, n, notes)
 		}
 	}
 }
@@ -593,11 +623,14 @@ func TestSaveNow(t *testing.T) {
 	}
 	p.set("down")
 	s := session(2, 60)
+	s.Start = s.Start.Add(-time.Hour)
 	if kept, err := c.SaveNow(s); !kept || err != nil || len(queued(t, c)) != 1 {
 		t.Fatalf("down: kept=%v err=%v", kept, err)
 	}
 	p.set("refuse")
-	if kept, err := c.SaveNow(session(3, 60)); kept || err == nil || err.Error() != "test" {
+	refused := session(3, 60)
+	refused.Start = refused.Start.Add(-2 * time.Hour)
+	if kept, err := c.SaveNow(refused); kept || err == nil || err.Error() != "test" {
 		t.Fatalf("refused: kept=%v err=%v", kept, err)
 	}
 	// Only the one still waiting for the network is left: nothing of the refused one.
@@ -649,7 +682,9 @@ func TestB42OfflineHoursMovedByAnotherWindow(t *testing.T) {
 		}
 		_, _ = window.AllTimeHours() // the app reads the sessions now and then
 		keep(t, window, session(maths, 70))
-		keep(t, window, session(maths, 80))
+		earlier := session(maths, 80)
+		earlier.Start = earlier.Start.Add(-5 * time.Minute)
+		keep(t, window, earlier)
 		d, err := window.local.read()
 		if err != nil {
 			t.Fatal(err)
@@ -678,18 +713,18 @@ func TestB42OfflineHoursMovedByAnotherWindow(t *testing.T) {
 	}
 }
 
-// G3: keeping in offline use writes the offline file, reports the sessions as
-// saved, and gives equal ones different starts.
+// G3: keeping in offline use writes the offline file and reports the sessions
+// as saved; of two equal ones the time is saved once.
 func TestG3OfflineKeep(t *testing.T) {
 	p, _, window, maths := offlineAndAccount(t)
 	s := session(maths, 70)
 	two := []NewSession{s, s}
 	keep(t, window, two...)
-	if r := window.SendPending(); r.Sent != 2 || r.Left != 0 {
-		t.Errorf("%+v, want 2 saved", r)
+	if r := window.SendPending(); r.Sent != 2 || r.Left != 0 || len(r.Overlaps) != 1 {
+		t.Errorf("%+v, want 2 saved and 1 message", r)
 	}
 	all, err := window.AllSessionsWithHabits()
-	if err != nil || len(all) != 2 || all[0].StartTime.Equal(all[1].StartTime) {
+	if err != nil || len(all) != 1 {
 		t.Errorf("%v %+v", err, all)
 	}
 	if waiting, _ := window.Waiting(s); waiting || p.requests != 0 {
@@ -699,8 +734,8 @@ func TestG3OfflineKeep(t *testing.T) {
 	if err := window.KeepSessions([]NewSession{session(maths, 70), session(maths+5, 70)}); err == nil {
 		t.Error("an unknown subject was kept")
 	}
-	if all, _ := window.AllSessionsWithHabits(); len(all) != 2 {
-		t.Errorf("%d sessions after a failed write, want 2", len(all))
+	if all, _ := window.AllSessionsWithHabits(); len(all) != 1 {
+		t.Errorf("%d sessions after a failed write, want 1", len(all))
 	}
 }
 
@@ -755,7 +790,7 @@ func TestG4Window(t *testing.T) {
 // g4Session is told apart by its length, which is its number.
 func g4Session(n int) NewSession {
 	return NewSession{HabitID: 1 + n%3, PlannedMinutes: 25, ActualSeconds: n,
-		Start: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(n) * time.Minute)}
+		Start: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(n) * 10 * time.Minute)}
 }
 
 // G4: 1 to 4 windows, a server that drops requests and replies, fails and
@@ -811,20 +846,19 @@ func TestG4ExactlyOnce(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock() // runs before the late wait
 		if r.Method == "GET" {
-			q := r.URL.Query()
-			at, _ := time.Parse(time.RFC3339, strings.TrimPrefix(q.Get("start_time"), "eq."))
-			found := "[]"
+			var stored []map[string]interface{}
 			for id := range arrived {
-				s := g4Session(id)
-				if "eq."+strconv.Itoa(s.HabitID) == q.Get("habit_id") && s.Start.Equal(at) {
-					found = `[{"id":1}]`
-				}
+				stored = append(stored, g4Session(id).row())
 			}
 			if fault == 4 || fault == 5 {
 				drop(w)
 				return
 			}
-			w.Write([]byte(found))
+			if r.URL.Path == "/rest/v1/habits" { // the name, for a message
+				w.Write([]byte(`[{"id":1,"name":"maths"}]`))
+				return
+			}
+			writeSessions(w, r.URL.Query(), stored, nil)
 			return
 		}
 		var row map[string]interface{}
@@ -923,6 +957,11 @@ func TestG4ExactlyOnce(t *testing.T) {
 		}
 		totalKept, totalArrived = totalKept+len(kept), totalArrived+len(arrived)
 		mu.Unlock()
+		// No two of these share any time: a message would mean that a session
+		// on the server was not taken for itself.
+		if notes := last.OverlapNotes(); len(notes) != 0 {
+			t.Errorf("run %d (seed %d): messages %+v", run, seed, notes)
+		}
 		if t.Failed() {
 			return
 		}

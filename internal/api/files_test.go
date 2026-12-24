@@ -247,13 +247,15 @@ func TestB22ManyWindowsNothingLostOrSentTwice(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		if r.Method == "GET" { // is it there already?
-			q := r.URL.Query()
-			key := strings.TrimPrefix(q.Get("habit_id"), "eq.") + " " + strings.TrimPrefix(q.Get("start_time"), "eq.")
-			if arrived[key] > 0 {
-				w.Write([]byte(`[{"id":1}]`))
-			} else {
-				w.Write([]byte("[]"))
+			var stored []map[string]interface{}
+			for n := 1; n <= 8; n++ {
+				for i := 0; i < 50; i++ {
+					if row := pendingRow(n, i); arrived[fmt.Sprint(row["habit_id"])+" "+fmt.Sprint(row["start_time"])] > 0 {
+						stored = append(stored, row)
+					}
+				}
 			}
+			writeSessions(w, r.URL.Query(), stored, nil)
 			return
 		}
 		var row map[string]interface{}

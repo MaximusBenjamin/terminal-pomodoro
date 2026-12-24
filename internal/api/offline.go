@@ -280,39 +280,53 @@ func (s *offlineStore) createSession(habitID, planned, actual, overtime int, com
 	})
 }
 
-// keepSessions adds timed sessions in one write, all or none. A session with
-// the same subject and start as one in the file starts a second later; with
-// again (finishing a save that was cut off) it is that session, and left out.
+// keepSessions adds timed sessions in one write, all or none, each cut as it
+// would be when sent (see send): in pieces of at most 2 hours, and to the time
+// that no session in the file has, with a message about the rest. With again
+// (finishing a save that was cut off) one of the same subject, start second and
+// length as one in the file is that session, and left out.
 func (s *offlineStore) keepSessions(sessions []NewSession, again bool) error {
 	return s.update(func(d *offlineData) error {
-		for i := range sessions {
-			n := &sessions[i]
-			habit := s.restoreSubject(d, n.HabitID)
-			if again && d.hasSession(habit, n.Start) {
+		var notes []common.Overlap
+		for _, n := range sessions {
+			n.HabitID = s.restoreSubject(d, n.HabitID)
+			if again && hasSpan(spans(d.Sessions), n) {
 				continue
 			}
-			for d.hasSession(habit, n.Start) {
-				n.Start = n.Start.Add(time.Second)
-			}
-			if err := checkSession(d, habit, n.Start, n.ActualSeconds, n.OvertimeSeconds, n.PlannedMinutes); err != nil {
+			if err := checkSession(d, n.HabitID, n.Start, n.ActualSeconds, n.OvertimeSeconds, n.PlannedMinutes); err != nil {
 				return err
 			}
-			d.Sessions = append(d.Sessions, apiSession{
-				ID: d.newID(), HabitID: habit, PlannedMinutes: n.PlannedMinutes, ActualSeconds: n.ActualSeconds,
-				OvertimeSeconds: n.OvertimeSeconds, Completed: n.Completed, StartTime: n.Start.UTC(), CreatedAt: time.Now().UTC(),
-			})
+			name := d.habit(n.HabitID).Name
+			for _, long := range Pieces(n, CutLong(Span{Start: n.Start, Seconds: n.ActualSeconds})) {
+				parts, note := freeParts(long, d.spans())
+				if note != nil {
+					note.Name = name
+					notes = append(notes, *note)
+				}
+				for _, p := range parts {
+					d.Sessions = append(d.Sessions, apiSession{
+						ID: d.newID(), HabitID: p.HabitID, PlannedMinutes: p.PlannedMinutes, ActualSeconds: p.ActualSeconds,
+						OvertimeSeconds: p.OvertimeSeconds, Completed: p.Completed, StartTime: p.Start.UTC(), CreatedAt: time.Now().UTC(),
+					})
+				}
+			}
 		}
-		return nil
+		if notes == nil {
+			return nil
+		}
+		return addNotes(s.notesPath(), notes...) // before the sessions
 	})
 }
 
-func (d *offlineData) hasSession(habit int, start time.Time) bool {
-	for _, se := range d.Sessions {
-		if se.HabitID == habit && se.StartTime.Unix() == start.Unix() {
-			return true
+// spans is the time the sessions in the file occupy, with their subjects' names.
+func (d *offlineData) spans() []Span {
+	out := spans(d.Sessions)
+	for i := range out {
+		if h := d.habit(out[i].HabitID); h != nil {
+			out[i].Name = h.Name
 		}
 	}
-	return false
+	return out
 }
 
 // restoreSubject returns the id to save under for the subject this window

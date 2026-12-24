@@ -1,6 +1,7 @@
 package timer
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -195,6 +196,28 @@ func TestB29DiscardShortAndKilledAgain(t *testing.T) {
 func TestB29TwoKilledWindows(t *testing.T) {
 	home(t)
 	killed(t, " ", "70s", " ", "window", " ", "80s")
+	// Both began just now: the first is moved an hour back, as they would
+	// otherwise be of the same time.
+	dir, err := api.DataDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes, _ := filepath.Glob(filepath.Join(dir, "runs", "offline", "*.json"))
+	if len(notes) != 2 {
+		t.Fatalf("notes: %v", notes)
+	}
+	var note api.RunNote
+	data, err := os.ReadFile(notes[0]) // by name, and a name begins with the start
+	if err != nil || json.Unmarshal(data, &note) != nil {
+		t.Fatalf("%s: %v", data, err)
+	}
+	note.Parts[0].Start = note.Parts[0].Start.Add(-time.Hour)
+	if data, err = json.Marshal(note); err == nil {
+		err = os.WriteFile(notes[0], data, 0600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 	m, c := open(t)
 	offered(t, m, 70)
 	// A window opened meanwhile leaves both to this one.
@@ -333,7 +356,8 @@ func TestB44LongerNoteFromAnOlderBuild(t *testing.T) {
 		t.Errorf("the question:\n%s", view)
 	}
 	m = press(m, "y")
-	if all := sessionsOf(t, c); m.state != Idle || len(all) != 1 || all[0].ActualSecs != 10800 {
+	// Saved in pieces of at most 2 hours, newest first.
+	if all := sessionsOf(t, c); m.state != Idle || len(all) != 2 || all[0].ActualSecs != 3600 || all[1].ActualSecs != 7200 {
 		t.Errorf("state %v, saved %+v", m.state, all)
 	}
 }

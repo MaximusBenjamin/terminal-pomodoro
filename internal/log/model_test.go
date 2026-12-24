@@ -852,8 +852,9 @@ func TestB27RefusedAfterEsc(t *testing.T) {
 	}
 }
 
-// B28: the same entry twice on purpose is two sessions: online, with no
-// server, when the second reply is lost, and before the list has reloaded.
+// B28: the same entry twice is the same time twice, so it is saved once, with a
+// message about the second: online, with no server, when the second reply is
+// lost, and before the list has reloaded.
 func TestB28TwiceOnPurpose(t *testing.T) {
 	const text = "30m math 9:00 yesterday"
 	for _, mode := range []string{"online", "down", "second lost", "not reloaded"} {
@@ -885,16 +886,16 @@ func TestB28TwiceOnPurpose(t *testing.T) {
 			a.set(func() { a.mode = "" })
 			c.SendPending()
 			got := a.starts()
-			if len(got) != 2 || !got[0].Equal(daysAgo(1, 9, 0)) || got[1].Sub(got[0]) != time.Second {
-				t.Errorf("starts in the account %v, want 9:00:00 and 9:00:01 yesterday", got)
+			if notes := c.OverlapNotes(); len(got) != 1 || !got[0].Equal(daysAgo(1, 9, 0)) || len(notes) != 1 {
+				t.Errorf("starts in the account %v with messages %+v, want 9:00 yesterday once and a message", got, notes)
 			}
 		})
 	}
 }
 
 // The rule behind B27 and B28, over made-up runs: whatever the server does, and
-// in whatever order the saves and the 30-second sends run, every entry that was
-// not refused is in the account exactly once, and no two share a start.
+// in whatever order the saves and the 30-second sends run, an entry that was not
+// refused every time is in the account exactly once, and no two share a start.
 func TestB28Generated(t *testing.T) {
 	entries := []struct {
 		text, habit string
@@ -902,7 +903,7 @@ func TestB28Generated(t *testing.T) {
 	}{
 		{"30m math 9:00 yesterday", "math", daysAgo(1, 9, 0)},
 		{"30m math 10:00 yesterday", "math", daysAgo(1, 10, 0)},
-		{"30m art 9:00 yesterday", "art", daysAgo(1, 9, 0)},
+		{"30m art 11:00 yesterday", "art", daysAgo(1, 11, 0)},
 	}
 	for seed := range 200 {
 		t.Run(strconv.Itoa(seed), func(t *testing.T) {
@@ -979,6 +980,9 @@ func TestB28Generated(t *testing.T) {
 			a.set(func() { a.mode = "" })
 			c.SendPending()
 
+			for i := range want {
+				want[i] = min(want[i], 1) // typed again, it is the same time
+			}
 			got := make([]int, len(entries))
 			seen := map[[2]int64]bool{} // subject and start
 			a.set(func() {
@@ -1070,8 +1074,8 @@ func TestF12ChangeAndDeleteDoNotFreeze(t *testing.T) {
 	}
 }
 
-// Without an account a hand-logged session is saved at once, twice is two, and
-// nothing is said about being offline.
+// Without an account a hand-logged session is saved at once, the same time
+// typed twice is saved once, and nothing is said about being offline.
 func TestF12HandLogInOfflineUse(t *testing.T) {
 	emptyHome(t)
 	t.Setenv(api.EnvSupabaseURL, "http://127.0.0.1:1")
@@ -1085,7 +1089,7 @@ func TestF12HandLogInOfflineUse(t *testing.T) {
 	}
 	m := enter(enter(open(c), "30m math 9:00 yesterday"), "30m math 9:00 yesterday")
 	all, err := c.AllSessionsWithHabits()
-	if err != nil || len(all) != 2 || all[0].StartTime.Sub(all[1].StartTime) != time.Second {
+	if err != nil || len(all) != 1 || len(c.OverlapNotes()) != 1 {
 		t.Errorf("%v %+v", err, all)
 	}
 	if m.IsEditing() || strings.Contains(screen(m), "Offline:") {

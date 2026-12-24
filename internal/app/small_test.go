@@ -66,7 +66,7 @@ func studying(t *testing.T) Model {
 			t.Fatal(err)
 		}
 		sessions = append(sessions, api.NewSession{HabitID: id, ActualSeconds: 600 + 60*i,
-			Start: time.Now().Add(-time.Duration(i+1) * 20 * time.Minute)})
+			Start: time.Now().Add(-time.Duration(i+1) * 25 * time.Minute)})
 	}
 	if err := c.KeepSessions(sessions); err != nil {
 		t.Fatal(err)
@@ -360,6 +360,10 @@ func TestB41TabBarTakesOneLine(t *testing.T) {
 func TestB41StatsScrollsToTheEndUnderTheUpdateLine(t *testing.T) {
 	m := studying(t)
 	m.StartOn(common.StatsTab)
+	stored, err := m.client.AllSessionsWithHabits() // newest first
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, size := range [][2]int{{80, 24}, {100, 30}} {
 		at := keys(sized(m, size[0], size[1]), "a")
 		at, _ = at.Update(updateLine)
@@ -368,7 +372,7 @@ func TestB41StatsScrollsToTheEndUnderTheUpdateLine(t *testing.T) {
 		}
 		screen := onScreen(at, size[1])
 		// The sixth of the latest sessions, the last one listed.
-		last := time.Now().Add(-6 * 20 * time.Minute).Format("15:04")
+		last := stored[5].StartTime.Format("15:04")
 		if strings.Contains(screen, "more below") || !strings.Contains(screen, last) || !strings.Contains(screen, "subj-05") ||
 			!strings.Contains(screen, "↑/↓ scroll") {
 			t.Errorf("%dx%d: not at the end:\n%s", size[0], size[1], screen)

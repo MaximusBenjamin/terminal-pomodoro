@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -66,6 +67,10 @@ func TestB24QuitSaysWhereTheSessionIs(t *testing.T) {
 				mu.Unlock()
 				return
 			}
+			if r.Method == "GET" {
+				w.Write([]byte("[]"))
+				return
+			}
 			w.WriteHeader(c.status)
 			w.Write([]byte(c.body))
 		})
@@ -75,6 +80,42 @@ func TestB24QuitSaysWhereTheSessionIs(t *testing.T) {
 		mu.Unlock()
 		if !strings.HasPrefix(out.String(), "Saving your session…\n") || !strings.HasSuffix(out.String(), c.want) || !got {
 			t.Errorf("%d: cleared=%v, printed %q", c.status, got, out.String())
+		}
+	}
+}
+
+// B49: quitting says what was not saved, in place of "Saved your session".
+func TestB49QuitPrintsTheCut(t *testing.T) {
+	mine := anHour() // 1h 12m
+	start := mine[0].Start.Truncate(time.Second)
+	for _, c := range []struct {
+		name          string
+		before, until time.Duration // the session saved before, from the start of mine
+		want          string
+	}{
+		{"part of it", -30 * time.Minute, 20 * time.Minute, ": 52m saved. The other 20m overlap Art "},
+		{"all of it", -5 * time.Minute, 80 * time.Minute, " was not saved: Art "},
+	} {
+		posted := 0
+		client, out := quitting(t, func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.URL.Path == "/rest/v1/habits":
+				w.Write([]byte(`[{"id":1,"name":"Maths","color":"#ff0000"}]`))
+			case r.URL.Path == "/rest/v1/sessions" && r.Method == "GET":
+				fmt.Fprintf(w, `[{"id":9,"habit_id":2,"actual_seconds":%d,"start_time":%q,"habits":{"name":"Art"}}]`,
+					int((c.until - c.before).Seconds()), start.Add(c.before).UTC().Format(time.RFC3339))
+			case r.Method == "POST":
+				posted++
+				w.WriteHeader(201)
+			}
+		})
+		finishRun(client, &app.Model{}, []api.NewSession{{HabitID: 1, ActualSeconds: 4320, Start: start}}, false, out, out)
+		if got := out.String(); !strings.HasPrefix(got, "Saving your session…\nMaths ") || !strings.Contains(got, c.want) ||
+			!strings.HasSuffix(got, ". To change that, edit the Log.\n") || strings.Contains(got, "Saved your session") {
+			t.Errorf("%s: printed %q", c.name, got)
+		}
+		if want := map[string]int{"part of it": 1, "all of it": 0}[c.name]; posted != want {
+			t.Errorf("%s: %d sessions posted, want %d", c.name, posted, want)
 		}
 	}
 }
@@ -91,7 +132,7 @@ func TestB33QuitWithOnePartStillWaiting(t *testing.T) {
 			w.Write([]byte("[]"))
 		}
 	})
-	two := append(anHour(), api.NewSession{HabitID: 2, ActualSeconds: 600, Start: time.Now().Add(-10 * time.Minute)})
+	two := append(anHour(), api.NewSession{HabitID: 2, ActualSeconds: 600, Start: time.Now().Add(-90 * time.Minute)})
 	finishRun(client, &app.Model{}, two, false, out, out)
 	want := "Saving your session…\nYour session (1.4h) is kept on this computer. It goes to your account when tpom next has internet.\n"
 	if out.String() != want {

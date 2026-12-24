@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -155,7 +156,8 @@ func (c *Client) FinishSaving(r *Run) {
 }
 
 // keepAgain is KeepSessions for sessions that may be kept or even sent
-// already. None counts as new here, so SendPending looks before posting.
+// already: those of the same subject, start second and length. None counts as
+// new here, so SendPending looks before posting.
 func (c *Client) keepAgain(sessions []NewSession) error {
 	if c.local != nil {
 		c.queue.addDirect(len(sessions))
@@ -163,8 +165,20 @@ func (c *Client) keepAgain(sessions []NewSession) error {
 	}
 	return withOutbox(c.userID, func(rows []map[string]interface{}) error {
 		for _, s := range sessions {
-			if row := s.row(); !slotTaken(rows, slotOf(row)) {
-				rows = append(rows, row)
+			// One of another length there is another session: this one goes a
+			// second later, as in keep.
+			for {
+				at := slotOf(s.row())
+				if !slotTaken(rows, at) {
+					rows = append(rows, s.row())
+					break
+				}
+				if slices.ContainsFunc(rows, func(row map[string]interface{}) bool {
+					return slotOf(row) == at && toInt(row["actual_seconds"]) == s.ActualSeconds
+				}) {
+					break
+				}
+				s.Start = s.Start.Add(time.Second)
 			}
 		}
 		return writeOutbox(c.userID, rows)

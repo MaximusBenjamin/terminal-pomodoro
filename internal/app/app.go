@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -76,6 +77,9 @@ type Model struct {
 	// warnings are about sessions and files (a refused session, a damaged
 	// file), shown under the tab until the next key press.
 	warnings []string
+	// overlaps are the messages about sessions that were cut, shown with the
+	// warnings. The key press that clears them removes them for good.
+	overlaps []common.Overlap
 	// updateLine says a newer tpom is out (shown under the tab, always).
 	updateLine string
 	// signIn is set when the app quit to show the sign-in screen; signOut
@@ -160,6 +164,7 @@ func New(c *api.Client) Model {
 	t.Recover()
 
 	return Model{
+		overlaps:  latest(c.OverlapNotes()),
 		activeTab: common.TimerTab,
 		timer:     t,
 		stats:     st,
@@ -171,6 +176,9 @@ func New(c *api.Client) Model {
 		client:    c,
 	}
 }
+
+// latest is the messages shown at once; the rest follow when these are seen.
+func latest(notes []common.Overlap) []common.Overlap { return notes[:min(3, len(notes))] }
 
 // LeaveLive is what the caller still has to do with the published live_state
 // as tpom quits (see timer.Model.LeaveLive), nil when nothing.
@@ -262,7 +270,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 
 	case tea.KeyMsg:
-		m.notice, m.warnings = "", nil
+		if len(m.overlaps) > 0 {
+			ids := make([]string, len(m.overlaps))
+			for i, o := range m.overlaps {
+				ids[i] = o.ID
+			}
+			m.client.DropOverlapNotes(ids...)
+		}
+		m.notice, m.warnings, m.overlaps = "", nil, nil
 		if m.quitConfirm {
 			m.quitConfirm = false
 			switch msg.String() {
@@ -347,8 +362,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case common.StatsRefreshMsg:
-		// Refresh both stats and log when stats refresh is triggered (e.g. from log edits)
-		var cmds []tea.Cmd
+		// Refresh both stats and log when stats refresh is triggered (e.g. from log edits).
+		// Sending then brings the message about a hand-logged session that was cut.
+		cmds := []tea.Cmd{sendPendingCmd(m.client)}
 		var cmd tea.Cmd
 		m.stats, cmd = m.stats.Update(msg)
 		cmds = append(cmds, cmd)
@@ -375,6 +391,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, cmd)
 		m.log, cmd = m.log.Update(msg)
 		cmds = append(cmds, cmd)
+		m.overlaps = latest(msg.Overlaps)
 		for _, r := range msg.Refused {
 			m.AddWarning(r.Text())
 		}
@@ -679,7 +696,11 @@ func (m Model) messages(innerWidth int) string {
 	if m.notice != "" {
 		extra += "\n\n" + common.SuccessStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(m.notice)
 	}
-	for _, w := range m.warnings {
+	warnings := slices.Clip(m.warnings)
+	for _, o := range m.overlaps {
+		warnings = append(warnings, o.Text())
+	}
+	for _, w := range warnings {
 		extra += "\n\n" + common.WarningStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(w)
 	}
 	if m.updateLine != "" {

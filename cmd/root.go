@@ -197,6 +197,7 @@ type quitClient interface {
 	KeepSessions([]api.NewSession) error
 	SendPending() api.PendingResult
 	Waiting(api.NewSession) (bool, *api.Refused)
+	OverlapNote(api.NewSession) *common.Overlap
 	ClearLiveState() error
 }
 
@@ -269,23 +270,32 @@ func finishRun(c quitClient, m *app.Model, unsaved []api.NewSession, clearLive b
 	if seconds(kept) < 60 {
 		length = "under a minute"
 	}
-	// One run can be several sessions: any of them still waiting or refused
-	// is what gets said.
+	// One run can be several sessions: any of them refused, cut or still
+	// waiting is what gets said.
 	var waiting bool
 	var refused *api.Refused
+	var cut []string
 	for _, s := range kept {
 		w, r := c.Waiting(s)
 		waiting = waiting || w
 		if refused == nil {
 			refused = r
 		}
+		if note := c.OverlapNote(s); note != nil {
+			cut = append(cut, note.Text())
+		}
+	}
+	if refused != nil {
+		fmt.Fprintln(out, refused.Text())
+		return
+	}
+	for _, text := range cut {
+		fmt.Fprintln(out, text)
 	}
 	switch {
-	case refused != nil:
-		fmt.Fprintln(out, refused.Text())
 	case waiting:
 		fmt.Fprintf(out, "Your session (%s) is kept on this computer. It goes to your account when tpom next has internet.\n", length)
-	default:
+	case cut == nil:
 		fmt.Fprintf(out, "Saved your session (%s).\n", length)
 	}
 }

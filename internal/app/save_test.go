@@ -63,19 +63,24 @@ func (s *sessionServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case sessions && r.Method == "GET":
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		q := r.URL.Query()
-		want, _ := time.Parse(time.RFC3339, strings.TrimPrefix(q.Get("start_time"), "eq."))
-		if q.Get("start_time") == "" {
+		asked := r.URL.Query()["start_time"] // gte.…, lte.…, when a session is to be saved
+		if len(asked) != 2 {
 			w.Write([]byte("[]"))
 			return
 		}
+		from, _ := time.Parse(time.RFC3339, strings.TrimPrefix(asked[0], "gte."))
+		to, _ := time.Parse(time.RFC3339, strings.TrimPrefix(asked[1], "lte."))
+		found := []map[string]interface{}{}
 		for _, row := range s.stored {
-			if at, _ := time.Parse(time.RFC3339, row["start_time"].(string)); at.Equal(want) {
-				w.Write([]byte(`[{"id":1}]`))
-				return
+			if at, _ := time.Parse(time.RFC3339, row["start_time"].(string)); !at.Before(from) && !at.After(to) {
+				joined := map[string]interface{}{"habits": map[string]string{"name": "Maths"}}
+				for k, v := range row {
+					joined[k] = v
+				}
+				found = append(found, joined)
 			}
 		}
-		w.Write([]byte("[]"))
+		json.NewEncoder(w).Encode(found)
 	case sessions && r.Method == "POST":
 		body, _ := io.ReadAll(r.Body)
 		var rows []map[string]interface{} // one session, or the offline hours
@@ -279,8 +284,9 @@ func TestB42DamagedPendingFileIsNamed(t *testing.T) {
 	}
 }
 
-// B42d: two windows save the same subject with the same start second: both
-// sessions arrive. One timer runs at a time, so the first pauses for the other.
+// B42d: two windows save the same subject with the same start second: it is the
+// same time, so one session arrives, with a message. One timer runs at a time,
+// so the first pauses for the other.
 func TestB42TwoWindowsSameStartSecond(t *testing.T) {
 	s := signedIn(t)
 	a, b := open(t, nil), open(t, nil)
@@ -288,10 +294,10 @@ func TestB42TwoWindowsSameStartSecond(t *testing.T) {
 	a.key(" ")
 	a.key(" ")
 	b.key(" ")
-	b.wait(1300 * time.Millisecond)
+	b.wait(3300 * time.Millisecond) // long enough to overlap a second later, as queued
 	b.key(" ")
 	a.key(" ")
-	a.wait(1300 * time.Millisecond)
+	a.wait(3300 * time.Millisecond)
 	s.set("down")
 	for _, w := range []*testApp{a, b} {
 		w.key("s")
@@ -302,8 +308,8 @@ func TestB42TwoWindowsSameStartSecond(t *testing.T) {
 		w.send(statsPollMsg{})
 		w.wait(time.Second)
 	}
-	if n := s.count(); n != 2 {
-		t.Errorf("%d sessions on the server, want 2", n)
+	if text := b.text(); s.count() != 1 || !strings.Contains(text, "was not saved: Maths ") {
+		t.Errorf("%d sessions on the server, want 1 and a message:\n%s", s.count(), text)
 	}
 }
 
