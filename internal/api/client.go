@@ -168,47 +168,53 @@ func (c *Client) renew(stale string) error {
 
 // doRequest performs an HTTP request to the Supabase REST API.
 func (c *Client) doRequest(method, path string, body interface{}, headers map[string]string) ([]byte, error) {
+	data, _, err := c.doRequestHeader(method, path, body, headers)
+	return data, err
+}
+
+// doRequestHeader is doRequest, returning the headers of the reply too.
+func (c *Client) doRequestHeader(method, path string, body interface{}, headers map[string]string) ([]byte, http.Header, error) {
 	if c.local != nil {
-		return nil, ErrOffline // every offline call is answered from the file before this
+		return nil, nil, ErrOffline // every offline call is answered from the file before this
 	}
 	var payload []byte
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return nil, fmt.Errorf("marshaling request body: %w", err)
+			return nil, nil, fmt.Errorf("marshaling request body: %w", err)
 		}
 		payload = b
 	}
 
 	access, refresh := c.tokens()
-	status, data, err := c.roundTrip(method, path, payload, headers, access)
+	status, data, header, err := c.roundTrip(method, path, payload, headers, access)
 	// An old access token is renewed and the request tried again. The token
 	// another window saved can be old too: hence a second round.
 	for try := 0; try < 2 && err == nil && status == 401 && refresh != ""; try++ {
 		if err := c.renew(access); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		access, refresh = c.tokens()
-		status, data, err = c.roundTrip(method, path, payload, headers, access)
+		status, data, header, err = c.roundTrip(method, path, payload, headers, access)
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if status < 200 || status >= 300 {
-		return nil, &APIError{Status: status, Body: string(data)}
+		return nil, nil, &APIError{Status: status, Body: string(data)}
 	}
-	return data, nil
+	return data, header, nil
 }
 
 // roundTrip sends one request and reads the reply.
-func (c *Client) roundTrip(method, path string, payload []byte, headers map[string]string, access string) (int, []byte, error) {
+func (c *Client) roundTrip(method, path string, payload []byte, headers map[string]string, access string) (int, []byte, http.Header, error) {
 	var body io.Reader
 	if payload != nil {
 		body = bytes.NewReader(payload)
 	}
 	req, err := http.NewRequest(method, c.baseURL+path, body)
 	if err != nil {
-		return 0, nil, fmt.Errorf("creating request: %w", err)
+		return 0, nil, nil, fmt.Errorf("creating request: %w", err)
 	}
 
 	req.Header.Set("apikey", c.anonKey)
@@ -221,16 +227,16 @@ func (c *Client) roundTrip(method, path string, payload []byte, headers map[stri
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return 0, nil, fmt.Errorf("executing request: %w", err)
+		return 0, nil, nil, fmt.Errorf("executing request: %w", err)
 	}
 	defer resp.Body.Close()
 	c.noteClock(resp)
 
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return 0, nil, fmt.Errorf("reading response: %w", err)
+		return 0, nil, nil, fmt.Errorf("reading response: %w", err)
 	}
-	return resp.StatusCode, data, nil
+	return resp.StatusCode, data, resp.Header, nil
 }
 
 // --- Habit types and methods ---

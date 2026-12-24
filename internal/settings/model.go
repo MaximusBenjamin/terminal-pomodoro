@@ -39,6 +39,17 @@ type Model struct {
 	// confirmSignOut asks "Sign out?" after o.
 	confirmSignOut bool
 	profile        api.Profile
+	// exporting is set while an export runs; exported is what the last one
+	// came to, and exportErr why it failed.
+	exporting bool
+	exported  string
+	exportErr error
+}
+
+// exportedMsg is what an export came to.
+type exportedMsg struct {
+	path string
+	err  error
 }
 
 // IsConfirming reports whether Settings waits for an answer (sign out?).
@@ -108,6 +119,9 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			}
 		}
 
+	case exportedMsg:
+		m.exporting, m.exported, m.exportErr = false, msg.path, msg.err
+
 	case tea.KeyMsg:
 		m.notice = ""
 		if m.confirmSignOut {
@@ -125,6 +139,14 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		case "o":
 			if !m.client.Offline() {
 				m.confirmSignOut = true
+			}
+		case "e":
+			if !m.exporting {
+				m.exporting = true
+				return m, func() tea.Msg {
+					path, err := m.client.Export("")
+					return exportedMsg{path, err}
+				}
 			}
 		case "p":
 			return m, func() tea.Msg { return common.EditProfileRequestMsg{} }
@@ -249,6 +271,15 @@ func (m Model) View() string {
 			bits = append(bits, goal, m.profile.Timezone)
 		}
 		add(0, indent.Render(accent.Render("You  ")+strings.Join(bits, muted.Render(" · "))+"  "+helpEntry("p", "change")))
+	}
+	add(0, indent.Render(accent.Render("Export my data  ")+muted.Render("everything, in files for Excel and others")+"  "+helpEntry("e", "export")))
+	switch {
+	case m.exporting:
+		add(0, indent.Render(common.WarningStyle.Render("Exporting your data…")))
+	case m.exportErr != nil:
+		add(0, indent.Render(common.WarningStyle.Render("Not exported: "+m.exportErr.Error())))
+	case m.exported != "":
+		add(0, indent.Render(common.SuccessStyle.Render("Your data is in "+m.exported)))
 	}
 	add(1, "")
 

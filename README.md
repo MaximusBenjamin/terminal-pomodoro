@@ -201,6 +201,22 @@ tpom migrate
 
 This uploads your local sessions and habits to the cloud. Safe to run multiple times (skips duplicates).
 
+## Your data
+
+You can take everything tpom holds about you and leave whenever you want: press `e` in Settings, or run
+
+```bash
+tpom export            # or: tpom export <folder>
+```
+
+This makes a new folder `tpom-export-<date>` in your home folder (or in the folder you name) and never writes over an earlier one. It holds:
+
+- `sessions.csv`: every session with its subject, start and end, length, planned length, overtime and whether it was completed. Times are in your time zone; the UTC offset is next to them.
+- `subjects.csv` (archived ones too) and `todos.csv` (every day).
+- `tpom-data.json`: everything, exactly as it is stored: also your settings, profile, groups, live status, email, and what is only on this computer, such as sessions still waiting to be sent and timer runs not yet saved.
+
+The CSV files open in Excel with a double click. In them a text that begins with `=`, `+`, `-` or `@` gets a `'` in front, so that Excel does not run it as a formula. Your password and sign-in are never in an export. Signed in, it needs an internet connection; used offline, it exports what is on this computer.
+
 ## Data
 
 All data is synced via Supabase. Local auth credentials are stored at `~/.pomo/auth.json`; when used offline, data is in `~/.pomo/offline.json`. On Windows `~` is your user folder (`%USERPROFILE%`, e.g. `C:\Users\you\.pomo`).
