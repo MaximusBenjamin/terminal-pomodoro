@@ -184,32 +184,39 @@ var (
 // stale. It is the only way a sign-in is renewed. One window does it at a
 // time, and looks in auth.json first: a refresh token works once, and using a
 // spent one ends the sign-in. A failure leaves auth.json as it was.
-func renewAuth(stale, account string) (AuthToken, error) {
+//
+// unsaved is a sign-in this window has but could not write (a full disk), and
+// instead is the access token that auth.json still held then. While it does,
+// the file is behind: its refresh token is spent, and unsaved is renewed.
+func renewAuth(stale, account string, unsaved AuthToken, instead string) (renewed AuthToken, saved bool, err error) {
 	path, lock, err := lockAuth()
 	if err != nil {
-		return AuthToken{}, err
+		return AuthToken{}, false, err
 	}
 	defer lock.Unlock()
 
 	auth, err := LoadAuth()
 	if errors.Is(err, os.ErrNotExist) || err == nil && userIDFromJWT(auth.AccessToken) != account {
-		return AuthToken{}, errSignedOut
+		return AuthToken{}, false, errSignedOut
 	}
 	if err != nil {
-		return AuthToken{}, err
+		return AuthToken{}, false, err
+	}
+	if instead != "" && auth.AccessToken == instead {
+		unsaved.Email = auth.Email
+		auth = unsaved
 	}
 	if auth.AccessToken != stale {
-		return auth, nil // another window has renewed it
+		return auth, true, nil // another window has renewed it
 	}
-	renewed, err := refreshWithToken(auth.RefreshToken)
+	renewed, err = refreshWithToken(auth.RefreshToken)
 	if err != nil {
-		return AuthToken{}, err
+		return AuthToken{}, false, err
 	}
 	renewed.Email = auth.Email
 	// The server has spent the old refresh token, so the new one is used even
 	// if it cannot be saved.
-	_ = writeAuth(path, renewed)
-	return renewed, nil
+	return renewed, writeAuth(path, renewed) == nil, nil
 }
 
 // refreshWithToken exchanges a refresh token for a new access + refresh token

@@ -37,6 +37,9 @@ type Client struct {
 	authToken    string
 	refreshToken string
 	renewing     func() error // the renewal under way, if any
+	// notSaved is the access token auth.json still holds when the sign-in
+	// here is newer but could not be written (see renewAuth).
+	notSaved string
 	// local is set when tpom is used without an account: everything is kept
 	// in the offline file instead (see offline.go).
 	local *offlineStore
@@ -144,13 +147,20 @@ func (c *Client) renew(stale string) error {
 		return nil // renewed since the request was made
 	}
 	if c.renewing == nil {
+		mine, notSaved := AuthToken{AccessToken: c.authToken, RefreshToken: c.refreshToken}, c.notSaved
 		c.renewing = sync.OnceValue(func() error {
-			auth, err := renewAuth(stale, c.userID)
+			auth, saved, err := renewAuth(stale, c.userID, mine, notSaved)
 			c.mu.Lock()
 			defer c.mu.Unlock()
 			c.renewing = nil
 			if err == nil {
 				c.authToken, c.refreshToken = auth.AccessToken, auth.RefreshToken
+				switch {
+				case saved:
+					c.notSaved = ""
+				case c.notSaved == "":
+					c.notSaved = stale
+				}
 			}
 			return err
 		})

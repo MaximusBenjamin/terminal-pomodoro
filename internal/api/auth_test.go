@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -437,6 +438,121 @@ func TestB36SigningOutDuringARenewal(t *testing.T) {
 				t.Errorf("auth.json is for %q (%v), want %q", userIDFromJWT(got.AccessToken), err, then)
 			}
 		})
+	}
+}
+
+// diskFull stops the data folder from taking new files, as a full disk does,
+// until the returned func is called. auth.lock is there already and still works.
+func diskFull(t *testing.T) (fine func()) {
+	t.Helper()
+	path, err := authFilePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	chmod := func(mode os.FileMode) {
+		if err := os.Chmod(filepath.Dir(path), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chmod(0500)
+	fine = func() { chmod(0700) }
+	t.Cleanup(fine)
+	return fine
+}
+
+// B36: a renewed sign-in that could not be written leaves auth.json behind the
+// window. It renews its own, not the spent one in the file, also twice in a
+// row, and the file is right again once the disk is.
+func TestB36UnsavedRenewal(t *testing.T) {
+	s := newSignIn(t)
+	s.login(t, "account-1")
+	w := openWindow(t)
+	renew := func(when string, w *Client) {
+		t.Helper()
+		s.expire()
+		if err := ask(w, 1); err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+	}
+	fine := diskFull(t)
+	renew("disk full", w)
+	renew("still full", w)
+	fine()
+	renew("disk fine again", w)
+	renew("a window opened afterwards", openWindow(t))
+	renew("the first one after it", w)
+	if _, reused, _ := s.counts(); reused != 0 {
+		t.Errorf("%d spent tokens used", reused)
+	}
+}
+
+// B36, generated: one window while the disk fills up and frees again, with
+// random expiries, faults, sign-outs and requests at once. Always: no spent
+// refresh token is presented and nobody is told their session expired.
+func TestB36GeneratedUnsaved(t *testing.T) {
+	const runs = 100
+	seed := time.Now().UnixNano()
+	t.Logf("seed %d, %d runs", seed, runs)
+	for run := 0; run < runs; run++ {
+		rng := rand.New(rand.NewSource(seed + int64(run)))
+		t.Run(fmt.Sprint(run), func(t *testing.T) {
+			s := newSignIn(t)
+			s.login(t, "account-1")
+			w := openWindow(t)
+			fine := func() {}
+			signedIn, mode := true, "ok"
+			var steps []string
+			for step := 0; step < 30; step++ {
+				switch rng.Intn(8) {
+				case 0, 1:
+					s.expire()
+					steps = append(steps, "expire")
+				case 2:
+					fine = diskFull(t)
+					steps = append(steps, "disk full")
+				case 3:
+					fine()
+					steps = append(steps, "disk fine")
+				case 4:
+					mode = []string{"ok", "ok", "down", "500"}[rng.Intn(4)]
+					s.set(mode)
+					steps = append(steps, mode)
+				case 5: // signing out or in needs a disk that works
+					fine()
+					if signedIn = !signedIn; signedIn {
+						s.login(t, "account-1")
+					} else if err := Logout(); err != nil {
+						t.Fatal(err)
+					}
+					steps = append(steps, fmt.Sprintf("disk fine, signed in: %v", signedIn))
+				default:
+					n := 1 + rng.Intn(4)
+					errs := make([]error, n)
+					var wg sync.WaitGroup
+					for i := range errs {
+						wg.Add(1)
+						go func() {
+							defer wg.Done()
+							errs[i] = ask(w, 1)
+						}()
+					}
+					wg.Wait()
+					steps = append(steps, fmt.Sprintf("%d requests", n))
+					for _, err := range errs {
+						got := says(err)
+						if got != "" && !(got == saySignedOut && !signedIn) && !(got == sayNoNetwork && mode != "ok") {
+							t.Fatalf("after %v: a request said %q", steps, got)
+						}
+					}
+				}
+				if _, reused, _ := s.counts(); reused != 0 {
+					t.Fatalf("after %v: %d spent tokens", steps, reused)
+				}
+			}
+		})
+		if t.Failed() {
+			t.Fatalf("seed %d, run %d", seed, run)
+		}
 	}
 }
 
