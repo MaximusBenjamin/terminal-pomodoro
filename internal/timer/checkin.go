@@ -72,8 +72,12 @@ func (m Model) resume() (Model, tea.Cmd) {
 	}
 	m.lastErr = ""
 	m.answered()
-	now := time.Now()
+	now := timeNow()
 	m.secondStart = now.Add(-m.spent)
+	// A part with no second yet is counted from here, not from before the pause.
+	if n := len(m.parts); n > 0 && m.parts[n-1].from == m.elapsed {
+		m.switchPart()
+	}
 	m.segmentStart = now
 	m.segmentBaseElapsed = m.elapsed
 	state := "running"
@@ -95,6 +99,15 @@ func (m Model) resume() (Model, tea.Cmd) {
 func (m Model) dropUnconfirmed() Model {
 	m.elapsed = m.lastAnswer
 	m.missed = false
+	// The parts begun in that time go with it; the current subject stays.
+	n := len(m.parts)
+	for n > 1 && m.parts[n-1].from >= m.elapsed {
+		n--
+	}
+	m.parts = m.parts[:n]
+	if n > 0 && m.parts[n-1].habit.ID != m.habit.ID {
+		m.switchPart()
+	}
 	return m
 }
 

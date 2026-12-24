@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -73,6 +74,26 @@ func TestB24QuitSaysWhereTheSessionIs(t *testing.T) {
 		if !strings.HasPrefix(out.String(), "Saving your session…\n") || !strings.HasSuffix(out.String(), c.want) || !got {
 			t.Errorf("%d: cleared=%v, printed %q", c.status, got, out.String())
 		}
+	}
+}
+
+// B33: a run split in two is only said to be saved when both sessions are.
+func TestB33QuitWithOnePartStillWaiting(t *testing.T) {
+	client, out := quitting(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), `"habit_id":2`) {
+			w.WriteHeader(502)
+		} else if r.Method == "POST" {
+			w.WriteHeader(201)
+		} else {
+			w.Write([]byte("[]"))
+		}
+	})
+	two := append(anHour(), api.NewSession{HabitID: 2, ActualSeconds: 600, Start: time.Now().Add(-10 * time.Minute)})
+	finishRun(client, &app.Model{}, two, false, out, out)
+	want := "Saving your session…\nYour session (1.4h) is kept on this computer. It goes to your account when tpom next has internet.\n"
+	if out.String() != want {
+		t.Errorf("printed %q", out.String())
 	}
 }
 

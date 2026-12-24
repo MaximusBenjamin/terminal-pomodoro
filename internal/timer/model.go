@@ -95,6 +95,8 @@ type Model struct {
 	// held while this one runs (see runs.go).
 	run    *api.Run
 	unlock func()
+	// parts are the subjects the run has been on (see parts.go).
+	parts []part
 	// waiting are runs tpom was closed during, still to be offered; recovered
 	// is set when any run was found at the start.
 	waiting   []*api.Run
@@ -118,6 +120,7 @@ type sessionClient interface {
 	PatchLiveState(state string, startedAt *time.Time, elapsedBase int) error
 	HeartbeatLiveState() error
 	ClearLiveState() error
+	SwitchLiveHabit(habitID int) error
 }
 
 // remaining is the seconds left of the planned time.
@@ -144,7 +147,7 @@ func (m *Model) reset() {
 // pause stops the count, keeping the part of a second not yet counted.
 func (m *Model) pause() {
 	m.state = Paused
-	m.spent = min(time.Since(m.secondStart), 999*time.Millisecond)
+	m.spent = min(timeNow().Sub(m.secondStart), 999*time.Millisecond)
 }
 
 // firstHabit puts the first subject on the timer, or none.
@@ -191,6 +194,12 @@ func (m Model) Init() tea.Cmd {
 // computer.
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	next, cmd := m.update(msg)
+	// Another subject during a run begins a new part of it.
+	if m.IsActive() && next.IsActive() && next.habit.ID != m.habit.ID {
+		next.switchPart()
+		client, id := next.client, next.habit.ID
+		cmd = tea.Batch(cmd, next.publish(func() error { return client.SwitchLiveHabit(id) }))
+	}
 	next.note(m)
 	return next, cmd
 }
@@ -319,11 +328,12 @@ func (m Model) handleStartPause() (Model, tea.Cmd) {
 			return m, nil
 		}
 		m.reset()
-		now := time.Now().Local()
+		now := timeNow().Local()
 		m.state = Running
 		m.startedAt = now
+		m.parts = []part{{habit: m.habit}}
 		m.tickCount = 0
-		m.secondStart, m.spent = time.Now(), 0 // not now: Local drops the monotonic reading
+		m.secondStart, m.spent = timeNow(), 0 // not now: Local drops the monotonic reading
 		m.segmentStart = now
 		m.segmentBaseElapsed = 0
 		m.remote = nil // a local run takes over the display from any mirrored one
@@ -381,7 +391,7 @@ func (m Model) handleTick() (Model, tea.Cmd) {
 		return m, nil
 	}
 
-	m.secondStart = time.Now()
+	m.secondStart = timeNow()
 	m.elapsed++
 	m.tickCount++
 	cmds := []tea.Cmd{}
@@ -503,7 +513,7 @@ func (m Model) IsActive() bool {
 // session?": what would be lost if tpom closed now.
 func (m Model) Unsaved() []api.NewSession {
 	if (m.IsActive() || m.state == Confirming) && m.elapsed > 0 && m.habit.ID != 0 {
-		return []api.NewSession{m.session(m.elapsed)}
+		return m.split(m.elapsed)
 	}
 	return nil
 }
@@ -550,6 +560,11 @@ func (m Model) View() string {
 	// Status
 	statusLine := m.renderStatus()
 	sections = append(sections, statusLine)
+	if m.state == Confirming {
+		if split := m.renderSplit(); split != "" {
+			sections = append(sections, split)
+		}
+	}
 
 	// "Still studying?" question
 	if m.NeedsAnswer() {
@@ -812,15 +827,19 @@ func (m Model) renderHelp() string {
 		parts = append(parts, k+" "+d)
 	}
 
-	// Wrap onto more lines rather than overflow a narrow window
-	sep := common.MutedStyle.Render("  ·  ")
+	return wrap(parts, common.MutedStyle.Render("  ·  "), m.width)
+}
+
+// wrap joins parts with sep, onto more lines rather than overflow a narrow
+// window.
+func wrap(parts []string, sep string, width int) string {
 	var lines []string
 	line := ""
 	for _, part := range parts {
 		switch {
 		case line == "":
 			line = part
-		case m.width > 0 && lipgloss.Width(line+sep+part) > m.width:
+		case width > 0 && lipgloss.Width(line+sep+part) > width:
 			lines = append(lines, line)
 			line = part
 		default:

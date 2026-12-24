@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -119,8 +118,8 @@ func parseStudyTime(s string) (int, bool) {
 	return secs(d), true
 }
 
-// save keeps a session of the given length, starting when the timer did, on
-// this computer, and returns a command that sends it.
+// save keeps the sessions of a run of the given length, starting when the timer
+// did, on this computer, and returns a command that sends them.
 func (m Model) save(seconds int) (Model, tea.Cmd) {
 	if seconds <= 0 {
 		m.reset()
@@ -128,7 +127,7 @@ func (m Model) save(seconds int) (Model, tea.Cmd) {
 	}
 
 	// Saved exactly once: noted as being saved, kept, then the note goes.
-	sessions := []api.NewSession{m.session(seconds)}
+	sessions := m.split(seconds)
 	m.Saving(sessions)
 	if err := m.client.KeepSessions(sessions); err != nil {
 		// Neither this computer nor the server took it: keep the session on
@@ -145,18 +144,6 @@ func (m Model) save(seconds int) (Model, tea.Cmd) {
 		msg := client.SendPending().Msg()
 		msg.Saved = true
 		return msg
-	}
-}
-
-// session is the run as a session of the given length.
-func (m Model) session(seconds int) api.NewSession {
-	return api.NewSession{
-		HabitID:         m.habit.ID,
-		PlannedMinutes:  m.plannedMinutes,
-		ActualSeconds:   seconds,
-		OvertimeSeconds: max(0, seconds-m.plannedMinutes*60),
-		Completed:       seconds >= m.plannedMinutes*60,
-		Start:           m.startedAt,
 	}
 }
 

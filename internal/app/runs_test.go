@@ -185,7 +185,15 @@ func TestB30B31RunningElsewhereIsNeverOffered(t *testing.T) {
 		s := signedInLive(t)
 		a := open(t, nil)
 		a.key(" ")
-		a.wait(300 * time.Millisecond)
+		for range 100 { // until A's start has arrived
+			a.wait(100 * time.Millisecond)
+			if s.state() == "running" {
+				break
+			}
+		}
+		if s.state() != "running" {
+			t.Fatal("A's start never arrived")
+		}
 		// A has run for 3 minutes, and its last heartbeat was a moment ago.
 		s.mu.Lock()
 		s.row["started_at"] = time.Now().Add(-3 * time.Minute).UTC().Format(time.RFC3339)

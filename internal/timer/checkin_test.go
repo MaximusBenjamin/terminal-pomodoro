@@ -1,6 +1,7 @@
 package timer
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,16 +23,23 @@ type fakeClient struct {
 	result   api.PendingResult
 	sends    int
 	taken    bool // a timer runs in another window
-	writes   int  // of the live status
+	// writes counts the writes of the live status, which run side by side.
+	writes   atomic.Int32
+	switched atomic.Int32 // the subject last written to it
 }
 
 func (f *fakeClient) ListHabits() ([]common.Habit, error) { return nil, nil }
 
 func (f *fakeClient) GetLiveState() (*common.LiveState, error)     { return nil, nil }
-func (f *fakeClient) StartLiveState(int, int, time.Time) error     { f.writes++; return nil }
-func (f *fakeClient) PatchLiveState(string, *time.Time, int) error { f.writes++; return nil }
-func (f *fakeClient) HeartbeatLiveState() error                    { f.writes++; return nil }
-func (f *fakeClient) ClearLiveState() error                        { f.writes++; return nil }
+func (f *fakeClient) StartLiveState(int, int, time.Time) error     { f.writes.Add(1); return nil }
+func (f *fakeClient) PatchLiveState(string, *time.Time, int) error { f.writes.Add(1); return nil }
+func (f *fakeClient) HeartbeatLiveState() error                    { f.writes.Add(1); return nil }
+func (f *fakeClient) ClearLiveState() error                        { f.writes.Add(1); return nil }
+func (f *fakeClient) SwitchLiveHabit(id int) error {
+	f.writes.Add(1)
+	f.switched.Store(int32(id))
+	return nil
+}
 
 func (f *fakeClient) NewRun(time.Time) *api.Run { return nil }
 func (f *fakeClient) FreeRuns() []*api.Run      { return nil }

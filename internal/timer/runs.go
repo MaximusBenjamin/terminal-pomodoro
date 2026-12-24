@@ -71,6 +71,10 @@ func (m *Model) note(before Model) {
 	if m.run == nil || !changed && (m.elapsed == before.elapsed || m.elapsed%10 != 0) {
 		return
 	}
+	parts := []api.RunPart{}
+	for _, p := range m.runParts() {
+		parts = append(parts, api.RunPart{HabitID: p.habit.ID, From: p.from, Start: p.start})
+	}
 	state := "running"
 	switch m.state {
 	case Paused:
@@ -82,7 +86,7 @@ func (m *Model) note(before Model) {
 		PlannedMinutes: m.plannedMinutes,
 		Elapsed:        m.elapsed,
 		State:          state,
-		Parts:          []api.RunPart{{HabitID: m.habit.ID, Start: m.startedAt}},
+		Parts:          parts,
 	}
 	_ = m.run.Write(changed) // the timer goes on without it
 }
@@ -122,10 +126,14 @@ func (m *Model) offer() {
 	}
 	m.run, m.waiting = m.waiting[0], m.waiting[1:]
 	n := m.run.Note
-	// A subject that is not listed (archived, or the list not loaded) goes
-	// again after the question.
-	m.habit, m.habitIdx, m.habitGone = common.Habit{ID: n.Parts[0].HabitID}, -1, true
-	m.setHabitByID(m.habit.ID)
+	// The timer takes the subject of the last part. One that is not listed
+	// (archived, or the list not loaded) goes again after the question.
+	m.parts = nil
+	for _, p := range n.Parts {
+		m.habit, m.habitIdx, m.habitGone = common.Habit{ID: p.HabitID}, -1, true
+		m.setHabitByID(p.HabitID)
+		m.parts = append(m.parts, part{m.habit, p.From, p.Start})
+	}
 	m.plannedMinutes = clampPlan(n.PlannedMinutes)
 	m.elapsed, m.startedAt = n.Elapsed, n.Parts[0].Start
 	m.state, m.confirmIsReset, m.remote = Confirming, false, nil

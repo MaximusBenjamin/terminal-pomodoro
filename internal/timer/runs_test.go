@@ -243,7 +243,7 @@ func TestB29ArchivedSubject(t *testing.T) {
 func TestB32TimerElsewhere(t *testing.T) {
 	f := &fakeClient{taken: true}
 	m := Model{client: f, plannedMinutes: 25, habit: common.Habit{ID: 1}}
-	if m = press(m, " "); m.state != Idle || m.lastErr != elsewhere || f.writes != 0 {
+	if m = press(m, " "); m.state != Idle || m.lastErr != elsewhere || f.writes.Load() != 0 {
 		t.Fatalf("start: state %v, %q", m.state, m.lastErr)
 	}
 	f.taken = false

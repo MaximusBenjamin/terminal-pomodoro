@@ -235,7 +235,18 @@ func finishRun(c quitClient, m *app.Model, unsaved []api.NewSession, clearLive b
 	if seconds(kept) < 60 {
 		length = "under a minute"
 	}
-	switch waiting, refused := c.Waiting(kept[0]); {
+	// One run can be several sessions: any of them still waiting or refused
+	// is what gets said.
+	var waiting bool
+	var refused *api.Refused
+	for _, s := range kept {
+		w, r := c.Waiting(s)
+		waiting = waiting || w
+		if refused == nil {
+			refused = r
+		}
+	}
+	switch {
 	case refused != nil:
 		fmt.Fprintln(out, refused.Text())
 	case waiting:
