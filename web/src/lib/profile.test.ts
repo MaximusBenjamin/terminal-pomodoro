@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
 	buildProfile,
+	capDays,
+	DAY_CAP,
 	handleStats,
 	longestStreak,
 	subjectRows,
 	type ProfileDeps,
 	type ProfileInput
 } from '../../../supabase/functions/_shared/profile';
+import { effectiveDateKey } from '../../../supabase/functions/_shared/stats';
 
 // Thursday 2026-12-17, 12:00 UTC; the week began Monday 2026-12-14.
 const NOW = new Date('2026-12-17T12:00:00Z');
@@ -119,6 +122,59 @@ describe('buildProfile', () => {
 		expect(e).toMatchObject({ week: 0, averagePerDay: 0, lastSession: null });
 		expect(e.bestDay).toEqual({ week: null, allTime: null });
 		expect(e.streak.longest).toBe(0);
+	});
+});
+
+describe('at most 16 hours a day', () => {
+	// Today: 10 hours of Math and, on top of each other, 4 sessions of 15 hours
+	// of a subject that does not count for the streak. 70 hours, shown as 16.
+	const stacked = buildProfile(
+		input({
+			habits: [habits[0], { ...habits[1], counts_for_streak: false }],
+			sessions: [ses('2026-12-17T05:00:00Z', 1, 10 * H), ...Array(4).fill(ses('2026-12-17T06:00:00Z', 2, 15 * H))],
+			streakMin: 240
+		})
+	);
+	it('every total of the day is 16 hours, shared between subjects in proportion', () => {
+		expect(stacked).toMatchObject({ today: 16, week: 16, allTime: 16, goal: { todayHours: 16 } });
+		expect(stacked.weekDays[3].hours).toBe(16);
+		expect(stacked.heatmap.at(-1)?.hours).toBe(16);
+		expect(stacked.bestDay.allTime).toEqual({ date: '2026-12-17', hours: 16 });
+		expect(stacked.subjects.map((r) => [r.habit, r.allTime])).toEqual([['Latin', 13.71], ['Math', 2.29]]);
+		expect(stacked.habitTotals.map((r) => r.hours)).toEqual([13.71, 2.29]);
+	});
+	it('the streak and the last session keep the real lengths', () => {
+		expect(stacked.streak.current).toBe(1); // 10 real hours of Math, 4 needed
+		expect(stacked.lastSession?.seconds).toBe(15 * H);
+	});
+	it('holds for random sessions, and leaves shorter days alone', () => {
+		let seed = 7;
+		const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+		const zones = ['UTC', 'Europe/Amsterdam', 'America/Los_Angeles', 'Pacific/Auckland'];
+		let over = 0;
+		let under = 0;
+		for (let round = 0; round < 400; round++) {
+			const tz = zones[round % zones.length];
+			const raw = Array.from({ length: Math.floor(random() * 20) }, () =>
+				ses(new Date(NOW.getTime() - random() * 5 * 86400_000).toISOString(), 1, 1 + Math.floor(random() * 16 * H))
+			);
+			const capped = capDays(raw, tz);
+			const days = new Map<string, { raw: number; capped: number }>();
+			raw.forEach((s, n) => {
+				const key = effectiveDateKey(s.start_time, tz);
+				const day = days.get(key) ?? { raw: 0, capped: 0 };
+				days.set(key, { raw: day.raw + s.actual_seconds, capped: day.capped + capped[n].actual_seconds });
+			});
+			for (const day of days.values()) {
+				expect(day.capped).toBeCloseTo(Math.min(day.raw, DAY_CAP), 6);
+				if (day.raw > DAY_CAP) over++;
+				else under++;
+			}
+			raw.forEach((s, n) => {
+				if (days.get(effectiveDateKey(s.start_time, tz))!.raw <= DAY_CAP) expect(capped[n]).toBe(s);
+			});
+		}
+		expect(Math.min(over, under)).toBeGreaterThan(100);
 	});
 });
 

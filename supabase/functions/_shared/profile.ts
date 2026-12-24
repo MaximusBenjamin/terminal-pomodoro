@@ -93,6 +93,22 @@ export function longestStreak(secondsByDay: Map<string, number>, minMinutes: num
 	return best;
 }
 
+/** The most seconds of one day that count, as in the database's boards and profiles. */
+export const DAY_CAP = 57600;
+
+/** Of a day with more than 16 hours every session counts in proportion, so subjects and days add up to 16. */
+export function capDays(sessions: PublicSession[], tz: string): PublicSession[] {
+	const perDay = new Map<string, number>();
+	for (const s of sessions) {
+		const k = effectiveDateKey(s.start_time, tz);
+		perDay.set(k, (perDay.get(k) ?? 0) + s.actual_seconds);
+	}
+	return sessions.map((s) => {
+		const day = perDay.get(effectiveDateKey(s.start_time, tz))!;
+		return day <= DAY_CAP ? s : { ...s, actual_seconds: (s.actual_seconds * DAY_CAP) / day };
+	});
+}
+
 export interface ProfileInput {
 	handle: string;
 	habits: PublicHabit[];
@@ -106,21 +122,22 @@ export interface ProfileInput {
 }
 
 export function buildProfile(i: ProfileInput) {
-	const { habits, sessions, tz, now } = i;
+	const { habits, tz, now } = i;
+	const sessions = capDays(i.sessions, tz);
 	const habitsById = new Map(habits.map((h) => [h.id, h]));
 	const d = deriveLive(i.live, now);
 	const liveHabit = d && d.habitId != null ? habitsById.get(d.habitId) : null;
-	const streak = calculateStreak(sessions, habits, i.leeway, tz, now, i.streakMin);
+	const streak = calculateStreak(i.sessions, habits, i.leeway, tz, now, i.streakMin);
 	const longest = Math.max(
 		streak.currentStreak,
-		longestStreak(streakSecondsByDay(sessions, habits, tz), i.streakMin, i.leeway)
+		longestStreak(streakSecondsByDay(i.sessions, habits, tz), i.streakMin, i.leeway)
 	);
 
 	// Most recent session, so a consumer can render "last studied ..." when
 	// nothing is running. Reported as the moment it ENDED (start + actual).
 	let lastSession: { at: string; habit: string | null; seconds: number } | null = null;
 	let lastEnd = -Infinity;
-	for (const s of sessions) {
+	for (const s of i.sessions) {
 		const end = new Date(s.start_time).getTime() + s.actual_seconds * 1000;
 		if (end > lastEnd) {
 			lastEnd = end;
