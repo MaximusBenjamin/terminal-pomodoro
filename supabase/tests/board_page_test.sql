@@ -46,8 +46,9 @@ create function pg_temp.empty() returns void language sql as $$
 $$;
 
 -- The plain count -------------------------------------------------------------
--- Everyone, with their minutes in both periods, worked out from the raw rows
--- between two instants instead of by the function's day arithmetic.
+-- Everyone, with their minutes in both periods, worked out from the raw rows:
+-- the seconds of each 4:00 day, a running timer on today, at most 16 hours a
+-- day.
 create temp table t_plain (
   id uuid primary key, name text, handle text, listed boolean,
   since timestamptz, week_min bigint, all_min bigint
@@ -60,22 +61,26 @@ begin
   select u.id, coalesce(nullif(btrim(s.display_name), ''), 'Someone'), s.public_handle,
          s.setup_done,
          ls.studying_since,
-         floor((coalesce(w.secs, 0) + coalesce(extract(epoch from now() - ls.studying_since), 0) + 30) / 60),
-         floor((coalesce(a.secs, 0) + coalesce(extract(epoch from now() - ls.studying_since), 0) + 30) / 60)
+         floor((coalesce(d.week, 0) + 30) / 60),
+         floor((coalesce(d.ever, 0) + 30) / 60)
   from auth.users u
   join public.user_settings s on s.user_id = u.id
   left join (select user_id, studying_since from public.live_status
              where now() - last_seen < interval '3 minutes') ls on ls.user_id = u.id
+  cross join lateral (select ((now() at time zone s.timezone) - interval '4 hours')::date as today) t
   left join lateral (
-    select sum(actual_seconds) as secs from public.sessions se
-    where se.user_id = u.id
-      and se.start_time >= pg_temp.monday4(s.timezone)
-      and se.start_time < ((((now() at time zone s.timezone) - interval '4 hours')::date + 1)
-                           + time '04:00') at time zone s.timezone
-  ) w on true
-  left join lateral (
-    select sum(actual_seconds) as secs from public.sessions se where se.user_id = u.id
-  ) a on true;
+    select sum(least(q.secs, 57600)) as ever,
+           sum(least(q.secs, 57600))
+             filter (where q.day between t.today - (extract(isodow from t.today)::int - 1) and t.today) as week
+    from (select x.day, sum(x.secs) as secs
+          from (select ((se.start_time at time zone s.timezone) - interval '4 hours')::date as day,
+                       se.actual_seconds::numeric as secs
+                from public.sessions se where se.user_id = u.id
+                union all
+                select t.today, extract(epoch from now() - ls.studying_since)
+                where ls.studying_since is not null) x
+          group by x.day) q
+  ) d on true;
 end $$;
 
 -- Calls board_page as me and compares the whole reply with the plain count.
@@ -442,7 +447,10 @@ begin
   end if;
   for f in select proname, prosecdef, proconfig from pg_proc
            where proname in ('board_page', 'board_people') loop
-    if not f.prosecdef or f.proconfig is distinct from array['search_path=""'] then
+    -- board_page also has room in memory for a large board's days.
+    if not f.prosecdef or f.proconfig is distinct from
+       (case f.proname when 'board_page' then array['search_path=""', 'work_mem=32MB']
+                       else array['search_path=""'] end) then
       raise exception '%: definer % config %', f.proname, f.prosecdef, f.proconfig;
     end if;
   end loop;
