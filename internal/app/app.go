@@ -454,9 +454,16 @@ func (m Model) updateActiveTab(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case common.TodoTab:
 		m.todo, cmd = m.todo.Update(msg)
 	case common.StatsTab:
+		// At the size it is drawn, or its last lines are out of reach.
+		full, drawn := m.panelSizes()
+		m.stats, _ = m.stats.Update(drawn)
 		m.stats, cmd = m.stats.Update(msg)
+		m.stats, _ = m.stats.Update(full)
 	case common.BoardTab:
+		full, drawn := m.panelSizes()
+		m.board, _ = m.board.Update(drawn)
 		m.board, cmd = m.board.Update(msg)
+		m.board, _ = m.board.Update(full)
 	case common.HabitsTab:
 		m.habits, cmd = m.habits.Update(msg)
 	case common.LogTab:
@@ -568,8 +575,12 @@ func (m Model) View() string {
 		}
 		tabParts = alt
 	}
+	// What the other tabs say about the timer, the longest first.
+	var labels []string
+	labelStyle := common.SuccessStyle
 	if m.activeTab != common.TimerTab && m.timer.NeedsAnswer() {
-		tabParts = append(tabParts, common.OvertimeStyle.Render("   Still studying? See Timer"))
+		labelStyle = common.OvertimeStyle
+		labels = []string{"   Still studying? See Timer", "  ● " + m.timer.Clock()}
 	} else if m.activeTab != common.TimerTab && (m.timer.IsActive() || m.timer.IsConfirming()) {
 		// The timer keeps going on other tabs: show it, so it is not
 		// forgotten (or closed with the window).
@@ -580,15 +591,22 @@ func (m Model) View() string {
 		if m.timer.IsConfirming() {
 			label = "  ● " + m.timer.Clock() + " not saved"
 		}
-		// It takes the place of the "← h  l →" hint, and closer tabs, if
-		// needed.
-	placed:
-		for _, l := range []string{label, "  ● " + m.timer.Clock()} {
-			for _, parts := range [][]string{tabParts, render(2, false), render(1, false), render(0, false)} {
-				if lipgloss.Width(strings.Join(parts, "")+l) <= innerWidth {
-					tabParts = append(append([]string{}, parts...), common.SuccessStyle.Render(l))
-					break placed
-				}
+		labels = []string{label, "  ● " + m.timer.Clock()}
+	}
+	// When not even the tightest tabs fit, only the open one is named.
+	if lipgloss.Width(strings.Join(tabParts, "")) > innerWidth {
+		name := "‹ " + tabs[m.activeTab].label + " ›"
+		tabParts = []string{common.ActiveTabStyle.Padding(0).MaxWidth(innerWidth).Render(name)}
+		labels = nil
+	}
+	// A label takes the place of the "← h  l →" hint, and closer tabs, if
+	// needed.
+placed:
+	for _, l := range labels {
+		for _, parts := range [][]string{tabParts, render(2, false), render(1, false), render(0, false)} {
+			if lipgloss.Width(strings.Join(parts, "")+l) <= innerWidth {
+				tabParts = append(append([]string{}, parts...), labelStyle.Render(l))
+				break placed
 			}
 		}
 	}
@@ -597,25 +615,7 @@ func (m Model) View() string {
 	// Separator line.
 	separator := common.MutedStyle.Render(strings.Repeat("─", innerWidth))
 
-	// Messages under the tab: always in view, the tab is made lower instead.
-	extra := ""
-	if m.notice != "" {
-		extra += "\n\n" + common.SuccessStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(m.notice)
-	}
-	for _, w := range m.warnings {
-		extra += "\n\n" + common.WarningStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(w)
-	}
-	if m.updateLine != "" {
-		red := lipgloss.Color("196")
-		box := lipgloss.NewStyle().Bold(true).Foreground(red).
-			Border(lipgloss.RoundedBorder()).BorderForeground(red).Padding(0, 1).
-			MaxWidth(max(10, innerWidth-2)).Render(m.updateLine)
-		extra += "\n\n" + lipgloss.NewStyle().PaddingLeft(2).Render(box)
-	}
-	if m.quitConfirm {
-		extra += "\n\n" + common.WarningStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(
-			"Quit with a session not saved?  [s] save and quit  [y] quit without saving  [other key] stay")
-	}
+	extra := m.messages(innerWidth)
 
 	// Active tab content.
 	draw := func(m Model) string {
@@ -642,16 +642,19 @@ func (m Model) View() string {
 	// Never taller than the panel: the tab bar must stay in view. (Border,
 	// padding, tab bar and separator take 6 lines.)
 	room := m.height - 6
+	wrap := lipgloss.NewStyle().Width(innerWidth)
 	if extra != "" {
-		below := lipgloss.Height(extra) - 1
+		below := m.below()
 		room -= below
 		// A tab that no longer fits is drawn again that much smaller, so that
 		// its bottom stays in view. Blank lines at its end may be cut off.
 		shown := strings.TrimRight(content, " \n")
-		if lipgloss.Height(lipgloss.NewStyle().Width(innerWidth).Render(shown)) > room {
+		if lipgloss.Height(wrap.Render(shown)) > room {
 			lower, _ := m.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height - below})
 			content = draw(lower.(Model))
 		}
+		// Wrapped as the panel will, so that no line is counted short.
+		content = wrap.Render(content)
 	}
 	content = lipgloss.NewStyle().MaxHeight(max(1, room)).Render(content) + extra
 
@@ -668,5 +671,47 @@ func (m Model) View() string {
 		Height(max(0, m.height-2)).
 		Render(inner)
 
-	return panel
+	// A window too small even for that loses the bottom and the right side.
+	return lipgloss.NewStyle().MaxWidth(m.width).MaxHeight(m.height).Render(panel)
+}
+
+// messages is what stands under the tab: always in view, the tab is made lower
+// instead.
+func (m Model) messages(innerWidth int) string {
+	extra := ""
+	if m.notice != "" {
+		extra += "\n\n" + common.SuccessStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(m.notice)
+	}
+	for _, w := range m.warnings {
+		extra += "\n\n" + common.WarningStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(w)
+	}
+	if m.updateLine != "" {
+		red := lipgloss.Color("196")
+		box := lipgloss.NewStyle().Bold(true).Foreground(red).
+			Border(lipgloss.RoundedBorder()).BorderForeground(red).Padding(0, 1).
+			MaxWidth(max(10, innerWidth-2)).Render(m.updateLine)
+		extra += "\n\n" + lipgloss.NewStyle().PaddingLeft(2).Render(box)
+	}
+	if m.quitConfirm {
+		extra += "\n\n" + common.WarningStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(
+			"Quit with a session not saved?  [s] save and quit  [y] quit without saving  [other key] stay")
+	}
+	return extra
+}
+
+// below is how many lines the messages take from the tab.
+func (m Model) below() int {
+	if extra := m.messages(max(0, m.width-6)); extra != "" {
+		return lipgloss.Height(extra) - 1
+	}
+	return 0
+}
+
+// panelSizes are the sizes of the tabs that fill the panel (Stats and the
+// board): with nothing under the tab, and as drawn above the messages.
+func (m Model) panelSizes() (full, drawn tea.WindowSizeMsg) {
+	full = tea.WindowSizeMsg{Width: max(0, m.width-6), Height: max(0, m.height-6)}
+	drawn = full
+	drawn.Height = max(0, full.Height-m.below())
+	return full, drawn
 }

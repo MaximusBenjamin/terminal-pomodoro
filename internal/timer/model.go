@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/bubbles/progress"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // TimerState represents the current state of the timer.
@@ -571,63 +572,110 @@ func (m Model) View() string {
 		return m.viewRemote()
 	}
 
-	var sections []string
-
-	// Time display
-	timeDisplay := m.renderBigTime()
-	sections = append(sections, timeDisplay)
-
-	// Spacer
-	sections = append(sections, "")
-
-	// Progress bar
-	progressBar := m.renderProgress()
-	sections = append(sections, progressBar)
-
-	// Spacer
-	sections = append(sections, "")
-
-	// Habit name
-	habitLine := m.renderHabit()
-	sections = append(sections, habitLine)
-
-	// Status
-	statusLine := m.renderStatus()
-	sections = append(sections, statusLine)
+	// What stands between the status and the keys; "" is a blank line.
+	var more []string
 	if m.state == Confirming {
 		if split := m.renderSplit(); split != "" {
-			sections = append(sections, split)
+			more = append(more, split)
 		}
 	}
 
 	// "Still studying?" question
 	if m.NeedsAnswer() {
-		sections = append(sections, "", m.renderQuestion())
+		more = append(more, "", m.renderQuestion())
 	}
 	if m.state == Confirming && m.missed {
-		sections = append(sections, common.MutedStyle.Render(
+		more = append(more, common.MutedStyle.Render(
 			clock(m.lastAnswer)+" confirmed · "+clock(m.elapsed-m.lastAnswer)+" unanswered"))
 	}
 	if m.entering {
-		sections = append(sections, "", common.AccentStyle.Render("real study time: "+m.entry+"█"))
+		more = append(more, "", common.AccentStyle.Render("real study time: "+m.entry+"█"))
 	}
 
 	// Error
 	if m.lastErr != "" {
-		sections = append(sections, common.OvertimeStyle.Render("⚠ "+m.lastErr))
+		more = append(more, common.OvertimeStyle.Render("⚠ "+m.lastErr))
 	}
 
-	// Spacer
-	sections = append(sections, "")
+	shown, style := m.shownTime()
+	return m.layout(face{
+		big: bigTime(shown, style), time: style.Render(timeText(shown)),
+		bar: m.renderProgress(), habit: m.renderHabit(), status: m.renderStatus(),
+		more: more, keys: m.renderHelp(m.width), keyLine: m.renderHelp(0),
+	})
+}
 
-	// Help
-	helpLine := m.renderHelp()
-	sections = append(sections, helpLine)
+// face is the timer's screen in parts.
+type face struct {
+	big, time, bar, habit, status string
+	more                          []string
+	// keys is wrapped to the window, keyLine the same keys on one line.
+	keys, keyLine string
+}
 
+// layout centres the timer. When it does not fit the panel, things are dropped
+// until it does: the blank lines, the progress bar, then the big digits, for
+// one line with the time, subject and state.
+func (m Model) layout(f face) string {
+	sections := append([]string{f.big, "", f.bar, "", f.habit, f.status}, f.more...)
+	if f.keys != "" {
+		sections = append(sections, "", f.keys)
+	}
 	content := lipgloss.JoinVertical(lipgloss.Center, sections...)
+
+	// The panel is 2 columns wider and 2 lines higher than the size given.
+	width, room := m.width+2, m.height+2
+	wrapped := lipgloss.NewStyle().Width(width)
+	fits := func(s string) bool { return lipgloss.Height(wrapped.Render(s)) <= room }
+	if m.width > 0 && (lipgloss.Width(f.big) > width || !fits(content)) {
+		const noBlanks, noBar, oneLine, cut = 0, 1, 2, 3
+		level := noBlanks
+		if lipgloss.Width(f.big) > width {
+			level = oneLine
+		}
+		for ; level <= cut; level++ {
+			content = f.compact(width, level >= noBar, level >= oneLine, level == cut)
+			if fits(content) {
+				break
+			}
+		}
+	}
 
 	// Center in available space
 	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, content)
+}
+
+// compact is the face without blank lines and with the keys on one line. A
+// line wider than width is wrapped, or cut off when cut.
+func (f face) compact(width int, noBar, oneLine, cut bool) string {
+	lines := []string{f.big, f.bar, f.habit, f.status}
+	if noBar {
+		lines = []string{f.big, f.habit, f.status}
+	}
+	if oneLine {
+		// The subject gives way first: the time and the state stay whole.
+		sep := common.MutedStyle.Render(" · ")
+		room := max(1, width-lipgloss.Width(f.time+sep+sep+f.status))
+		lines = []string{ansi.Truncate(f.time+sep+ansi.Truncate(f.habit, room, "…")+sep+f.status, width, "…")}
+	}
+	for _, block := range f.more {
+		for _, l := range strings.Split(block, "\n") {
+			// A centred block pads its lines: the padding would wrap too.
+			switch l = strings.TrimSpace(l); {
+			case l == "":
+			case cut:
+				lines = append(lines, ansi.Truncate(l, width, "…"))
+			case lipgloss.Width(l) > width:
+				lines = append(lines, lipgloss.NewStyle().Width(width).Align(lipgloss.Center).Render(l))
+			default:
+				lines = append(lines, l)
+			}
+		}
+	}
+	if f.keyLine != "" {
+		lines = append(lines, ansi.Truncate(f.keyLine, width, "…"))
+	}
+	return lipgloss.JoinVertical(lipgloss.Center, lines...)
 }
 
 // viewRemote renders, read-only, a run started on another device. The clock is
@@ -692,20 +740,18 @@ func (m Model) viewRemote() string {
 		device = "another device"
 	}
 
-	sections := []string{
-		bigTime(shown, timeStyle),
-		"",
-		m.progress.ViewAs(pct),
-		"",
-		lipgloss.NewStyle().Foreground(lipgloss.Color(habitColor)).Render(habitName),
-		common.MutedStyle.Render(fmt.Sprintf("⟲ %s on %s", phase, device)),
-	}
-
-	content := lipgloss.JoinVertical(lipgloss.Center, sections...)
-	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, content)
+	return m.layout(face{
+		big: bigTime(shown, timeStyle), time: timeStyle.Render(timeText(shown)),
+		bar:    m.progress.ViewAs(pct),
+		habit:  lipgloss.NewStyle().Foreground(lipgloss.Color(habitColor)).Render(habitName),
+		status: common.MutedStyle.Render(fmt.Sprintf("⟲ %s on %s", phase, device)),
+	})
 }
 
-func (m Model) renderBigTime() string {
+func (m Model) renderBigTime() string { return bigTime(m.shownTime()) }
+
+// shownTime is the time on the timer, and its style.
+func (m Model) shownTime() (int, lipgloss.Style) {
 	var shown int
 	isOvertime := m.state == Overtime
 
@@ -732,17 +778,21 @@ func (m Model) renderBigTime() string {
 		timeStyle = lipgloss.NewStyle().Foreground(theme.ColorAccent).Bold(true)
 	}
 
-	return bigTime(shown, timeStyle)
+	return shown, timeStyle
 }
 
-// bigTime renders a time in the 3-line tall ASCII display in the given style:
-// mm:ss below 100 minutes, h:mm:ss from there.
-func bigTime(seconds int, style lipgloss.Style) string {
-	seconds = max(0, seconds)
-	text := fmt.Sprintf("%02d:%02d", seconds/60, seconds%60)
+// timeText is mm:ss below 100 minutes, h:mm:ss from there.
+func timeText(seconds int) string {
 	if seconds >= 100*60 {
-		text = fmt.Sprintf("%d:%02d:%02d", seconds/3600, seconds/60%60, seconds%60)
+		return fmt.Sprintf("%d:%02d:%02d", seconds/3600, seconds/60%60, seconds%60)
 	}
+	return fmt.Sprintf("%02d:%02d", seconds/60, seconds%60)
+}
+
+// bigTime renders a time (see timeText) in the 3-line tall ASCII display in
+// the given style.
+func bigTime(seconds int, style lipgloss.Style) string {
+	text := timeText(max(0, seconds))
 
 	var lines [3]string
 	for row := range lines {
@@ -856,7 +906,8 @@ func (m Model) helpKeys() []keyHelp {
 	return []keyHelp{{"space", "start/pause"}, {"s", "stop"}, {"j/k", "habit"}, {"+/-", "adjust time"}, {"r", "reset"}}
 }
 
-func (m Model) renderHelp() string {
+// renderHelp is the keys, wrapped to width; on one line when it is 0.
+func (m Model) renderHelp(width int) string {
 	pairs := m.helpKeys()
 
 	var parts []string
@@ -866,7 +917,7 @@ func (m Model) renderHelp() string {
 		parts = append(parts, k+" "+d)
 	}
 
-	return wrap(parts, common.MutedStyle.Render("  ·  "), m.width)
+	return wrap(parts, common.MutedStyle.Render("  ·  "), width)
 }
 
 // wrap joins parts with sep, onto more lines rather than overflow a narrow

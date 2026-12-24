@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -10,9 +11,10 @@ import (
 // is done, and waits at most 5 seconds for that.
 func TestB38SetupCheckNeverHoldsTheStart(t *testing.T) {
 	release := make(chan struct{})
-	mode := "not done"
+	var mode atomic.Value // read by the server while the test goes on
+	mode.Store("not done")
 	client, out := quitting(t, func(w http.ResponseWriter, r *http.Request) {
-		switch mode {
+		switch mode.Load() {
 		case "hang":
 			select {
 			case <-release:
@@ -29,7 +31,7 @@ func TestB38SetupCheckNeverHoldsTheStart(t *testing.T) {
 	if !setupNeeded(client, out) {
 		t.Error("setup not asked for an account that needs it")
 	}
-	mode = "hang"
+	mode.Store("hang")
 	began := time.Now()
 	if setupNeeded(client, out) {
 		t.Error("setup asked without an answer")
@@ -40,9 +42,9 @@ func TestB38SetupCheckNeverHoldsTheStart(t *testing.T) {
 	if out.String() != "Connecting…\nConnecting…\n" {
 		t.Errorf("printed %q", out.String())
 	}
-	mode = "done"
+	mode.Store("done")
 	setupNeeded(client, out)
-	mode = "hang"
+	mode.Store("hang")
 	out.Reset()
 	began = time.Now()
 	if setupNeeded(client, out) || time.Since(began) > 100*time.Millisecond || out.Len() != 0 {
