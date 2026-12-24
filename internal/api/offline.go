@@ -234,7 +234,7 @@ func (s *offlineStore) listHabits() ([]common.Habit, error) {
 	var out []common.Habit
 	err := s.view(func(d *offlineData) error {
 		s.remember(*d)
-		for _, h := range d.Habits {
+		for _, h := range append(d.Habits, s.moved(d)...) {
 			if !h.Archived {
 				out = append(out, h.toCommon())
 			}
@@ -252,6 +252,9 @@ func (s *offlineStore) addHabit(name, color string) (int, error) {
 	}
 	var id int
 	err := s.update(func(d *offlineData) error {
+		for was := range s.seen { // never the number of a remembered subject
+			d.NextID = max(d.NextID, was+1)
+		}
 		id = d.newID()
 		d.Habits = append(d.Habits, apiHabit{ID: id, Name: name, Color: color, CountsForStreak: true})
 		return nil
@@ -261,7 +264,7 @@ func (s *offlineStore) addHabit(name, color string) (int, error) {
 
 func (s *offlineStore) setHabit(id int, fn func(h *apiHabit)) error {
 	return s.update(func(d *offlineData) error {
-		h := d.habit(id)
+		h := d.habit(s.restoreSubject(d, id))
 		if h == nil {
 			return fmt.Errorf("habit not found")
 		}
@@ -273,7 +276,7 @@ func (s *offlineStore) setHabit(id int, fn func(h *apiHabit)) error {
 func (s *offlineStore) getHabit(id int) (common.Habit, error) {
 	var out common.Habit
 	err := s.view(func(d *offlineData) error {
-		h := d.habit(id)
+		h := d.habit(s.restoreSubject(d, id)) // d is a copy: nothing is written
 		if h == nil {
 			return fmt.Errorf("habit not found")
 		}
@@ -383,10 +386,23 @@ func (d *offlineData) spans() []Span {
 	return out
 }
 
+// moved is the subjects this window has listed whose name is not in d: another
+// window has moved the file to an account. They stay listed, as they can still
+// be saved on (see restoreSubject).
+func (s *offlineStore) moved(d *offlineData) []apiHabit {
+	var out []apiHabit
+	for _, was := range s.seen {
+		if !slices.ContainsFunc(d.Habits, func(h apiHabit) bool { return strings.EqualFold(h.Name, was.Name) }) {
+			out = append(out, was)
+		}
+	}
+	return out
+}
+
 // restoreSubject returns the id to save under for the subject this window
 // knows as id. Another window may have moved the file to an account since: the
 // subject is then put back, under its id or a new one if that is taken. Call it
-// from update.
+// from update, or from view to only look.
 func (s *offlineStore) restoreSubject(d *offlineData, id int) int {
 	was, ok := s.seen[id]
 	if !ok {

@@ -591,8 +591,10 @@ func TestB55RulesForEveryone(t *testing.T) {
 func TestB55AnyOther429Waits(t *testing.T) {
 	s, account, off, maths, art := moving(t)
 	tenSessions(t, off, maths, art)
+	posts := 0
 	s.failing(func(request string) string {
 		if request == "POST sessions" {
+			posts++
 			return "429"
 		}
 		return ""
@@ -600,6 +602,11 @@ func TestB55AnyOther429Waits(t *testing.T) {
 	if _, err := account.UploadOffline(); err == nil || !HasOfflineData() || len(s.held()) != 0 {
 		t.Errorf("err %v, holds %v", err, s.held())
 	}
+	s.locked(func() {
+		if posts != 1 {
+			t.Errorf("%d requests with sessions, want 1", posts)
+		}
+	})
 }
 
 // B55.5: 3,000 sessions, and 1,500 of them in the account already, with replies
@@ -871,6 +878,176 @@ func TestB55SecondMove(t *testing.T) {
 	}
 	move(t, account)
 	wantHeld(t, s, "maths 02:00:00 1800", "maths 05:00:00 1800")
+}
+
+// listed is the subjects c lists, as "name number".
+func listed(t *testing.T, c *Client) []string {
+	t.Helper()
+	hs, err := c.ListHabits()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, h := range hs {
+		out = append(out, fmt.Sprintf("%s %d", h.Name, h.ID))
+	}
+	return out
+}
+
+// B59: a window left open in offline use keeps the subjects it has shown after
+// another window moved the offline hours, and can save on them. Looking writes
+// nothing, and only what is used moves again.
+func TestB59WindowLeftOpenKeepsItsSubjects(t *testing.T) {
+	s, account, off, maths, art := moving(t)
+	gym, _ := off.AddHabit("gym", "#111")
+	before := listed(t, off)
+	stored(t, off, maths, onDay(2, 0), 1800)
+	move(t, account)
+	s.locked(func() { // removed in the account since, and not used here
+		s.habits = slices.DeleteFunc(s.habits, func(h apiHabit) bool { return h.Name == "gym" })
+	})
+
+	if got := listed(t, off); !slices.Equal(got, before) {
+		t.Errorf("after the move %v, before %v", got, before)
+	}
+	for _, id := range []int{maths, art, gym} {
+		if _, err := off.GetHabit(id); err != nil {
+			t.Errorf("subject %d: %v", id, err)
+		}
+	}
+	if HasOfflineData() {
+		t.Error("looking made an offline file")
+	}
+
+	for hour, id := range map[int]int{5: maths, 7: art} {
+		if _, err := off.LogSession(NewSession{HabitID: id, ActualSeconds: 1800, Start: onDay(hour, 0)}, false, nil, onDay(23, 0)); err != nil {
+			t.Errorf("typed on subject %d: %v", id, err)
+		}
+	}
+	keep(t, off, NewSession{HabitID: art, ActualSeconds: 600, Start: onDay(9, 0)}) // a timer run
+	if got := listed(t, off); !slices.Equal(got, before) {
+		t.Errorf("after saving %v, before %v", got, before)
+	}
+
+	move(t, account)
+	wantHeld(t, s, "maths 02:00:00 1800", "maths 05:00:00 1800", "art 07:00:00 1800", "art 09:00:00 600")
+	s.locked(func() {
+		if len(s.habits) != 2 {
+			t.Errorf("subjects of the account %+v, want Maths and art", s.habits)
+		}
+	})
+}
+
+// B59.3: a subject added after the move gets its own number, before and after a
+// first save, and takes no one's place.
+func TestB59NewSubjectGetsItsOwnNumber(t *testing.T) {
+	for _, saveFirst := range []bool{false, true} {
+		_, account, off, maths, art := moving(t)
+		gym, _ := off.AddHabit("gym", "#111")
+		listed(t, off)
+		move(t, account)
+		if saveFirst {
+			keep(t, off, NewSession{HabitID: maths, ActualSeconds: 600, Start: onDay(5, 0)})
+		}
+		bio, err := off.AddHabit("bio", "#111")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{fmt.Sprint("art ", art), fmt.Sprint("bio ", bio), fmt.Sprint("gym ", gym), fmt.Sprint("maths ", maths)}
+		if got := listed(t, off); bio == maths || bio == art || bio == gym || !slices.Equal(got, want) {
+			t.Errorf("saved first %v: listed %v, want %v", saveFirst, got, want)
+		}
+	}
+}
+
+// B59.4: a subject that moved away can still be archived, and be taken out of
+// the streak.
+func TestB59ArchiveAndStreak(t *testing.T) {
+	_, account, off, maths, art := moving(t)
+	listed(t, off)
+	move(t, account)
+	if err := off.ArchiveHabit(art); err != nil {
+		t.Errorf("archive: %v", err)
+	}
+	if got, want := listed(t, off), []string{fmt.Sprint("maths ", maths)}; !slices.Equal(got, want) {
+		t.Errorf("after archiving %v, want %v", got, want)
+	}
+	if err := off.SetHabitCountsForStreak(maths, false); err != nil {
+		t.Errorf("streak: %v", err)
+	}
+	if h, err := off.GetHabit(maths); err != nil || h.CountsForStreak {
+		t.Errorf("%+v %v: want it out of the streak", h, err)
+	}
+}
+
+// B59 on generated cases: a window left in offline use adds, archives and saves
+// while another one moves the hours at random moments. It always lists its own
+// subjects under the numbers it knows them by, and in the end every session is
+// in the account once, on its subject.
+func TestB59Generated(t *testing.T) {
+	for seed := range uint64(100) {
+		r := rand.New(rand.NewPCG(seed, 30))
+		s, account, off, maths, art := moving(t)
+		ids, live := map[string]int{"maths": maths, "art": art}, []string{"art", "maths"}
+		var want []string
+		var did []string
+		listed(t, off)
+		for step := range 25 {
+			i := r.IntN(len(live) + 1)
+			name := ""
+			if i < len(live) {
+				name = live[i]
+			}
+			var err error
+			switch op := r.IntN(6); {
+			case op == 0:
+				did = append(did, "move")
+				move(t, account)
+			case op == 1 || name == "":
+				name = fmt.Sprintf("s%02d", step)
+				did = append(did, "add "+name)
+				ids[name], err = off.AddHabit(name, "#111")
+				live = append(live, name)
+				slices.Sort(live)
+			case op == 2:
+				did = append(did, "archive "+name)
+				err = off.ArchiveHabit(ids[name])
+				live = slices.Delete(live, i, i+1)
+			case op == 3:
+				did = append(did, "streak "+name)
+				err = off.SetHabitCountsForStreak(ids[name], r.IntN(2) == 0)
+			default:
+				did = append(did, "save "+name)
+				n := NewSession{HabitID: ids[name], ActualSeconds: 600, Start: onDay(0, 20*step)}
+				if op == 4 {
+					_, err = off.LogSession(n, false, nil, onDay(23, 0))
+				} else {
+					keep(t, off, n)
+				}
+				want = append(want, fmt.Sprintf("%s %s 600", name, n.Start.Format("15:04:05")))
+			}
+			var names []string
+			for _, n := range live {
+				names = append(names, fmt.Sprintf("%s %d", n, ids[n]))
+			}
+			if got := listed(t, off); err != nil || !slices.Equal(got, names) {
+				t.Fatalf("seed %d after %v: %v, listed %v, want %v", seed, did, err, got, names)
+			}
+		}
+		move(t, account)
+		if got := s.held(); !slices.Equal(got, want) {
+			t.Fatalf("seed %d after %v:\nthe account holds %v\nwant %v", seed, did, got, want)
+		}
+		seen := map[string]bool{}
+		s.locked(func() {
+			for _, h := range s.habits {
+				if seen[strings.ToLower(h.Name)] {
+					t.Fatalf("seed %d after %v: %q is twice in the account", seed, did, h.Name)
+				}
+				seen[strings.ToLower(h.Name)] = true
+			}
+		})
+	}
 }
 
 // B55 on generated cases: random offline files and accounts, moved through

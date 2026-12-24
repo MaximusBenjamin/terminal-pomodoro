@@ -207,6 +207,23 @@ func bothKinds(t *testing.T, f func(t *testing.T, offline bool)) {
 	t.Run("offline use", func(t *testing.T) { f(t, true) })
 }
 
+// B59: in a window left open in offline use, another window moves the offline
+// hours to an account, which sets the file aside. Typed lines are still saved.
+func TestB59TypedInAWindowLeftOpen(t *testing.T) {
+	w := newWorld(t, true)
+	m := open(w.c)
+	dir, err := api.DataDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, "offline.json"), filepath.Join(dir, "offline-uploaded-20261223-150000.json")); err != nil {
+		t.Fatal(err)
+	}
+	m = saved(t, reload(m), "30m math")
+	saved(t, m, "30m art")
+	w.want("art 23 14:00 1800", "Maths 23 14:30 1800")
+}
+
 // B52: a typed time that is taken, or a session over 2 hours, is refused and
 // the text stays; a free time is saved as typed.
 func TestB52TypedTime(t *testing.T) {
