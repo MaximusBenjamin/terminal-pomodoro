@@ -1,6 +1,6 @@
 # tpom - Terminal Pomodoro
 
-A minimalist pomodoro timer for the terminal, built with Go. Lazygit-style TUI with habit tracking, heatmaps, and statistics. Cloud sync via Supabase with an iOS companion app.
+A minimalist pomodoro timer for the terminal, built with Go. Lazygit-style TUI with habit tracking, heatmaps, and statistics. Cloud sync via Supabase.
 
 ![Go](https://img.shields.io/badge/Go-1.26-blue) ![License](https://img.shields.io/badge/License-MIT-green)
 
@@ -21,7 +21,6 @@ A minimalist pomodoro timer for the terminal, built with Go. Lazygit-style TUI w
 - **Stats** - Your own profile, laid out like everyone's on the Board: level, totals, streak, the week by subject (page back with ←/→), a year-long heatmap, badges and latest sessions; works offline too
 - **Log** - View, add, edit, and delete sessions with natural language input
 - **Cloud Sync** - Supabase backend with real-time sync across devices
-- **iOS App** - Companion app with WidgetKit widgets for home screen
 - **iPhone widgets without sideloading** - Home and lock screen widgets via the free Scriptable app ([widgets/scriptable](widgets/scriptable/README.md))
 - **Public leaderboard** - Opt-in board to share with friends at `/board`, with open JSON for your own widgets ([web](web/README.md#leaderboard-json-for-widgets))
 - **Dark theme** - Tokyo Night inspired color palette
@@ -103,13 +102,12 @@ tpom logout
 |-----|--------|
 | `space` | Start / pause |
 | `s` | Stop (prompts save/discard) |
-| `r` | Reset (prompts save/discard) |
 | `j` / `k` | Cycle habit |
 | `+` / `-` | Adjust time by 5 min |
 
 #### "Still studying?"
 
-The timer asks every 2 hours of timer time; running past the planned time does not trigger an extra question. Press `y` to answer. After 10 minutes without an answer it pauses, and the time since your last answer is only counted if you confirm it (`y`), not if you press `n`. On macOS and Windows it also asks sooner after 15 minutes without keyboard or mouse input.
+A session lasts at most 2 hours: then the timer stops and asks whether to save it. On macOS and Windows tpom asks "Still studying?" after 15 minutes without keyboard or mouse input. Press `y` to answer. After 10 minutes without an answer it pauses, and the time since your last answer is only counted if you confirm it (`y`), not if you press `n`.
 
 If you stop late, you can save all the time, only the planned time (`p`), or type the real time (`e`).
 
@@ -191,6 +189,8 @@ from 9am to 11am programming monday
 
 Habit names support prefix matching: `math` -> `mathematics`, `prog` -> `programming`.
 
+A session is at most 2 hours, and two sessions cannot overlap. Without a start time, tpom uses the last free time before now (or before noon on another day).
+
 ## Migrating from Local SQLite
 
 If you previously used tpom with local-only storage, you can migrate your data:
@@ -200,6 +200,22 @@ tpom migrate
 ```
 
 This uploads your local sessions and habits to the cloud. Safe to run multiple times (skips duplicates).
+
+## Your data
+
+You can take everything tpom holds about you and leave whenever you want: press `e` in Settings, or run
+
+```bash
+tpom export            # or: tpom export <folder>
+```
+
+This makes a new folder `tpom-export-<date>` in your home folder (or in the folder you name) and never writes over an earlier one. It holds:
+
+- `sessions.csv`: every session with its subject, start and end, length, planned length, overtime and whether it was completed. Times are in your time zone; the UTC offset is next to them.
+- `subjects.csv` (archived ones too) and `todos.csv` (every day).
+- `tpom-data.json`: everything, exactly as it is stored: also your settings, profile, groups, live status, email, and what is only on this computer, such as sessions still waiting to be sent and timer runs not yet saved.
+
+The CSV files open in Excel with a double click. In them a text that begins with `=`, `+`, `-` or `@` gets a `'` in front, so that Excel does not run it as a formula. If a file on this computer is damaged, the rest is still exported: the damaged file is put in the folder as it is, and tpom names it. Your password and sign-in are never in an export. Signed in, it needs an internet connection; used offline, it exports what is on this computer.
 
 ## Data
 

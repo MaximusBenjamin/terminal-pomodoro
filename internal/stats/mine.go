@@ -2,6 +2,7 @@ package stats
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -160,19 +161,23 @@ type subjectWeek struct {
 }
 
 // weekOf is the week starting monday: its days as bars stacked by subject,
-// and every subject in the profile's order (most hours all time first),
-// then active ones never studied.
+// and every subject, most hours that week first, then most all time, then by
+// name. Subjects with the same name are one, in the active one's name, colour
+// and state.
 func weekOf(ss []api.SessionWithHabit, habits []common.Habit, m mine, monday time.Time) ([7]profile.DayBar, []subjectWeek) {
 	byName := map[string]*subjectWeek{}
 	var order []*subjectWeek
 	add := func(name, color string, archived bool, all float64) {
 		k := strings.ToLower(name)
-		if byName[k] != nil {
-			return
+		s := byName[k]
+		if s == nil {
+			s = &subjectWeek{name: name, color: color, archived: archived}
+			byName[k] = s
+			order = append(order, s)
+		} else if s.archived && !archived {
+			s.name, s.color, s.archived = name, color, false
 		}
-		s := &subjectWeek{name: name, color: color, archived: archived, all: all}
-		byName[k] = s
-		order = append(order, s)
+		s.all += all
 	}
 	for _, s := range m.profile.Subjects {
 		add(s.Name, s.Color, s.Archived, s.Hours)
@@ -202,6 +207,18 @@ func weekOf(ss []api.SessionWithHabit, habits []common.Habit, m mine, monday tim
 			}
 		}
 	}
+	// Whole seconds, so that equal times added up in other steps still tie.
+	secs := func(h float64) float64 { return math.Round(h * 3600) }
+	sort.SliceStable(order, func(i, j int) bool {
+		a, b := order[i], order[j]
+		if x, y := secs(a.week), secs(b.week); x != y {
+			return x > y
+		}
+		if x, y := secs(a.all), secs(b.all); x != y {
+			return x > y
+		}
+		return habitLess(a.name, b.name)
+	})
 	var days [7]profile.DayBar
 	for i := range days {
 		d := monday.AddDate(0, 0, i)

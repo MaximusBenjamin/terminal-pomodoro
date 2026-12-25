@@ -2,6 +2,7 @@ package settings
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -16,16 +17,17 @@ type LeewayLoadedMsg struct{ Leeway int }
 // ProfileLoadedMsg carries the streak minimum and daily goal from Supabase.
 type ProfileLoadedMsg struct{ Profile api.Profile }
 
-// HabitsLoadedMsg is sent after the habit list is fetched for the streak picker.
-type HabitsLoadedMsg struct{ Habits []common.Habit }
-
 // Model is the Bubble Tea sub-model for the settings view.
 type Model struct {
 	client   *api.Client
 	settings Settings
 	habits   []common.Habit
-	cursor   int
-	lastErr  string
+	// loaded is set once the subjects have been read, and problem while the
+	// last read of them failed.
+	loaded  bool
+	problem string
+	cursor  int
+	lastErr string
 	// streakMin is the minutes a day needs to count for the streak (0 = any
 	// session); profileOK is false until it has been read from Supabase, so a
 	// key press never overwrites the stored value with the zero default.
@@ -37,6 +39,17 @@ type Model struct {
 	// confirmSignOut asks "Sign out?" after o.
 	confirmSignOut bool
 	profile        api.Profile
+	// exporting is set while an export runs; exported is what the last one
+	// came to, and exportErr why it failed.
+	exporting bool
+	exported  api.Exported
+	exportErr error
+}
+
+// exportedMsg is what an export came to.
+type exportedMsg struct {
+	made api.Exported
+	err  error
 }
 
 // IsConfirming reports whether Settings waits for an answer (sign out?).
@@ -48,10 +61,11 @@ func (m *Model) SetNotice(text string) { m.notice = text }
 // New creates a new settings model, loading from local cache first.
 func New(c *api.Client) Model {
 	s, _ := Load()
-	return Model{client: c, settings: s}
+	return Model{client: c, settings: s, habits: c.CachedHabits()}
 }
 
-// Init loads the leeway and habit list from Supabase on startup.
+// Init loads the leeway and profile from Supabase on startup. The subject
+// list arrives from the Habits tab (common.HabitsLoadedMsg).
 func (m Model) Init() tea.Cmd {
 	loadLeeway := func() tea.Msg {
 		leeway, err := m.client.GetLeeway()
@@ -67,15 +81,7 @@ func (m Model) Init() tea.Cmd {
 		}
 		return ProfileLoadedMsg{Profile: p}
 	}
-	return tea.Batch(loadLeeway, m.loadHabits, loadProfile)
-}
-
-func (m Model) loadHabits() tea.Msg {
-	hs, err := m.client.ListHabits()
-	if err != nil {
-		return HabitsLoadedMsg{}
-	}
-	return HabitsLoadedMsg{Habits: hs}
+	return tea.Batch(loadLeeway, loadProfile)
 }
 
 // Update handles key messages.
@@ -94,11 +100,27 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		m.streakMin = msg.Profile.StreakMinMinutes
 		m.profileOK = true
 
-	case HabitsLoadedMsg:
-		m.habits = msg.Habits
-		if m.cursor >= len(m.habits) {
-			m.cursor = max(0, len(m.habits)-1)
+	case common.HabitsLoadedMsg:
+		m.problem = api.LoadProblem(msg.Err)
+		if msg.Err != nil {
+			break
 		}
+		m.loaded = true
+		id := 0
+		if m.cursor < len(m.habits) {
+			id = m.habits[m.cursor].ID
+		}
+		// A copy: space changes it here before the server has it.
+		m.habits = slices.Clone(msg.Habits)
+		m.cursor = min(m.cursor, max(0, len(m.habits)-1))
+		for i, h := range m.habits {
+			if h.ID == id {
+				m.cursor = i
+			}
+		}
+
+	case exportedMsg:
+		m.exporting, m.exported, m.exportErr = false, msg.made, msg.err
 
 	case tea.KeyMsg:
 		m.notice = ""
@@ -117,6 +139,14 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		case "o":
 			if !m.client.Offline() {
 				m.confirmSignOut = true
+			}
+		case "e":
+			if !m.exporting {
+				m.exporting = true
+				return m, func() tea.Msg {
+					made, err := m.client.Export("")
+					return exportedMsg{made, err}
+				}
 			}
 		case "p":
 			return m, func() tea.Msg { return common.EditProfileRequestMsg{} }
@@ -242,6 +272,18 @@ func (m Model) View() string {
 		}
 		add(0, indent.Render(accent.Render("You  ")+strings.Join(bits, muted.Render(" · "))+"  "+helpEntry("p", "change")))
 	}
+	add(0, indent.Render(accent.Render("Export my data  ")+muted.Render("everything, in files for Excel and others")+"  "+helpEntry("e", "export")))
+	switch {
+	case m.exporting:
+		add(0, indent.Render(common.WarningStyle.Render("Exporting your data…")))
+	case m.exportErr != nil:
+		add(0, indent.Render(common.WarningStyle.Render("Not exported: "+m.exportErr.Error())))
+	case m.exported.Path != "":
+		add(0, indent.Render(common.SuccessStyle.Render("Your data is in "+m.exported.Path)))
+		if warning := m.exported.Warning(); warning != "" {
+			add(0, indent.Render(common.WarningStyle.Render(warning)))
+		}
+	}
 	add(1, "")
 
 	leeway := m.settings.LeewayDaysPerWeek
@@ -273,6 +315,9 @@ func (m Model) View() string {
 	hints := helpEntry("-/+", "leeway") + "  " + key.Render("[")+"/"+key.Render("]") + " " + common.HelpDescStyle.Render("day minimum") + "  " +
 		helpEntry("j/k", "select subject") + "  " + helpEntry("space", "toggle")
 	bottom := []string{"", indent.Render(hints)}
+	if m.problem != "" && len(m.habits) > 0 {
+		bottom = append([]string{"", muted.Render("  " + m.problem)}, bottom...)
+	}
 	if m.lastErr != "" {
 		bottom = append([]string{"", common.OvertimeStyle.Render("  ⚠ " + m.lastErr)}, bottom...)
 	}
@@ -305,7 +350,14 @@ func (m Model) View() string {
 
 	room := max(need, budget-lipgloss.Height(strings.Join(lines, "\n"))-lipgloss.Height(strings.Join(bottom, "\n")))
 	if len(m.habits) == 0 {
-		lines = append(lines, muted.Render("  No subjects."))
+		text := "No subjects."
+		switch {
+		case m.problem != "":
+			text = m.problem
+		case !m.loaded:
+			text = "Loading…"
+		}
+		lines = append(lines, muted.Render("  "+text))
 	} else {
 		first, last := 0, len(m.habits)
 		if last > room {

@@ -17,6 +17,7 @@ type fakeClient struct {
 	habits  []common.Habit
 	saved   map[string]interface{}
 	added   []string
+	colours []string
 }
 
 func (f *fakeClient) Offline() bool                    { return f.offline }
@@ -26,8 +27,9 @@ func (f *fakeClient) ListHabits() ([]common.Habit, error) {
 	return f.habits, nil
 }
 func (f *fakeClient) SaveProfile(m map[string]interface{}) error { f.saved = m; return nil }
-func (f *fakeClient) AddHabit(name, _ string) (int, error) {
+func (f *fakeClient) AddHabit(name, colour string) (int, error) {
 	f.added = append(f.added, name)
+	f.colours = append(f.colours, colour)
 	return len(f.added), nil
 }
 
@@ -278,6 +280,100 @@ func TestFriendlyAuthErrors(t *testing.T) {
 	} {
 		if got := friendlyAuthError(errors.New(in), false); !strings.Contains(got, want) {
 			t.Errorf("%q -> %q, want %q", in, got, want)
+		}
+	}
+}
+
+// toSubjects registers a new account and answers the name, up to the
+// question about subjects.
+func toSubjects(w *world) Model {
+	m := keys(New(w.deps(), false), "c")
+	m = typeText(m, "new@tpom.test")
+	m = keys(m, "enter")
+	m = typeText(m, "rightpass")
+	m = keys(m, "enter")
+	m = typeText(m, "rightpass")
+	m = keys(m, "enter")
+	m = typeText(m, "Nina")
+	return keys(m, "enter")
+}
+
+// Subjects answered in two goes (back and forth in the questions) still get
+// twelve colours.
+func TestB10WelcomeGivesTwelveSubjectsTwelveColours(t *testing.T) {
+	w := newWorld()
+	m := toSubjects(w)
+	m = typeText(m, "s1,s2,s3,s4")
+	m = keys(m, "enter", "esc", "ctrl+u")
+	m = typeText(m, "s1,s2,s3,s4,s5,s6,s7,s8")
+	m = keys(m, "enter", "esc", "ctrl+u")
+	m = typeText(m, "s1,s2,s3,s4,s5,s6,s7,s8,s9,s10,s11,s12")
+	m = keys(m, "enter", "enter", "enter")
+	if m.outcome != Ready {
+		t.Fatalf("not done:\n%s", m.View())
+	}
+	f := w.account
+	seen := map[string]bool{}
+	for _, c := range f.colours {
+		seen[c] = true
+	}
+	if len(f.colours) != 12 || len(seen) != 12 {
+		t.Errorf("%d subjects in %d colours: %v %v", len(f.colours), len(seen), f.added, f.colours)
+	}
+	firstSix := "#ff9e64 #bb9af7 #9ece6a #e0af68 #7dcfff #f7768e"
+	if got := strings.Join(f.colours[:min(6, len(f.colours))], " "); got != firstSix {
+		t.Errorf("first six = %s", got)
+	}
+}
+
+func TestB11WelcomeKeepsAskingAboutALongName(t *testing.T) {
+	for name, long := range map[string]string{
+		"letters": "abcdefghij" + "klmnopqrst" + strings.Repeat("u", 21),
+		"emoji":   strings.Repeat("\U0001F393", 41),
+	} {
+		r := []rune(long)
+		want := "\"" + string(r[:20]) + "\u2026\" is too long: use at most 40 characters."
+		forty := string(r[:40])
+		for _, mode := range []string{"signed in", "offline"} {
+			for _, typed := range []string{"maths, " + long, long} {
+				t.Run(name+" "+mode, func(t *testing.T) {
+					w := newWorld()
+					f, m := w.account, Model{}
+					if mode == "offline" {
+						f, m = w.local, keys(New(w.deps(), false), "o")
+					} else {
+						m = toSubjects(w)
+					}
+					question := m.q
+					m = typeText(m, typed)
+					m = keys(m, "enter")
+					if m.q != question || m.outcome == Ready {
+						t.Fatalf("left the question:\n%s", m.View())
+					}
+					if m.err != want || !strings.Contains(m.View(), "is too long") {
+						t.Errorf("message %q, want %q\n%s", m.err, want, m.View())
+					}
+					if len(f.added) != 0 || f.saved["setup_done"] != nil {
+						t.Errorf("saved added=%v profile=%v", f.added, f.saved)
+					}
+					if m.input.Value() != typed {
+						t.Errorf("the typed text is gone: %q", m.input.Value())
+					}
+
+					m = keys(m, "ctrl+u")
+					m = typeText(m, "maths, "+forty)
+					m = keys(m, "enter", "enter") // subjects, goal
+					if mode == "signed in" {
+						m = keys(m, "enter") // time zone
+					}
+					if m.outcome != Ready {
+						t.Fatalf("40 characters refused:\n%s", m.View())
+					}
+					if got := strings.Join(f.added, "|"); got != "maths|"+forty {
+						t.Errorf("added %q", got)
+					}
+				})
+			}
 		}
 	}
 }

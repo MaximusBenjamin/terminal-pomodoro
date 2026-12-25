@@ -5,6 +5,7 @@ package welcome
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -99,7 +100,7 @@ type Model struct {
 	def       string // the current question's default: enter on an empty field takes it
 	// added are subjects already added to the account during this setup
 	// (each is added when answered, so quitting halfway keeps them).
-	added   []string
+	added   []common.Habit // name and colour
 	answers setup.Answers
 
 	err      string
@@ -516,7 +517,11 @@ func (m *Model) ask() tea.Cmd {
 		in.Placeholder = "your name"
 		in.CharLimit = 24
 	case askSubjects:
-		in.SetValue(strings.Join(append(append([]string{}, m.added...), m.answers.Subjects...), ", "))
+		var names []string
+		for _, h := range m.added {
+			names = append(names, h.Name)
+		}
+		in.SetValue(strings.Join(append(names, m.answers.Subjects...), ", "))
 		in.Placeholder = "for example: maths, biology"
 	case askGoal:
 		m.def = strings.TrimSuffix(fmt.Sprintf("%g", float64(m.answers.GoalMinutes)/60), ".0")
@@ -584,7 +589,11 @@ func (m Model) answer() (tea.Model, tea.Cmd) {
 		}
 		m.answers.Name = v
 	case askSubjects:
-		subs := setup.ParseSubjects(v)
+		subs, long := setup.ParseSubjects(v)
+		if long != "" {
+			m.err = setup.TooLong(long)
+			return m, nil
+		}
 		if len(subs) == 0 {
 			m.err = "Name at least one subject. You can add more later in the Habits tab."
 			return m, nil
@@ -653,7 +662,7 @@ func (m Model) keepSubjects() (Model, tea.Cmd) {
 	for _, s := range m.answers.Subjects {
 		dup := false
 		for _, a := range m.added {
-			dup = dup || strings.EqualFold(a, s)
+			dup = dup || strings.EqualFold(a.Name, s)
 		}
 		if !dup {
 			fresh = append(fresh, s)
@@ -663,18 +672,30 @@ func (m Model) keepSubjects() (Model, tea.Cmd) {
 	if len(fresh) == 0 {
 		return m, nil
 	}
-	existing := len(m.habits) + len(m.added)
-	m.added = append(m.added, fresh...)
+	used := m.colorsInUse()
+	// Remember the colours AddSubjects will choose, for a later round.
+	taken := slices.Clone(used)
+	for _, s := range fresh {
+		color := common.NextColor(taken)
+		taken = append(taken, color)
+		m.added = append(m.added, common.Habit{Name: s, Color: color})
+	}
 	c := m.client
 	return m, func() tea.Msg {
-		_ = setup.AddSubjects(c, existing, fresh)
+		_ = setup.AddSubjects(c, used, fresh)
 		return nil
 	}
 }
 
+// colorsInUse are the colours of the subjects there are, with those added
+// during this setup.
+func (m Model) colorsInUse() []string {
+	return setup.Colors(slices.Concat(m.habits, m.added))
+}
+
 // save stores the answers: in the account, or in a new offline file.
 func (m Model) save() tea.Cmd {
-	c, offline, d, a, existing := m.client, m.offline, m.deps, m.answers, len(m.habits)+len(m.added)
+	c, offline, d, a, used := m.client, m.offline, m.deps, m.answers, m.colorsInUse()
 	return func() tea.Msg {
 		if offline {
 			var err error
@@ -683,7 +704,7 @@ func (m Model) save() tea.Cmd {
 			}
 			a.Name, a.Timezone = "", ""
 		}
-		if err := setup.Save(c, existing, a); err != nil {
+		if err := setup.Save(c, used, a); err != nil {
 			return savedMsg{err: err}
 		}
 		return savedMsg{client: c}

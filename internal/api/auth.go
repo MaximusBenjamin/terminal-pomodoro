@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,19 +28,33 @@ func authFilePath() (string, error) {
 	return filepath.Join(dir, "auth.json"), nil
 }
 
+// lockAuth keeps every other window from renewing, saving or removing the
+// sign-in until the lock is freed.
+func lockAuth() (path string, lock *fileLock, err error) {
+	if path, err = authFilePath(); err != nil {
+		return "", nil, err
+	}
+	lock, err = lockFile(lockPath(path, ".lock"))
+	return path, lock, err
+}
+
 // SaveAuth writes the auth token to ~/.pomo/auth.json.
 func SaveAuth(token AuthToken) error {
-	path, err := authFilePath()
+	path, lock, err := lockAuth()
 	if err != nil {
 		return err
 	}
+	defer lock.Unlock()
+	return writeAuth(path, token)
+}
 
+// writeAuth is SaveAuth for a caller that holds the lock.
+func writeAuth(path string, token AuthToken) error {
 	data, err := json.MarshalIndent(token, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshaling auth token: %w", err)
 	}
-
-	if err := os.WriteFile(path, data, 0600); err != nil {
+	if err := writeFileAtomic(path, data, true); err != nil {
 		return fmt.Errorf("writing auth file: %w", err)
 	}
 	return nil
@@ -77,10 +92,11 @@ func IsLoggedIn() bool {
 
 // Logout removes the stored auth token.
 func Logout() error {
-	path, err := authFilePath()
+	path, lock, err := lockAuth()
 	if err != nil {
 		return err
 	}
+	defer lock.Unlock()
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("removing auth file: %w", err)
 	}
@@ -158,19 +174,54 @@ func Login(email, password string) (AuthToken, error) {
 	return token, nil
 }
 
-// RefreshAccessToken uses the stored refresh token to get a new access token.
-func RefreshAccessToken() (AuthToken, error) {
-	auth, err := LoadAuth()
+var (
+	errSessionExpired = errors.New("session expired, please run: tpom login")
+	errSignedOut      = errors.New("You signed out in another window.")
+	errNoConnection   = errors.New("no connection")
+)
+
+// renewAuth returns a sign-in of account to use in place of the access token
+// stale. It is the only way a sign-in is renewed. One window does it at a
+// time, and looks in auth.json first: a refresh token works once, and using a
+// spent one ends the sign-in. A failure leaves auth.json as it was.
+//
+// unsaved is a sign-in this window has but could not write (a full disk), and
+// instead is the access token that auth.json still held then. While it does,
+// the file is behind: its refresh token is spent, and unsaved is renewed.
+func renewAuth(stale, account string, unsaved AuthToken, instead string) (renewed AuthToken, saved bool, err error) {
+	path, lock, err := lockAuth()
 	if err != nil {
-		return AuthToken{}, fmt.Errorf("no stored auth: %w", err)
+		return AuthToken{}, false, err
 	}
-	if auth.RefreshToken == "" {
-		return AuthToken{}, fmt.Errorf("no refresh token stored")
+	defer lock.Unlock()
+
+	auth, err := LoadAuth()
+	if errors.Is(err, os.ErrNotExist) || err == nil && userIDFromJWT(auth.AccessToken) != account {
+		return AuthToken{}, false, errSignedOut
 	}
-	return refreshWithToken(auth.RefreshToken)
+	if err != nil {
+		return AuthToken{}, false, err
+	}
+	if instead != "" && auth.AccessToken == instead {
+		unsaved.Email = auth.Email
+		auth = unsaved
+	}
+	if auth.AccessToken != stale {
+		return auth, true, nil // another window has renewed it
+	}
+	renewed, err = refreshWithToken(auth.RefreshToken)
+	if err != nil {
+		return AuthToken{}, false, err
+	}
+	renewed.Email = auth.Email
+	// The server has spent the old refresh token, so the new one is used even
+	// if it cannot be saved.
+	return renewed, writeAuth(path, renewed) == nil, nil
 }
 
-// refreshWithToken exchanges a refresh token for a new access + refresh token pair.
+// refreshWithToken exchanges a refresh token for a new access + refresh token
+// pair. Only a refusal by the sign-in server means the sign-in has expired;
+// anything else counts as no connection, and can be tried again.
 func refreshWithToken(refreshToken string) (AuthToken, error) {
 	body := map[string]string{
 		"refresh_token": refreshToken,
@@ -195,35 +246,23 @@ func refreshWithToken(refreshToken string) (AuthToken, error) {
 	client := &http.Client{Timeout: 15 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return AuthToken{}, fmt.Errorf("refresh request failed: %w", err)
+		return AuthToken{}, errNoConnection
 	}
 	defer resp.Body.Close()
 
-	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return AuthToken{}, fmt.Errorf("reading refresh response: %w", err)
-	}
-
-	if resp.StatusCode != 200 {
-		return AuthToken{}, fmt.Errorf("refresh failed (status %d): %s", resp.StatusCode, string(data))
+	switch resp.StatusCode {
+	case 200:
+	case 400, 401, 403:
+		return AuthToken{}, errSessionExpired
+	default:
+		return AuthToken{}, errNoConnection
 	}
 
 	var authResp authResponse
-	if err := json.Unmarshal(data, &authResp); err != nil {
-		return AuthToken{}, fmt.Errorf("decoding refresh response: %w", err)
+	if err := json.NewDecoder(resp.Body).Decode(&authResp); err != nil || authResp.AccessToken == "" || authResp.RefreshToken == "" {
+		return AuthToken{}, errNoConnection
 	}
-
-	// Try to preserve the email from disk if we have it
-	email := ""
-	if stored, err := LoadAuth(); err == nil {
-		email = stored.Email
-	}
-	token := AuthToken{
-		AccessToken:  authResp.AccessToken,
-		RefreshToken: authResp.RefreshToken,
-		Email:        email,
-	}
-	return token, nil
+	return AuthToken{AccessToken: authResp.AccessToken, RefreshToken: authResp.RefreshToken}, nil
 }
 
 // Register creates a new account with Supabase GoTrue and returns the auth token.

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -35,17 +36,19 @@ func statsPollCmd() tea.Cmd {
 	})
 }
 
-// flushPendingCmd sends timer sessions that were kept offline after a failed
-// save (see api.FlushPendingSessions). When any went through, stats refresh.
-func flushPendingCmd(c *api.Client) tea.Cmd {
-	if c.PendingSessions() == 0 {
-		return nil
-	}
+// sendPendingCmd sends the timer sessions kept on this computer (see
+// api.SendPending) and reports what was sent and what waits. With nothing
+// waiting it still reports: another window may have sent it.
+func sendPendingCmd(c *api.Client) tea.Cmd {
+	return func() tea.Msg { return c.SendPending().Msg() }
+}
+
+// startPendingCmd is sendPendingCmd at the start of the app: refused sessions
+// are tried once more.
+func startPendingCmd(c *api.Client) tea.Cmd {
 	return func() tea.Msg {
-		if n, _ := c.FlushPendingSessions(); n > 0 {
-			return common.StatsRefreshMsg{}
-		}
-		return nil
+		_ = c.RequeueRefused() // if not, they stay where they are until next time
+		return c.SendPending().Msg()
 	}
 }
 
@@ -71,6 +74,12 @@ type Model struct {
 	// notice is a one-time message under the tab (such as "Signed in as
 	// ..."); the next key press clears it.
 	notice string
+	// warnings are about sessions and files (a refused session, a damaged
+	// file), shown under the tab until the next key press.
+	warnings []string
+	// overlaps are the messages about sessions that were cut, shown with the
+	// warnings. The key press that clears them removes them for good.
+	overlaps []common.Overlap
 	// updateLine says a newer tpom is out (shown under the tab, always).
 	updateLine string
 	// signIn is set when the app quit to show the sign-in screen; signOut
@@ -90,15 +99,21 @@ type Model struct {
 // time zone.
 func (m Model) EditProfileRequested() bool { return m.editProfile }
 
-// SessionToSave returns a session in progress or not yet saved that the
-// person did not choose to lose: the app ended some other way (the
-// terminal window was closed). The caller saves it.
-func (m Model) SessionToSave() (habitID, plannedMinutes, seconds int, start time.Time, ok bool) {
+// SessionToSave returns the sessions of a run in progress or not yet saved
+// that the person did not choose to lose: the app ended some other way (the
+// terminal window was closed). The caller saves them.
+func (m Model) SessionToSave() []api.NewSession {
 	if m.dropSession {
-		return 0, 0, 0, time.Time{}, false
+		return nil
 	}
 	return m.timer.Unsaved()
 }
+
+// SavingOnQuit notes that the caller is about to save sessions, so that they
+// are saved once even if it is cut off, and DiscardOnQuit removes the note of
+// the run: after they are kept, or because nothing is to be saved.
+func (m *Model) SavingOnQuit(sessions []api.NewSession) { m.timer.Saving(sessions) }
+func (m *Model) DiscardOnQuit()                         { m.timer.Forget() }
 
 // SaveRequested reports that the person chose "save and quit": the session
 // is saved however short it is.
@@ -110,9 +125,19 @@ type UpdateMsg string
 // SetNotice shows a one-time message under the tab.
 func (m *Model) SetNotice(text string) { m.notice = text }
 
-// Tab is the tab showing; StartOn opens the app on t.
-func (m Model) Tab() common.Tab       { return m.activeTab }
-func (m *Model) StartOn(t common.Tab) { m.setTab(t) }
+// AddWarning shows a warning under the tab. The latest three are kept.
+func (m *Model) AddWarning(text string) {
+	m.warnings = append(m.warnings[max(0, len(m.warnings)-2):len(m.warnings):len(m.warnings)], text)
+}
+
+// Tab is the tab showing; StartOn opens the app on t, unless a recovered
+// session is to be answered first: that keeps the Timer.
+func (m Model) Tab() common.Tab { return m.activeTab }
+func (m *Model) StartOn(t common.Tab) {
+	if !m.timer.IsConfirming() {
+		m.setTab(t)
+	}
+}
 
 // SignOutRequested reports that the app quit so the person can sign out.
 func (m Model) SignOutRequested() bool { return m.signOut }
@@ -131,13 +156,15 @@ func New(c *api.Client) Model {
 	l := logview.New(c)
 	td := todo.New(c)
 
-	// Set the first habit as the default for the timer.
-	sel := h.SelectedHabit()
-	if sel.ID != 0 {
-		t.SetHabit(sel)
+	// The timer starts on the first subject known from last time. Runs tpom was
+	// closed during are taken before the first screen.
+	if len(h.Habits()) > 0 {
+		t.SetHabits(h.Habits())
 	}
+	t.Recover()
 
 	return Model{
+		overlaps:  latest(c.OverlapNotes()),
 		activeTab: common.TimerTab,
 		timer:     t,
 		stats:     st,
@@ -150,10 +177,13 @@ func New(c *api.Client) Model {
 	}
 }
 
-// TimerWasActive reports whether a run was still in progress when the program
-// exited, so the caller can best-effort clear the published live_state.
-func (m Model) TimerWasActive() bool {
-	return m.timer.IsActive()
+// latest is the messages shown at once; the rest follow when these are seen.
+func latest(notes []common.Overlap) []common.Overlap { return notes[:min(3, len(notes))] }
+
+// LeaveLive is what the caller still has to do with the published live_state
+// as tpom quits (see timer.Model.LeaveLive), nil when nothing.
+func (m Model) LeaveLive() func() error {
+	return m.timer.LeaveLive()
 }
 
 // Init initializes all sub-models and starts the background stats poll.
@@ -167,7 +197,7 @@ func (m Model) Init() tea.Cmd {
 		m.settings.Init(),
 		m.todo.Init(),
 		statsPollCmd(),
-		flushPendingCmd(m.client),
+		startPendingCmd(m.client),
 	)
 }
 
@@ -240,7 +270,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 
 	case tea.KeyMsg:
-		m.notice = ""
+		if len(m.overlaps) > 0 {
+			ids := make([]string, len(m.overlaps))
+			for i, o := range m.overlaps {
+				ids[i] = o.ID
+			}
+			m.client.DropOverlapNotes(ids...)
+		}
+		m.notice, m.warnings, m.overlaps = "", nil, nil
 		if m.quitConfirm {
 			m.quitConfirm = false
 			switch msg.String() {
@@ -288,30 +325,25 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, tea.Quit
 
-		case "l":
-			if m.timer.IsConfirming() {
-				break
-			}
+		case "h", "l":
 			if m.activeTab == common.LogTab && m.log.IsEditing() {
 				break
 			}
 			if m.activeTab == common.TodoTab && (m.todo.IsEditing() || m.todo.IsConfirming()) {
 				break
 			}
-			m.setTab((m.activeTab + 1) % numTabs)
-			return m, m.refreshTab()
-
-		case "h":
+			next := (m.activeTab + 1) % numTabs
+			if msg.String() == "h" {
+				next = (m.activeTab + numTabs - 1) % numTabs
+			}
+			// The save question holds the Timer; from another tab both lead there.
 			if m.timer.IsConfirming() {
-				break
+				if m.activeTab == common.TimerTab {
+					break
+				}
+				next = common.TimerTab
 			}
-			if m.activeTab == common.LogTab && m.log.IsEditing() {
-				break
-			}
-			if m.activeTab == common.TodoTab && (m.todo.IsEditing() || m.todo.IsConfirming()) {
-				break
-			}
-			m.setTab((m.activeTab + numTabs - 1) % numTabs)
+			m.setTab(next)
 			return m, m.refreshTab()
 		}
 
@@ -325,31 +357,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(settingsCmd, statsCmd)
 
 	case common.HabitSelectedMsg:
-		m.timer.RefreshHabits()
-		h := common.Habit{
-			ID:    msg.ID,
-			Name:  msg.Name,
-			Color: msg.Color,
-		}
-		m.timer.SetHabit(h)
+		m.timer, _ = m.timer.Update(msg)
 		m.setTab(common.TimerTab)
 		return m, nil
 
-	case common.SessionEndMsg:
-		// Session ended; refresh stats, log and the board (your hours and
-		// your profile changed).
-		var cmds []tea.Cmd
-		var cmd tea.Cmd
-		cmds = append(cmds, m.board.SessionChanged())
-		m.stats, cmd = m.stats.Update(common.StatsRefreshMsg{})
-		cmds = append(cmds, cmd)
-		m.log, cmd = m.log.Update(common.LogRefreshMsg{})
-		cmds = append(cmds, cmd)
-		return m, tea.Batch(cmds...)
-
 	case common.StatsRefreshMsg:
-		// Refresh both stats and log when stats refresh is triggered (e.g. from log edits)
-		var cmds []tea.Cmd
+		// Refresh both stats and log when stats refresh is triggered (e.g. from log edits).
+		// Sending then brings the message about a hand-logged session that was cut.
+		cmds := []tea.Cmd{sendPendingCmd(m.client)}
 		var cmd tea.Cmd
 		m.stats, cmd = m.stats.Update(msg)
 		cmds = append(cmds, cmd)
@@ -357,11 +372,47 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, cmd)
 		return m, tea.Batch(cmds...)
 
+	case common.BackOnlineMsg:
+		send := func() tea.Msg { return m.client.SendPendingAfter().Msg() }
+		cmds := []tea.Cmd{send, m.board.Refresh(), m.settings.Init()}
+		var cmd tea.Cmd
+		m.stats, cmd = m.stats.Update(common.StatsRefreshMsg{})
+		cmds = append(cmds, cmd)
+		m.log, cmd = m.log.Update(common.LogRefreshMsg{})
+		cmds = append(cmds, cmd)
+		m.todo, cmd = m.todo.Update(common.TodoRefreshMsg{})
+		cmds = append(cmds, cmd)
+		return m, tea.Batch(cmds...)
+
+	case common.PendingMsg:
+		var cmds []tea.Cmd
+		var cmd tea.Cmd
+		m.timer, cmd = m.timer.Update(msg)
+		cmds = append(cmds, cmd)
+		m.log, cmd = m.log.Update(msg)
+		cmds = append(cmds, cmd)
+		m.overlaps = latest(msg.Overlaps)
+		for _, r := range msg.Refused {
+			m.AddWarning(r.Text())
+		}
+		for _, path := range msg.SetAside {
+			m.AddWarning("A damaged file with unsent sessions was set aside: " + path)
+		}
+		// Your hours and your profile changed.
+		if msg.Sent > 0 {
+			cmds = append(cmds, m.board.SessionChanged())
+			m.stats, cmd = m.stats.Update(common.StatsRefreshMsg{})
+			cmds = append(cmds, cmd)
+			m.log, cmd = m.log.Update(common.LogRefreshMsg{})
+			cmds = append(cmds, cmd)
+		}
+		return m, tea.Batch(cmds...)
+
 	case statsPollMsg:
 		// Background safety net: pull sessions/log/todos created on another device.
 		// Always re-arm; skip refreshing a view whose editor is mid-edit so an
 		// in-flight reload never clobbers what the user is typing.
-		cmds := []tea.Cmd{statsPollCmd(), flushPendingCmd(m.client)}
+		cmds := []tea.Cmd{statsPollCmd(), sendPendingCmd(m.client)}
 		var cmd tea.Cmd
 		m.stats, cmd = m.stats.Update(common.StatsRefreshMsg{})
 		cmds = append(cmds, cmd)
@@ -415,9 +466,16 @@ func (m Model) updateActiveTab(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case common.TodoTab:
 		m.todo, cmd = m.todo.Update(msg)
 	case common.StatsTab:
+		// At the size it is drawn, or its last lines are out of reach.
+		full, drawn := m.panelSizes()
+		m.stats, _ = m.stats.Update(drawn)
 		m.stats, cmd = m.stats.Update(msg)
+		m.stats, _ = m.stats.Update(full)
 	case common.BoardTab:
+		full, drawn := m.panelSizes()
+		m.board, _ = m.board.Update(drawn)
 		m.board, cmd = m.board.Update(msg)
+		m.board, _ = m.board.Update(full)
 	case common.HabitsTab:
 		m.habits, cmd = m.habits.Update(msg)
 	case common.LogTab:
@@ -439,7 +497,7 @@ func (m Model) updateActiveTab(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m Model) updateAll(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 	var cmd tea.Cmd
-	wasAsking := m.timer.NeedsAnswer()
+	wasAsking, wasConfirming := m.timer.NeedsAnswer(), m.timer.IsConfirming()
 
 	m.timer, cmd = m.timer.Update(msg)
 	cmds = append(cmds, cmd)
@@ -456,9 +514,11 @@ func (m Model) updateAll(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.todo, cmd = m.todo.Update(msg)
 	cmds = append(cmds, cmd)
 
-	// Bring a new "Still studying?" question into view, unless that would
-	// interrupt typing on another tab.
-	if !wasAsking && m.timer.NeedsAnswer() && !m.isTyping() {
+	// Bring a new "Still studying?" question, or a run that stopped by itself,
+	// into view, unless that would interrupt typing on another tab.
+	asks := !wasAsking && m.timer.NeedsAnswer()
+	stopped := !wasConfirming && m.timer.IsConfirming()
+	if (asks || stopped) && !m.isTyping() {
 		m.setTab(common.TimerTab)
 	}
 
@@ -469,7 +529,7 @@ func (m Model) updateAll(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m Model) isTyping() bool {
 	switch m.activeTab {
 	case common.LogTab:
-		return m.log.IsEditing()
+		return m.log.IsEditing() || m.log.IsConfirming()
 	case common.TodoTab:
 		return m.todo.IsEditing() || m.todo.IsConfirming()
 	case common.HabitsTab:
@@ -529,8 +589,12 @@ func (m Model) View() string {
 		}
 		tabParts = alt
 	}
+	// What the other tabs say about the timer, the longest first.
+	var labels []string
+	labelStyle := common.SuccessStyle
 	if m.activeTab != common.TimerTab && m.timer.NeedsAnswer() {
-		tabParts = append(tabParts, common.OvertimeStyle.Render("   Still studying? See Timer"))
+		labelStyle = common.OvertimeStyle
+		labels = []string{"   Still studying? See Timer", "  ● " + m.timer.Clock()}
 	} else if m.activeTab != common.TimerTab && (m.timer.IsActive() || m.timer.IsConfirming()) {
 		// The timer keeps going on other tabs: show it, so it is not
 		// forgotten (or closed with the window).
@@ -541,15 +605,22 @@ func (m Model) View() string {
 		if m.timer.IsConfirming() {
 			label = "  ● " + m.timer.Clock() + " not saved"
 		}
-		// It takes the place of the "← h  l →" hint, and closer tabs, if
-		// needed.
-	placed:
-		for _, l := range []string{label, "  ● " + m.timer.Clock()} {
-			for _, parts := range [][]string{tabParts, render(2, false), render(1, false), render(0, false)} {
-				if lipgloss.Width(strings.Join(parts, "")+l) <= innerWidth {
-					tabParts = append(append([]string{}, parts...), common.SuccessStyle.Render(l))
-					break placed
-				}
+		labels = []string{label, "  ● " + m.timer.Clock()}
+	}
+	// When not even the tightest tabs fit, only the open one is named.
+	if lipgloss.Width(strings.Join(tabParts, "")) > innerWidth {
+		name := "‹ " + tabs[m.activeTab].label + " ›"
+		tabParts = []string{common.ActiveTabStyle.Padding(0).MaxWidth(innerWidth).Render(name)}
+		labels = nil
+	}
+	// A label takes the place of the "← h  l →" hint, and closer tabs, if
+	// needed.
+placed:
+	for _, l := range labels {
+		for _, parts := range [][]string{tabParts, render(2, false), render(1, false), render(0, false)} {
+			if lipgloss.Width(strings.Join(parts, "")+l) <= innerWidth {
+				tabParts = append(append([]string{}, parts...), labelStyle.Render(l))
+				break placed
 			}
 		}
 	}
@@ -558,47 +629,46 @@ func (m Model) View() string {
 	// Separator line.
 	separator := common.MutedStyle.Render(strings.Repeat("─", innerWidth))
 
-	// Active tab content.
-	var content string
-	switch m.activeTab {
-	case common.TimerTab:
-		content = m.timer.View()
-	case common.TodoTab:
-		content = m.todo.View()
-	case common.StatsTab:
-		content = m.stats.View()
-	case common.BoardTab:
-		content = m.board.View()
-	case common.HabitsTab:
-		content = m.habits.View()
-	case common.LogTab:
-		content = m.log.View()
-	case common.SettingsTab:
-		content = m.settings.View()
-	}
+	extra := m.messages(innerWidth)
 
-	// Messages under the tab: always in view, the tab is cut short instead.
-	extra := ""
-	if m.notice != "" {
-		extra += "\n\n" + common.SuccessStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(m.notice)
+	// Active tab content.
+	draw := func(m Model) string {
+		switch m.activeTab {
+		case common.TimerTab:
+			return m.timer.View()
+		case common.TodoTab:
+			return m.todo.View()
+		case common.StatsTab:
+			return m.stats.View()
+		case common.BoardTab:
+			return m.board.View()
+		case common.HabitsTab:
+			return m.habits.View()
+		case common.LogTab:
+			return m.log.View()
+		case common.SettingsTab:
+			return m.settings.View()
+		}
+		return ""
 	}
-	if m.updateLine != "" {
-		red := lipgloss.Color("196")
-		box := lipgloss.NewStyle().Bold(true).Foreground(red).
-			Border(lipgloss.RoundedBorder()).BorderForeground(red).Padding(0, 1).
-			MaxWidth(max(10, innerWidth-2)).Render(m.updateLine)
-		extra += "\n\n" + lipgloss.NewStyle().PaddingLeft(2).Render(box)
-	}
-	if m.quitConfirm {
-		extra += "\n\n" + common.WarningStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(
-			"Quit with a session not saved?  [s] save and quit  [y] quit without saving  [other key] stay")
-	}
+	content := draw(m)
 
 	// Never taller than the panel: the tab bar must stay in view. (Border,
 	// padding, tab bar and separator take 6 lines.)
 	room := m.height - 6
+	wrap := lipgloss.NewStyle().Width(innerWidth)
 	if extra != "" {
-		room -= lipgloss.Height(extra) - 1
+		below := m.below()
+		room -= below
+		// A tab that no longer fits is drawn again that much smaller, so that
+		// its bottom stays in view. Blank lines at its end may be cut off.
+		shown := strings.TrimRight(content, " \n")
+		if lipgloss.Height(wrap.Render(shown)) > room {
+			lower, _ := m.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height - below})
+			content = draw(lower.(Model))
+		}
+		// Wrapped as the panel will, so that no line is counted short.
+		content = wrap.Render(content)
 	}
 	content = lipgloss.NewStyle().MaxHeight(max(1, room)).Render(content) + extra
 
@@ -615,5 +685,51 @@ func (m Model) View() string {
 		Height(max(0, m.height-2)).
 		Render(inner)
 
-	return panel
+	// A window too small even for that loses the bottom and the right side.
+	return lipgloss.NewStyle().MaxWidth(m.width).MaxHeight(m.height).Render(panel)
+}
+
+// messages is what stands under the tab: always in view, the tab is made lower
+// instead.
+func (m Model) messages(innerWidth int) string {
+	extra := ""
+	if m.notice != "" {
+		extra += "\n\n" + common.SuccessStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(m.notice)
+	}
+	warnings := slices.Clip(m.warnings)
+	for _, o := range m.overlaps {
+		warnings = append(warnings, o.Text())
+	}
+	for _, w := range warnings {
+		extra += "\n\n" + common.WarningStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(w)
+	}
+	if m.updateLine != "" {
+		red := lipgloss.Color("196")
+		box := lipgloss.NewStyle().Bold(true).Foreground(red).
+			Border(lipgloss.RoundedBorder()).BorderForeground(red).Padding(0, 1).
+			MaxWidth(max(10, innerWidth-2)).Render(m.updateLine)
+		extra += "\n\n" + lipgloss.NewStyle().PaddingLeft(2).Render(box)
+	}
+	if m.quitConfirm {
+		extra += "\n\n" + common.WarningStyle.Width(max(10, innerWidth)).PaddingLeft(2).Render(
+			"Quit with a session not saved?  [s] save and quit  [y] quit without saving  [other key] stay")
+	}
+	return extra
+}
+
+// below is how many lines the messages take from the tab.
+func (m Model) below() int {
+	if extra := m.messages(max(0, m.width-6)); extra != "" {
+		return lipgloss.Height(extra) - 1
+	}
+	return 0
+}
+
+// panelSizes are the sizes of the tabs that fill the panel (Stats and the
+// board): with nothing under the tab, and as drawn above the messages.
+func (m Model) panelSizes() (full, drawn tea.WindowSizeMsg) {
+	full = tea.WindowSizeMsg{Width: max(0, m.width-6), Height: max(0, m.height-6)}
+	drawn = full
+	drawn.Height = max(0, full.Height-m.below())
+	return full, drawn
 }

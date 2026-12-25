@@ -37,6 +37,7 @@ func (c *Client) GetProfile() (Profile, error) {
 	if err := json.Unmarshal(data, &p); err != nil {
 		return Profile{}, fmt.Errorf("decoding settings: %w", err)
 	}
+	c.remember(func(r *remembered) { r.SetupDone = p.SetupDone })
 	return p, nil
 }
 

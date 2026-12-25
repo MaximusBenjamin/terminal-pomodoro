@@ -6,12 +6,11 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// "Still studying?" check intervals. askEvery and answerWindow are measured in
-// timer time, so they stand still while the timer is paused. There is no extra
-// question when the planned time runs out: going well past it is normal, so
-// only the 2-hour rule (or computer idle time) asks.
+// "Still studying?" check intervals. answerWindow is measured in timer time, so
+// it stands still while the timer is paused. There is no extra question when the
+// planned time runs out: going well past it is normal, so only computer idle
+// time asks.
 const (
-	askEvery     = 2 * time.Hour    // never go longer than this without asking
 	answerWindow = 10 * time.Minute // unanswered for this long pauses the timer
 	idleAsk      = 15 * time.Minute // no key press or mouse move: ask sooner
 	idlePoll     = time.Minute      // how often the computer's idle time is read
@@ -31,12 +30,6 @@ func idleCmd() tea.Cmd {
 		}
 		return idleMsg{idle: d}
 	}
-}
-
-// checkDue reports whether the timed question should be asked now. It does not
-// look at the computer's idle time: a game keeps the keyboard and mouse busy.
-func (m Model) checkDue() bool {
-	return m.elapsed-m.lastAnswer >= secs(askEvery)
 }
 
 // ask raises the question. The timer keeps counting until it is missed.
@@ -67,8 +60,17 @@ func (m Model) handleIdle(msg idleMsg) (Model, tea.Cmd) {
 
 // resume continues a paused timer and publishes the new running segment.
 func (m Model) resume() (Model, tea.Cmd) {
+	if !m.takeRunning() {
+		return m, nil
+	}
+	m.lastErr = ""
 	m.answered()
-	now := time.Now()
+	now := timeNow()
+	m.secondStart = now.Add(-m.spent)
+	// A part with no second yet is counted from here, not from before the pause.
+	if n := len(m.parts); n > 0 && m.parts[n-1].from == m.elapsed {
+		m.switchPart()
+	}
 	m.segmentStart = now
 	m.segmentBaseElapsed = m.elapsed
 	state := "running"
@@ -79,9 +81,10 @@ func (m Model) resume() (Model, tea.Cmd) {
 		state = "overtime"
 	}
 	m.tickGen++
-	client, base := m.client, m.elapsed
-	return m, tea.Batch(tickCmd(m.tickGen), writeLiveStateCmd(func() error {
-		return client.PatchLiveState(state, &now, base)
+	// The whole row: another window's timer may have written it since.
+	client, habitID, planned, base := m.client, m.habit.ID, m.plannedMinutes, m.elapsed
+	return m, tea.Batch(tickCmd(time.Second-m.spent, m.tickGen), m.publish(func() error {
+		return client.PutLiveState(state, habitID, planned, now, base)
 	}))
 }
 
@@ -89,7 +92,17 @@ func (m Model) resume() (Model, tea.Cmd) {
 // leaving the timer paused.
 func (m Model) dropUnconfirmed() Model {
 	m.elapsed = m.lastAnswer
+	m.countedAt = time.Time{} // over 5 minutes are dropped: a long break
 	m.missed = false
+	// The parts begun in that time go with it; the current subject stays.
+	n := len(m.parts)
+	for n > 1 && m.parts[n-1].from >= m.elapsed {
+		n--
+	}
+	m.parts = m.parts[:n]
+	if n > 0 && m.parts[n-1].habit.ID != m.habit.ID {
+		m.switchPart()
+	}
 	return m
 }
 

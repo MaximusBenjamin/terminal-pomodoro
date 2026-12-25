@@ -2,10 +2,13 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -14,6 +17,7 @@ import (
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/board"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/setup"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/timer"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/update"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/welcome"
 	tea "github.com/charmbracelet/bubbletea"
@@ -48,21 +52,27 @@ func runApp() error {
 	for {
 		var c *api.Client
 		var err error
+		warning := "" // shown under the tab
 		switch {
 		case api.IsLoggedIn():
 			if c, err = api.NewClient(); err != nil {
 				return fmt.Errorf("initializing API client: %w", err)
 			}
+			// Signed in with `tpom login` after using tpom offline; or a window
+			// in offline use was killed after the hours had moved, and only the
+			// note of its run is left.
 			if api.HasOfflineData() {
-				// Signed in with `tpom login` after using tpom offline.
-				if n, err := moveOfflineData(c); err == nil && n != "" {
-					notice = n
-				}
+				fmt.Println("Moving your offline hours to your account…")
+			}
+			if n, err := moveOfflineData(c); err == nil && n != "" {
+				notice = n
+			} else if text, ok := offlineUnread(err); ok {
+				warning = text
 			}
 			// Signed up with `tpom register`, or set up nowhere yet: the
 			// setup questions first. Skipped when the settings cannot be
 			// read.
-			if setup.Needed(c) {
+			if setupNeeded(c, os.Stdout) {
 				p := tea.NewProgram(welcome.NewSetup(welcomeDeps(), c), tea.WithAltScreen())
 				final, err := p.Run()
 				if err != nil {
@@ -76,6 +86,13 @@ func runApp() error {
 			}
 		case api.HasOfflineData() && !wantSignIn:
 			if c, err = api.NewOfflineClient(); err != nil {
+				var damaged *api.DamagedFileError
+				if errors.As(err, &damaged) {
+					// Printed as it is, without cobra's "Error:" and usage.
+					fmt.Fprintf(os.Stderr, "tpom cannot read your offline hours: %s\n"+
+						"The file is damaged. Nothing was changed. Repair it, or rename it to start with an empty one.\n", damaged.Path)
+					os.Exit(1)
+				}
 				return fmt.Errorf("opening the offline data: %w", err)
 			}
 		default:
@@ -97,6 +114,9 @@ func runApp() error {
 
 		m := app.New(c)
 		m.SetNotice(notice)
+		if warning != "" {
+			m.AddWarning(warning)
+		}
 		m.StartOn(tab)
 		notice, tab = "", common.TimerTab
 		p := tea.NewProgram(m, tea.WithAltScreen())
@@ -116,33 +136,18 @@ func runApp() error {
 		signal.Stop(hup)
 		close(hup)
 		am, _ := finalModel.(app.Model)
-		// A session the person did not choose to lose (the window closed,
-		// the program was killed) is saved, up to now.
 		// A session not saved is kept unless the person chose to lose it
-		// (the window was closed, or "save and quit"). Under a minute it is
-		// only kept when asked for.
-		if habit, planned, secs, start, ok := am.SessionToSave(); ok && secs > 0 && (secs >= 60 || am.SaveRequested()) {
-			if start.IsZero() {
-				start = time.Now().Add(-time.Duration(secs) * time.Second)
-			}
-			err := c.CreateSession(habit, planned, secs, max(0, secs-planned*60), secs >= planned*60, start)
-			if am.SaveRequested() {
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "Could not save the session: %s\n", api.Reason(err))
-				} else {
-					length := board.FormatHours(float64(secs) / 3600)
-					if secs < 60 {
-						length = "under a minute"
-					}
-					fmt.Printf("Saved your session (%s).\n", length)
-				}
-			}
+		// (the window was closed, or "save and quit"), up to now. Under a
+		// minute it is only kept when asked for.
+		unsaved := am.SessionToSave()
+		if seconds(unsaved) < 60 && !am.SaveRequested() {
+			unsaved = nil
 		}
 		// Bubble Tea does not flush pending commands after tea.Quit, so if the
-		// user quit mid-run, best-effort clear the published live_state here.
-		if am.TimerWasActive() {
-			_ = c.ClearLiveState()
-		}
+		// user quit mid-run, the published live_state is cleared here, after
+		// the writes of it that still wait.
+		leave := am.LeaveLive()
+		finishRun(leaving{c, leave}, &am, unsaved, leave != nil, os.Stdout, os.Stderr)
 		if runErr != nil {
 			return runErr
 		}
@@ -166,6 +171,145 @@ func runApp() error {
 		}
 		wantSignIn, tab = true, am.Tab()
 	}
+}
+
+// setupWait is how long the start waits to learn whether setup is needed.
+const setupWait = 5 * time.Second
+
+// setupNeeded is setup.Needed for the start of the app: the server is only
+// asked while it has never said that setup is done, and waited for no longer
+// than setupWait.
+func setupNeeded(c *api.Client, out io.Writer) bool {
+	if c.SetupDone() {
+		return false
+	}
+	fmt.Fprintln(out, "Connecting…")
+	answer := make(chan bool, 1)
+	go func() { answer <- setup.Needed(c) }()
+	select {
+	case needed := <-answer:
+		return needed
+	case <-time.After(setupWait):
+		return false
+	}
+}
+
+// quitClient is the part of api.Client that quitting uses.
+type quitClient interface {
+	KeepSessions([]api.NewSession) error
+	SendPending() api.PendingResult
+	Waiting(api.NewSession) (bool, *api.Refused)
+	OverlapNote(api.NewSession) *common.Overlap
+	ClearLiveState() error
+}
+
+// leaving is the client that quitting uses: what it does to the live status
+// takes its turn behind the app's own writes.
+type leaving struct {
+	*api.Client
+	leave func() error
+}
+
+func (l leaving) ClearLiveState() error { return l.leave() }
+
+// seconds is the length of the sessions together.
+func seconds(sessions []api.NewSession) (total int) {
+	for _, s := range sessions {
+		total += s.ActualSeconds
+	}
+	return total
+}
+
+// quitWait is how long quitting waits for the server, once the session is safe
+// on this computer.
+const quitWait = 5 * time.Second
+
+// finishRun ends a run of the app: the unsaved sessions, if any, are kept on
+// this computer first, then sent while the live status is cleared. Closing
+// tpom at any point loses nothing: the note of the run, which m holds, stays
+// until they are kept.
+func finishRun(c quitClient, m *app.Model, unsaved []api.NewSession, clearLive bool, out, errOut io.Writer) {
+	var kept []api.NewSession
+	if len(unsaved) == 0 {
+		m.DiscardOnQuit()
+	} else {
+		m.SavingOnQuit(unsaved)
+		if err := c.KeepSessions(unsaved); err != nil {
+			fmt.Fprintf(errOut, "Could not save the session: %s\n", api.Reason(err))
+		} else {
+			kept = unsaved
+			m.DiscardOnQuit()
+			fmt.Fprintln(out, "Saving your session…")
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var wg sync.WaitGroup
+		if clearLive {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_ = c.ClearLiveState()
+			}()
+		}
+		if kept != nil {
+			c.SendPending()
+		}
+		wg.Wait()
+	}()
+	if kept == nil && !clearLive {
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(quitWait):
+	}
+	if kept == nil {
+		return
+	}
+	length := board.FormatHours(float64(seconds(kept)) / 3600)
+	if seconds(kept) < 60 {
+		length = "under a minute"
+	}
+	// One run can be several sessions: any of them refused, cut or still
+	// waiting is what gets said.
+	var waiting bool
+	var refused *api.Refused
+	var cut []string
+	for _, s := range kept {
+		w, r := c.Waiting(s)
+		waiting = waiting || w
+		if refused == nil {
+			refused = r
+		}
+		if note := c.OverlapNote(s); note != nil {
+			cut = append(cut, note.Text())
+		}
+	}
+	if refused != nil {
+		fmt.Fprintln(out, refused.Text())
+		return
+	}
+	for _, text := range cut {
+		fmt.Fprintln(out, text)
+	}
+	switch {
+	case waiting:
+		fmt.Fprintf(out, "Your session (%s) is kept on this computer. It goes to your account when tpom next has internet.\n", length)
+	case cut == nil:
+		fmt.Fprintf(out, "Saved your session (%s).\n", length)
+	}
+}
+
+// offlineUnread is what to say when the offline hours cannot be moved because
+// their file is damaged.
+func offlineUnread(err error) (string, bool) {
+	var damaged *api.DamagedFileError
+	if !errors.As(err, &damaged) {
+		return "", false
+	}
+	return fmt.Sprintf("Your offline hours could not be read: %s. The file was not changed.", damaged.Path), true
 }
 
 // checkForUpdate looks for a newer release in the background (at most once
@@ -210,7 +354,9 @@ func welcomeDeps() welcome.Deps {
 			notice := ""
 			if api.HasOfflineData() {
 				n, err := moveOfflineData(c)
-				if err != nil {
+				if text, ok := offlineUnread(err); ok {
+					notice = text
+				} else if err != nil {
 					notice = "Your offline hours are still on this computer, not in your account: " + err.Error()
 				} else {
 					notice = n
@@ -226,6 +372,13 @@ func welcomeDeps() welcome.Deps {
 // moveOfflineData adds what was studied offline on this computer to the
 // signed-in account, and says what moved ("" for nothing).
 func moveOfflineData(c *api.Client) (string, error) {
+	// An offline run that tpom was closed during moves along.
+	offline, err := api.NewMovingClient()
+	if err != nil {
+		return "", err
+	}
+	t := timer.New(offline)
+	t.KeepRecovered()
 	sum, err := c.UploadOffline()
 	if err != nil {
 		return "", err

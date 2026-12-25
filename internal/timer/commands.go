@@ -1,6 +1,7 @@
 package timer
 
 import (
+	"sync"
 	"time"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
@@ -13,9 +14,10 @@ type TickMsg struct {
 	gen  int // tick chain this tick belongs to (see Model.tickGen)
 }
 
-// tickCmd returns a command that ticks every second for tick chain gen.
-func tickCmd(gen int) tea.Cmd {
-	return tea.Tick(time.Second, func(t time.Time) tea.Msg {
+// tickCmd returns a command that ticks once after d, for tick chain gen. d is a
+// second, or what is left of one after a pause.
+func tickCmd(d time.Duration, gen int) tea.Cmd {
+	return tea.Tick(d, func(t time.Time) tea.Msg {
 		return TickMsg{Time: t, gen: gen}
 	})
 }
@@ -63,13 +65,59 @@ func fetchRemoteLiveCmd(c sessionClient) tea.Cmd {
 // clock skew between devices. Cheap — one tiny PATCH every 10s while running.
 const heartbeatInterval = 10
 
-// writeLiveStateCmd runs a best-effort live_state write off the render/tick path.
-// Bubble Tea runs commands in their own goroutine, so this never blocks the UI.
-// The result is intentionally discarded: live sync is best-effort and a failure
-// must never disrupt the local timer.
-func writeLiveStateCmd(fn func() error) tea.Cmd {
+// liveQueue holds the writes of the live status, which are sent one at a time
+// in the order they were made. A write is best-effort: a failure must never
+// disrupt the local timer, so its result is discarded.
+type liveQueue struct {
+	send    sync.Mutex // held while writes are sent
+	mu      sync.Mutex // guards waiting
+	waiting []func() error
+}
+
+// add queues a write and returns the command that sends what waits. Bubble Tea
+// runs commands on their own, so the keys never wait for it.
+func (q *liveQueue) add(write func() error) tea.Cmd {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.waiting = append(q.waiting, write)
 	return func() tea.Msg {
-		_ = fn()
+		q.drain()
 		return nil
 	}
+}
+
+// drain sends the waiting writes, from the front.
+func (q *liveQueue) drain() {
+	q.send.Lock()
+	defer q.send.Unlock()
+	for {
+		q.mu.Lock()
+		if len(q.waiting) == 0 {
+			q.mu.Unlock()
+			return
+		}
+		write := q.waiting[0]
+		q.waiting = q.waiting[1:]
+		q.mu.Unlock()
+		_ = write()
+	}
+}
+
+// empty reports whether no write waits to be sent.
+func (q *liveQueue) empty() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.waiting) == 0
+}
+
+// idle reports whether nothing waits and nothing is being sent.
+func (q *liveQueue) idle() bool {
+	if q == nil {
+		return true
+	}
+	if !q.send.TryLock() {
+		return false
+	}
+	defer q.send.Unlock()
+	return q.empty()
 }

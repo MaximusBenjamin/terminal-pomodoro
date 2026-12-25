@@ -1,0 +1,34 @@
+name: windows-check
+on:
+  push:
+    branches: [windows-check]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        part:
+          - ./internal/api
+          - ./internal/app
+          - ./internal/habits ./internal/timer
+          - ./cmd ./internal/board ./internal/common ./internal/log ./internal/profile ./internal/settings ./internal/setup ./internal/stats ./internal/store ./internal/todo ./internal/update ./internal/welcome
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: No live address in what runs here
+        run: |
+          perl -pi -e 's#https://[a-z]+\.supabase\.co#http://127.0.0.1:1#; s#(supabaseAnonKey = )"[^"]*"#$1"none"#' internal/api/client.go
+          perl -pi -e 's#https://[a-z.]*github[a-z.]*#http://127.0.0.1:1#g' internal/update/update.go
+          ! grep -n 'supabase\.co' internal/api/client.go
+      - run: go vet ./...
+      - run: go test -count=1 -timeout 45m ${{ matrix.part }}

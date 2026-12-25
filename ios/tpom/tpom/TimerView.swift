@@ -18,7 +18,14 @@ struct TimerView: View {
     @State private var remainingSeconds = 25 * 60
     @State private var overtimeSeconds = 0
     @State private var elapsedSeconds = 0
-    @State private var startTime = Date()
+    // The run as it is counted, the habit it is on, and what is left to save.
+    @State private var stretches: [Stretch] = []
+    @State private var runHabit: Habit?
+    @State private var unsaved: FinishedRun?
+    @State private var isSaving = false
+    @State private var saveError: String?
+    @State private var cutText = ""
+    @State private var showCutAlert = false
     // Anchor of the current running segment, mirrored to live_state so other
     // devices (and the public website) can derive the clock without per-second writes.
     @State private var segmentStartedAt = Date()
@@ -95,7 +102,7 @@ struct TimerView: View {
                         .clipShape(Capsule())
                     }
                     .padding(.bottom, 20)
-                } else if timerState != .idle, let habit = selectedHabit {
+                } else if timerState != .idle, let habit = runHabit {
                     Text(habit.name)
                         .font(.system(.headline, design: .monospaced))
                         .foregroundStyle(Color(hex: habit.color))
@@ -147,6 +154,14 @@ struct TimerView: View {
                 }
                 .padding(.vertical, 20)
 
+                if let saveError {
+                    Text(saveError)
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundStyle(Theme.overtime)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 32)
+                }
+
                 // Time adjustment (idle only)
                 if timerState == .idle {
                     HStack(spacing: 40) {
@@ -175,6 +190,11 @@ struct TimerView: View {
                 controlButtons
                     .padding(.bottom, 40)
             }
+        }
+        .alert("Overlapping session", isPresented: $showCutAlert) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(cutText)
         }
     }
 
@@ -257,6 +277,9 @@ struct TimerView: View {
         case .confirming:
             HStack(spacing: 16) {
                 Button {
+                    guard !isSaving else { return }
+                    isSaving = true
+                    saveError = nil
                     Task { await saveSession() }
                 } label: {
                     Label("Save", systemImage: "checkmark")
@@ -281,6 +304,8 @@ struct TimerView: View {
                 }
             }
             .padding(.horizontal, 32)
+            .disabled(isSaving)
+            .opacity(isSaving ? 0.5 : 1)
         }
     }
 
@@ -322,7 +347,8 @@ struct TimerView: View {
 
     private func startTimer() {
         let now = Date()
-        startTime = now
+        stretches = [Stretch(at: now)]
+        runHabit = selectedHabit
         segmentStartedAt = now
         segmentBaseElapsed = 0
         remainingSeconds = plannedMinutes * 60
@@ -346,6 +372,7 @@ struct TimerView: View {
         let now = Date()
         segmentStartedAt = now
         segmentBaseElapsed = elapsedSeconds
+        stretches.append(Stretch(at: now))
         let isOver = remainingSeconds <= 0
         timerState = isOver ? .overtime : .running
         startTicking()
@@ -372,18 +399,21 @@ struct TimerView: View {
 
     private func tick() {
         elapsedSeconds += 1
+        stretches.count(at: Date(), overtime: timerState == .overtime)
         if timerState == .overtime {
             overtimeSeconds += 1
         } else {
-            remainingSeconds -= 1
-            if remainingSeconds <= 0 {
-                remainingSeconds = 0
-                timerState = .overtime
-                // Continuous clock across the boundary: keep the same anchor.
-                let start = segmentStartedAt
-                let base = segmentBaseElapsed
-                Task { await dataService.patchLiveState(state: "overtime", startedAt: start, elapsedBase: base) }
-            }
+            remainingSeconds = max(remainingSeconds - 1, 0)
+        }
+        // A run stops by itself at the longest a session may be.
+        if elapsedSeconds >= maxSessionSeconds {
+            stopTimer()
+        } else if timerState == .running && remainingSeconds == 0 {
+            timerState = .overtime
+            // Continuous clock across the boundary: keep the same anchor.
+            let start = segmentStartedAt
+            let base = segmentBaseElapsed
+            Task { await dataService.patchLiveState(state: "overtime", startedAt: start, elapsedBase: base) }
         }
         // Heartbeat while active so other devices don't treat the row as stale.
         if (timerState == .running || timerState == .overtime) && elapsedSeconds % 60 == 0 {
@@ -391,23 +421,27 @@ struct TimerView: View {
         }
     }
 
+    /// The timer goes back to the start only once the run is stored.
     private func saveSession() async {
-        guard let habit = selectedHabit else { return }
+        defer { isSaving = false }
+        guard let habit = runHabit else { return }
 
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-
-        let session = NewSession(
-            habitId: habit.id,
+        var run = unsaved ?? FinishedRun(
             plannedMinutes: plannedMinutes,
-            actualSeconds: elapsedSeconds,
-            overtimeSeconds: overtimeSeconds,
             completed: elapsedSeconds >= plannedMinutes * 60,
-            startTime: formatter.string(from: startTime)
-        )
-
-        await dataService.createSession(session)
-        resetTimer()
+            parts: splitAtPauses(stretches, habitId: habit.id, name: habit.name)
+                .map { FinishedRun.Part(whole: $0, pieces: [$0]) })
+        do {
+            let messages = try await dataService.save(&run)
+            resetTimer()
+            if !messages.isEmpty {
+                cutText = messages.joined(separator: "\n\n")
+                showCutAlert = true
+            }
+        } catch {
+            unsaved = run
+            saveError = error.localizedDescription
+        }
     }
 
     private func discardSession() {
@@ -420,5 +454,7 @@ struct TimerView: View {
         remainingSeconds = plannedMinutes * 60
         elapsedSeconds = 0
         overtimeSeconds = 0
+        unsaved = nil
+        saveError = nil
     }
 }

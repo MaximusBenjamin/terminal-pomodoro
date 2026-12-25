@@ -8,6 +8,8 @@ let supabase = SupabaseClient(
         auth: SupabaseClientOptions.AuthOptions(
             emitLocalSessionAsInitialSession: true
         ),
+        // The database checks the rules for sessions for apps that say they know them.
+        global: .init(headers: ["X-Tpom-Rules": "1"]),
         realtime: RealtimeClientOptions(
             // Default is 5 reconnect attempts (~35s); after that realtime gives up
             // permanently while the app stays foreground, silently freezing

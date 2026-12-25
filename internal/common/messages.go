@@ -1,15 +1,10 @@
 package common
 
-import "time"
-
-// SessionEndMsg is sent when a timer session ends (user stops or timer completes).
-type SessionEndMsg struct {
-	HabitID         int
-	PlannedMinutes  int
-	ActualSeconds   int
-	OvertimeSeconds int
-	Completed       bool
-}
+import (
+	"fmt"
+	"strings"
+	"time"
+)
 
 // HabitSelectedMsg is sent when the user selects a habit.
 type HabitSelectedMsg struct {
@@ -21,6 +16,97 @@ type HabitSelectedMsg struct {
 // StatsRefreshMsg triggers a stats data reload.
 type StatsRefreshMsg struct{}
 
+// PendingMsg reports on the sessions kept on this computer after a try at
+// sending them.
+type PendingMsg struct {
+	Sent     int       // saved just now
+	Left     int       // still waiting
+	Refused  []Refused // refused by the server just now
+	SetAside []string  // damaged files set aside since the last report
+	Saved    bool      // the answer to a session just saved on the timer
+	Overlaps []Overlap // sessions cut, and not yet seen to be
+}
+
+// Refused is a session the server would not take. It stays on this computer
+// and is tried again at the next start.
+type Refused struct {
+	Start   time.Time
+	Seconds int
+	Reason  string
+}
+
+// Text says so to the person.
+func (r Refused) Text() string {
+	return fmt.Sprintf("The server refused a session (%s, %s): %s. It is kept on this computer and tried again at the next start.",
+		r.Start.Local().Format("15:04"), length(r.Seconds), r.Reason)
+}
+
+// length writes seconds as 45s, 59m or 1h 5m.
+func length(seconds int) string {
+	switch {
+	case seconds >= 3600:
+		return fmt.Sprintf("%dh %dm", seconds/3600, seconds/60%60)
+	case seconds >= 60:
+		return fmt.Sprintf("%dm", seconds/60)
+	}
+	return fmt.Sprintf("%ds", seconds)
+}
+
+// Overlap says that a session could not be saved whole, as sessions saved
+// before have some of its time: Saved of its Seconds were still free. It is
+// kept on this computer until it was seen.
+type Overlap struct {
+	ID      string    `json:"id"`
+	Name    string    `json:"name"`
+	Start   time.Time `json:"start"`
+	Seconds int       `json:"seconds"`
+	Saved   int       `json:"saved"`
+	Others  []Taken   `json:"others"`
+}
+
+// Taken is a session that was saved before.
+type Taken struct {
+	Name    string    `json:"name"`
+	Start   time.Time `json:"start"`
+	Seconds int       `json:"seconds"`
+}
+
+// Text says so to the person, in the words of the phone (cutMessage in
+// ios/tpom/Shared/Models.swift).
+func (o Overlap) Text() string { return o.textAt(time.Now()) }
+
+func (o Overlap) textAt(now time.Time) string {
+	times := func(start time.Time, seconds int) string {
+		return start.Local().Format("15:04") + "-" + start.Add(time.Duration(seconds)*time.Second).Local().Format("15:04")
+	}
+	// A day begins at 4 AM.
+	day := func(t time.Time) string { return t.Local().Add(-4 * time.Hour).Format("2 January 2006") }
+
+	session := o.Name + " " + times(o.Start, o.Seconds)
+	if day(o.Start) != day(now) {
+		session += o.Start.Local().Add(-4 * time.Hour).Format(" (2 January)")
+	}
+	var names []string
+	for _, t := range o.Others[:min(2, len(o.Others))] {
+		names = append(names, t.Name+" "+times(t.Start, t.Seconds))
+	}
+	if len(o.Others) > 2 {
+		names = append(names, fmt.Sprintf("and %d more", len(o.Others)-2))
+	}
+	list, were, cover := strings.Join(names, ", "), "was", "covers"
+	if len(o.Others) > 1 {
+		were, cover = "were", "cover"
+	}
+	if len(o.Others) == 2 {
+		list = strings.Join(names, " and ")
+	}
+	if o.Saved == 0 {
+		return fmt.Sprintf("%s was not saved: %s %s saved before and %s that time. To change that, edit the Log.", session, list, were, cover)
+	}
+	return fmt.Sprintf("%s: %s saved. The other %s overlap %s, which %s saved before. To change that, edit the Log.",
+		session, length(o.Saved), length(o.Seconds-o.Saved), list, were)
+}
+
 // Habit represents a study habit.
 type Habit struct {
 	ID              int
@@ -29,6 +115,20 @@ type Habit struct {
 	Archived        bool
 	CountsForStreak bool
 }
+
+// HabitsLoadedMsg is the subject list, read from the server by the Habits tab
+// for every tab that shows subjects. On Err they keep the list they have.
+type HabitsLoadedMsg struct {
+	Habits []Habit
+	Err    error
+}
+
+// NoConnection is said when something could not be read from the server.
+const NoConnection = "No connection. Trying again…"
+
+// BackOnlineMsg says that the subjects could be read again after a failure: the
+// app then sends what waits and reads the rest again.
+type BackOnlineMsg struct{}
 
 // LogRefreshMsg triggers a log data reload.
 type LogRefreshMsg struct{}

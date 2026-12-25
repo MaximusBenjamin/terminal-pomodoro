@@ -7,6 +7,24 @@ import (
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 )
 
+func TestB6UnderAMinuteIsInSeconds(t *testing.T) {
+	start := time.Date(2026, 12, 8, 14, 5, 37, 0, time.Local)
+	orig := api.SessionWithHabit{ID: 9, HabitID: 2, HabitName: "mathematics", StartTime: start, ActualSecs: 42}
+
+	text := editPrefill(orig)
+	if want := "42s mathematics 14:05 2026-12-08"; text != want {
+		t.Fatalf("the text to edit is %q, want %q", text, want)
+	}
+	parsed, err := ParseSessionInput(text, testHabits)
+	if err != nil {
+		t.Fatalf("prefill %q does not parse: %v", text, err)
+	}
+	gotStart, actual, overtime := applyEdit(orig, parsed)
+	if !gotStart.Equal(start) || actual != 42 || overtime != 0 {
+		t.Fatalf("unchanged edit of %q gave start %v, %ds, overtime %ds", text, gotStart, actual, overtime)
+	}
+}
+
 func TestEditKeepsDateTimeAndOvertime(t *testing.T) {
 	start := time.Date(2026, 12, 8, 14, 5, 37, 0, time.Local)
 	orig := api.SessionWithHabit{ID: 9, HabitID: 2, HabitName: "mathematics",

@@ -1,14 +1,11 @@
 package timer
 
 import (
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
-	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -64,7 +61,7 @@ func (m Model) handleEntry(msg tea.KeyMsg) (Model, tea.Cmd) {
 	case tea.KeyEnter:
 		seconds, ok := parseStudyTime(m.entry)
 		if !ok {
-			m.lastErr = "Enter minutes, 1h30m or 1:30"
+			m.lastErr = "Enter at most 2 hours: minutes, 1h30m or 1:30"
 			return m, nil
 		}
 		return m.save(seconds)
@@ -72,19 +69,35 @@ func (m Model) handleEntry(msg tea.KeyMsg) (Model, tea.Cmd) {
 	return m, nil
 }
 
-// maxSession is the longest session the database accepts (sessions_sane).
-const maxSession = 16 * time.Hour
+// maxSession is the longest run, and so the longest session.
+const maxSession = 2 * time.Hour
+
+// clampPlan brings planned minutes within 5 and the longest session.
+func clampPlan(minutes int) int {
+	return min(max(minutes, 5), int(maxSession/time.Minute))
+}
+
+// offlineText says that a saved session is still waiting for the server.
+const offlineText = "Offline: session kept on this computer, will save when back online"
+
+// offline is offlineText for n waiting sessions.
+func offline(n int) string {
+	if n > 1 {
+		return fmt.Sprintf("Offline: %d sessions kept on this computer, will save when back online", n)
+	}
+	return offlineText
+}
 
 // parseStudyTime accepts minutes ("90"), a duration ("1h30m") or h:mm ("1:30")
-// and returns seconds. Anything under a minute or over 16 hours (the longest
-// session the database accepts) is rejected.
+// and returns seconds. Anything under a minute or over the longest session is
+// rejected.
 func parseStudyTime(s string) (int, bool) {
 	s = strings.ToLower(strings.ReplaceAll(s, " ", ""))
 	var d time.Duration
 	if h, min, found := strings.Cut(s, ":"); found {
 		hours, errH := strconv.Atoi(h)
 		minutes, errM := strconv.Atoi(min)
-		if errH != nil || errM != nil || hours < 0 || hours > 16 || len(min) != 2 || minutes < 0 || minutes > 59 {
+		if errH != nil || errM != nil || hours < 0 || hours > int(maxSession/time.Hour) || len(min) != 2 || minutes < 0 || minutes > 59 {
 			return 0, false
 		}
 		d = time.Duration(hours)*time.Hour + time.Duration(minutes)*time.Minute
@@ -105,39 +118,33 @@ func parseStudyTime(s string) (int, bool) {
 	return secs(d), true
 }
 
-// save records a session of the given length, starting when the timer did.
+// save keeps the sessions of a run of the given length, starting when the timer
+// did, on this computer, and returns a command that sends them.
 func (m Model) save(seconds int) (Model, tea.Cmd) {
 	if seconds <= 0 {
 		m.reset()
 		return m, nil
 	}
 
-	planned := m.plannedMinutes
-	overtime := max(0, seconds-planned*60)
-	completed := seconds >= planned*60
-
-	if err := m.client.CreateSession(m.habit.ID, planned, seconds, overtime, completed, m.startedAt); errors.Is(err, api.ErrQueued) {
-		m.lastErr = "Offline: session kept on this computer, will save when back online"
-	} else if err != nil {
-		// Refused by the server: keep the session on screen so it is not
-		// lost; the same keys try again, x discards it.
+	// Saved exactly once: noted as being saved, kept, then the note goes.
+	sessions := m.split(seconds)
+	m.Saving(sessions)
+	if err := m.client.KeepSessions(sessions); err != nil {
+		// Neither this computer nor the server took it: keep the session on
+		// screen so it is not lost; the same keys try again, x discards it.
 		m.entering = false
 		m.lastErr = "Could not save session (try again, or x to discard): " + err.Error()
 		return m, nil
-	} else {
-		m.lastErr = ""
 	}
 
-	endMsg := common.SessionEndMsg{
-		HabitID:         m.habit.ID,
-		PlannedMinutes:  planned,
-		ActualSeconds:   seconds,
-		OvertimeSeconds: overtime,
-		Completed:       completed,
-	}
-
+	m.Forget()
 	m.reset()
-	return m, func() tea.Msg { return endMsg }
+	client := m.client
+	return m, func() tea.Msg {
+		msg := client.SendPending().Msg()
+		msg.Saved = true
+		return msg
+	}
 }
 
 // clock formats seconds as m:ss or h:mm:ss.

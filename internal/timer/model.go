@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/bubbles/progress"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // TimerState represents the current state of the timer.
@@ -48,24 +49,36 @@ type Model struct {
 	elapsed        int // total seconds counted
 	startedAt      time.Time
 
+	// The second being counted: when it began, and how much of it had passed at
+	// the last pause. secondStart keeps Go's monotonic reading, so setting the
+	// computer's clock changes nothing.
+	secondStart time.Time
+	spent       time.Duration
+	// countedAt is when the last counted second ended, by the clock.
+	countedAt time.Time
+
 	// "Still studying?" check (see checkin.go)
 	lastAnswer int  // elapsed when the user last showed they were there
 	asking     bool // a question is open
 	askedFor   int  // seconds the open question has waited
 	missed     bool // a question went unanswered and paused the timer
 
-	habit         common.Habit
-	habits        []common.Habit // all available habits
-	habitIdx      int            // current index in habits slice
+	habit     common.Habit
+	habits    []common.Habit // all available habits
+	habitIdx  int            // current index in habits slice
+	habitGone bool           // habit was archived during this run
+	// unread is set until there is a subject list, and problem while the last
+	// read of it failed: both stand in the place of a missing subject.
+	unread        bool
+	problem       string
 	client        sessionClient
 	width, height int
 	progress      progress.Model
 
 	// Confirming state
-	confirmIsReset bool // true = reset confirmation, false = stop confirmation
-	entering       bool // typing the real study time
-	entry          string
-	lastErr        string
+	entering bool // typing the real study time
+	entry    string
+	lastErr  string
 
 	// live_state anchor for cross-device sync (see internal/api live_state methods).
 	// segmentStart / segmentBaseElapsed describe the current running segment so a
@@ -84,22 +97,42 @@ type Model struct {
 	remote     *common.LiveState
 	remoteTick int
 
-	// recovered is set when the session on the save prompt is one tpom was
-	// closed during (see recoverClosedRun).
+	// The run's note on this computer, and the lock of the one running timer,
+	// held while this one runs (see runs.go).
+	run    *api.Run
+	unlock func()
+	// parts are the subjects the run has been on (see parts.go).
+	parts []part
+	// waiting are runs tpom was closed during, still to be offered; recovered
+	// is set when any run was found at the start, and lastNoted is when the
+	// last of those was noted.
+	waiting   []*api.Run
 	recovered bool
+	lastNoted time.Time
+
+	// live orders the writes of the live status (see commands.go).
+	live *liveQueue
 }
 
 // sessionClient is the part of api.Client the timer uses.
 type sessionClient interface {
-	ListHabits() ([]common.Habit, error)
-	CreateSession(habitID, plannedMinutes, actualSeconds, overtimeSeconds int, completed bool, start time.Time) error
+	KeepSessions([]api.NewSession) error
+	SendPending() api.PendingResult
+
+	// The notes of runs on this computer.
+	NewRun(start time.Time) *api.Run
+	FreeRuns() []*api.Run
+	FinishSaving(*api.Run)
+	LockRunning() (unlock func(), ok bool)
 
 	// live_state: the published state of the run, for other devices.
 	GetLiveState() (*common.LiveState, error)
 	StartLiveState(habitID, plannedMinutes int, startedAt time.Time) error
+	PutLiveState(state string, habitID, plannedMinutes int, startedAt time.Time, elapsedBase int) error
 	PatchLiveState(state string, startedAt *time.Time, elapsedBase int) error
 	HeartbeatLiveState() error
 	ClearLiveState() error
+	SwitchLiveHabit(habitID int) error
 }
 
 // remaining is the seconds left of the planned time.
@@ -110,7 +143,6 @@ func (m Model) overtime() int { return max(0, m.elapsed-m.plannedMinutes*60) }
 
 // reset returns the timer to idle, forgetting the current session.
 func (m *Model) reset() {
-	m.recovered = false
 	m.state = Idle
 	m.elapsed = 0
 	m.lastAnswer = 0
@@ -118,6 +150,24 @@ func (m *Model) reset() {
 	m.missed = false
 	m.entering = false
 	m.entry = ""
+	m.lastErr = ""
+	if m.habitGone {
+		m.firstHabit()
+	}
+}
+
+// pause stops the count, keeping the part of a second not yet counted.
+func (m *Model) pause() {
+	m.state = Paused
+	m.spent = min(timeNow().Sub(m.secondStart), 999*time.Millisecond)
+}
+
+// firstHabit puts the first subject on the timer, or none.
+func (m *Model) firstHabit() {
+	m.habit, m.habitIdx, m.habitGone = common.Habit{}, 0, false
+	if len(m.habits) > 0 {
+		m.habit = m.habits[0]
+	}
 }
 
 // New creates a new timer model with default settings.
@@ -126,29 +176,54 @@ func New(c *api.Client) Model {
 		progress.WithGradient(string(theme.ColorAccent), string(theme.ColorMagenta)),
 		progress.WithoutPercentage(),
 	)
-	m := Model{
+	return Model{
 		state:          Idle,
 		plannedMinutes: 25,
 		client:         c,
 		progress:       p,
+		unread:         true,
+		live:           &liveQueue{},
 	}
-	// Load habits so j/k cycling works on the timer page
-	if habits, err := c.ListHabits(); err == nil && len(habits) > 0 {
-		m.habits = habits
-		m.habit = habits[0]
-		m.habitIdx = 0
-	}
-	return m
 }
 
 // Init implements tea.Model. It starts the remote-run poll so a timer running
-// on another device is mirrored read-only while this terminal is idle.
+// on another device is mirrored read-only while this terminal is idle, and
+// after a recovery takes the live status of the closed run down.
 func (m Model) Init() tea.Cmd {
-	return remoteTickCmd()
+	if !m.recovered {
+		return remoteTickCmd()
+	}
+	return tea.Batch(remoteTickCmd(), m.live.add(func() error {
+		// Never a phone's, nor one started after the closed run was last noted,
+		// which is on another computer: those timers are still going. Whether
+		// one runs on this computer is asked last, as one may have been started
+		// meanwhile.
+		ls, err := m.client.GetLiveState()
+		if err != nil || ls == nil || ls.Source != "terminal" || ls.StartedAt.After(m.lastNoted) || !m.mayPublish() {
+			return err
+		}
+		return m.client.ClearLiveState()
+	}))
 }
 
-// Update implements tea.Model.
+// Update implements tea.Model. Whatever changed the run is noted on this
+// computer.
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
+	if m.live == nil {
+		m.live = &liveQueue{} // a model not made by New
+	}
+	next, cmd := m.update(msg)
+	// Another subject during a run begins a new part of it.
+	if m.IsActive() && next.IsActive() && next.habit.ID != m.habit.ID {
+		next.switchPart()
+		client, id := next.client, next.habit.ID
+		cmd = tea.Batch(cmd, next.publish(func() error { return client.SwitchLiveHabit(id) }))
+	}
+	next.note(m)
+	return next, cmd
+}
+
+func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
 
 	case tea.KeyMsg:
@@ -184,14 +259,12 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			return m.handleStop()
 		case "+", "=":
 			if m.state == Idle {
-				m.plannedMinutes += 5
+				m.plannedMinutes = clampPlan(m.plannedMinutes + 5)
 			}
 		case "-":
 			if m.state == Idle && m.plannedMinutes > 5 {
 				m.plannedMinutes -= 5
 			}
-		case "r":
-			return m.handleReset()
 		case "j", "down":
 			return m.cycleHabit(1), nil
 		case "k", "up":
@@ -218,8 +291,28 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		m.height = msg.Height
 		m.progress.Width = min(msg.Width-10, 40)
 
+	case common.PendingMsg:
+		shown := strings.HasPrefix(m.lastErr, "Offline: ")
+		switch {
+		case msg.Left == 0:
+			if shown {
+				m.lastErr = ""
+			}
+		case shown || (msg.Saved && m.state == Idle && m.lastErr == ""):
+			m.lastErr = offline(msg.Left)
+		}
+
 	case common.HabitSelectedMsg:
-		m.setHabitByID(msg.ID)
+		// At the save question the subject shown stays the one that is saved.
+		if m.state != Confirming {
+			m.setHabitByID(msg.ID)
+		}
+
+	case common.HabitsLoadedMsg:
+		m.problem = api.LoadProblem(msg.Err)
+		if msg.Err == nil {
+			m.SetHabits(msg.Habits)
+		}
 	}
 
 	return m, nil
@@ -229,16 +322,18 @@ func (m Model) cycleHabit(dir int) Model {
 	if len(m.habits) == 0 {
 		return m
 	}
+	if m.habitIdx < 0 && dir < 0 {
+		m.habitIdx = 0 // the subject is no longer listed: k gives the last
+	}
 	m.habitIdx = (m.habitIdx + dir + len(m.habits)) % len(m.habits)
-	m.habit = m.habits[m.habitIdx]
+	m.habit, m.habitGone = m.habits[m.habitIdx], false
 	return m
 }
 
 func (m *Model) setHabitByID(id int) {
 	for i, h := range m.habits {
 		if h.ID == id {
-			m.habitIdx = i
-			m.habit = h
+			m.habitIdx, m.habit, m.habitGone = i, h, false
 			return
 		}
 	}
@@ -250,24 +345,30 @@ func (m Model) handleStartPause() (Model, tea.Cmd) {
 	}
 	switch m.state {
 	case Idle:
+		if !m.takeRunning() {
+			return m, nil
+		}
 		m.reset()
-		now := time.Now().Local()
+		now := timeNow().Local()
 		m.state = Running
 		m.startedAt = now
+		m.parts = []part{{habit: m.habit}}
 		m.tickCount = 0
+		m.secondStart, m.spent = timeNow(), 0 // not now: Local drops the monotonic reading
+		m.countedAt = now.Round(0)
 		m.segmentStart = now
 		m.segmentBaseElapsed = 0
 		m.remote = nil // a local run takes over the display from any mirrored one
 		m.tickGen++
 		client, habitID, planned := m.client, m.habit.ID, m.plannedMinutes
-		return m, tea.Batch(tickCmd(m.tickGen), writeLiveStateCmd(func() error {
+		return m, tea.Batch(tickCmd(time.Second, m.tickGen), m.publish(func() error {
 			return client.StartLiveState(habitID, planned, now)
 		}))
 	case Running, Overtime:
 		m.answered()
-		m.state = Paused
+		m.pause()
 		client, base := m.client, m.elapsed
-		return m, writeLiveStateCmd(func() error {
+		return m, m.publish(func() error {
 			return client.PatchLiveState("paused", nil, base)
 		})
 	case Paused:
@@ -282,27 +383,11 @@ func (m Model) handleStop() (Model, tea.Cmd) {
 	}
 
 	m.asking = false
-	m.confirmIsReset = false
 	m.state = Confirming
+	m.lastErr = ""
 	// The run is over (ticking stopped); clear the published live state now.
 	// Saving the session is independent and happens in handleConfirm.
-	return m, writeLiveStateCmd(m.client.ClearLiveState)
-}
-
-func (m Model) handleReset() (Model, tea.Cmd) {
-	if m.state == Idle || m.state == Confirming {
-		return m, nil
-	}
-	// If there's elapsed time, ask for confirmation
-	if m.elapsed > 0 {
-		m.asking = false
-		m.confirmIsReset = true
-		m.state = Confirming
-		return m, writeLiveStateCmd(m.client.ClearLiveState)
-	}
-	// Nothing elapsed, just reset
-	m.reset()
-	return m, writeLiveStateCmd(m.client.ClearLiveState)
+	return m, m.publish(m.client.ClearLiveState)
 }
 
 func (m Model) handleTick() (Model, tea.Cmd) {
@@ -310,16 +395,36 @@ func (m Model) handleTick() (Model, tea.Cmd) {
 		return m, nil
 	}
 
+	now := timeNow()
+	// A long pause, or a sleep of the computer, lies before this second. Clock
+	// times: the monotonic reading can stand still during sleep.
+	if now.Round(0).Sub(m.countedAt)-time.Second >= longBreak {
+		m.secondStart = now.Add(-time.Second)
+		if m.elapsed == 0 {
+			m.startedAt = m.secondStart // nothing before the break to keep
+		}
+		m.switchPart()
+	}
+	m.secondStart, m.countedAt = now, now.Round(0)
 	m.elapsed++
 	m.tickCount++
 	cmds := []tea.Cmd{}
+
+	// The longest session: the run stops as with s, and a question still open
+	// counts as missed.
+	if m.elapsed >= secs(maxSession) {
+		unanswered := m.asking
+		m, stop := m.handleStop()
+		m.missed = unanswered
+		return m, tea.Batch(playBells(), stop)
+	}
 
 	if m.state == Running && m.remaining() == 0 {
 		m.state = Overtime
 		// The clock runs continuously across the boundary: keep the same
 		// anchor and only flip the published state to overtime.
 		client, start, base := m.client, m.segmentStart, m.segmentBaseElapsed
-		cmds = append(cmds, playBells(), writeLiveStateCmd(func() error {
+		cmds = append(cmds, playBells(), m.publish(func() error {
 			return client.PatchLiveState("overtime", &start, base)
 		}))
 	}
@@ -329,24 +434,23 @@ func (m Model) handleTick() (Model, tea.Cmd) {
 		if m.askedFor >= secs(answerWindow) {
 			m.asking = false
 			m.missed = true
-			m.state = Paused
+			m.pause()
 			client, base := m.client, m.elapsed
-			return m, tea.Batch(playBells(), writeLiveStateCmd(func() error {
+			return m, tea.Batch(playBells(), m.publish(func() error {
 				return client.PatchLiveState("paused", nil, base)
 			}))
 		}
-	} else if m.checkDue() {
-		cmds = append(cmds, m.ask())
 	} else if m.elapsed%secs(idlePoll) == 0 {
 		cmds = append(cmds, idleCmd())
 	}
 
 	// Periodic heartbeat so a crashed client is detected as stale elsewhere.
-	if m.tickCount%heartbeatInterval == 0 {
-		cmds = append(cmds, writeLiveStateCmd(m.client.HeartbeatLiveState))
+	// Left out while a write waits: that one says as much.
+	if m.tickCount%heartbeatInterval == 0 && m.live.empty() {
+		cmds = append(cmds, m.publish(m.client.HeartbeatLiveState))
 	}
 
-	return m, tea.Batch(append(cmds, tickCmd(m.tickGen))...)
+	return m, tea.Batch(append(cmds, tickCmd(time.Second, m.tickGen))...)
 }
 
 // handleRemoteTick re-arms the once-a-second remote ticker (which advances the
@@ -378,47 +482,12 @@ func (m Model) handleRemoteLive(msg remoteLiveMsg) (Model, tea.Cmd) {
 		return m, nil
 	}
 	ls := msg.ls
-	if r, ok := m.recoverClosedRun(ls); ok {
-		return r, writeLiveStateCmd(m.client.ClearLiveState)
-	}
 	if ls != nil && ls.Source != "terminal" && ls.IsActiveRun() {
 		m.remote = ls
 	} else {
 		m.remote = nil
 	}
 	return m, nil
-}
-
-// closedAfter is how long a terminal run may go without its heartbeat
-// (every 10 s) before it counts as closed: the window was shut or the
-// computer slept while the timer ran.
-const closedAfter = 45 * time.Second
-
-// recoverClosedRun offers to save a run a terminal was closed during: this
-// one is idle, but live_state still says a terminal is running, with no
-// heartbeat for closedAfter. The session counts up to the last heartbeat.
-// A run with a fresh heartbeat belongs to another open terminal: left alone.
-func (m Model) recoverClosedRun(ls *common.LiveState) (Model, bool) {
-	if ls == nil || ls.Source != "terminal" || !ls.Active ||
-		(ls.State != "running" && ls.State != "overtime") || ls.StartedAt.IsZero() ||
-		time.Since(ls.UpdatedAt) < closedAfter {
-		return m, false
-	}
-	seconds := ls.ElapsedBaseSeconds + int(ls.UpdatedAt.Sub(ls.StartedAt).Seconds())
-	if seconds < 60 || seconds > secs(maxSession) {
-		return m, false
-	}
-	if ls.HabitID != 0 {
-		m.setHabitByID(ls.HabitID)
-	}
-	if ls.PlannedMinutes > 0 {
-		m.plannedMinutes = ls.PlannedMinutes
-	}
-	m.elapsed = seconds
-	m.startedAt = ls.UpdatedAt.Add(-time.Duration(seconds) * time.Second)
-	m.state, m.confirmIsReset, m.recovered, m.remote = Confirming, false, true, nil
-	m.lastErr = fmt.Sprintf("tpom was closed during this session (until %s). Save it?", ls.UpdatedAt.Local().Format("15:04"))
-	return m, true
 }
 
 func playBells() tea.Cmd {
@@ -433,28 +502,36 @@ func playBells() tea.Cmd {
 	}
 }
 
-// SetHabit sets the current habit for the timer.
-func (m *Model) SetHabit(h common.Habit) {
-	m.setHabitByID(h.ID)
+// SetHabits takes a fresh subject list. The current subject stays while it is
+// listed. One that is gone stays until the run and its save question are
+// over, as the hours are its own.
+func (m *Model) SetHabits(habits []common.Habit) {
+	m.habits, m.unread = habits, false
+	for i, h := range habits {
+		if h.ID == m.habit.ID {
+			m.habitIdx, m.habit, m.habitGone = i, h, false
+			return
+		}
+	}
+	if m.habit.ID != 0 && (m.IsActive() || m.state == Confirming) {
+		m.habitIdx, m.habitGone = -1, true
+		return
+	}
+	m.firstHabit()
 }
 
-// RefreshHabits reloads the habit list from the store.
-func (m *Model) RefreshHabits() {
-	if habits, err := m.client.ListHabits(); err == nil {
-		m.habits = habits
-		// Keep current selection if still valid
-		found := false
-		for i, h := range m.habits {
-			if h.ID == m.habit.ID {
-				m.habitIdx = i
-				found = true
-				break
-			}
+// KeepRecovered saves, without asking, the runs of a minute or more that tpom
+// was closed during; shorter ones are removed. For offline hours that are about
+// to move to an account: an offline run is not offered there. One that cannot
+// be saved keeps its note.
+func (m *Model) KeepRecovered() {
+	for m.Recover(); m.state == Confirming; m.offer() {
+		sessions := m.split(m.elapsed)
+		m.Saving(sessions)
+		if m.client.KeepSessions(sessions) == nil {
+			m.Forget()
 		}
-		if !found && len(m.habits) > 0 {
-			m.habitIdx = 0
-			m.habit = m.habits[0]
-		}
+		m.run, m.state = nil, Idle
 	}
 }
 
@@ -469,13 +546,13 @@ func (m Model) IsActive() bool {
 	return m.state == Running || m.state == Overtime || m.state == Paused
 }
 
-// Unsaved returns the session in progress or waiting at "save this
+// Unsaved returns the sessions of the run in progress or waiting at "save this
 // session?": what would be lost if tpom closed now.
-func (m Model) Unsaved() (habitID, plannedMinutes, seconds int, start time.Time, ok bool) {
+func (m Model) Unsaved() []api.NewSession {
 	if (m.IsActive() || m.state == Confirming) && m.elapsed > 0 && m.habit.ID != 0 {
-		return m.habit.ID, m.plannedMinutes, m.elapsed, m.startedAt, true
+		return m.split(m.elapsed)
 	}
-	return 0, 0, 0, time.Time{}, false
+	return nil
 }
 
 // Clock is the session's time so far, as on the timer ("12:05").
@@ -497,58 +574,113 @@ func (m Model) View() string {
 		return m.viewRemote()
 	}
 
-	var sections []string
-
-	// Time display
-	timeDisplay := m.renderBigTime()
-	sections = append(sections, timeDisplay)
-
-	// Spacer
-	sections = append(sections, "")
-
-	// Progress bar
-	progressBar := m.renderProgress()
-	sections = append(sections, progressBar)
-
-	// Spacer
-	sections = append(sections, "")
-
-	// Habit name
-	habitLine := m.renderHabit()
-	sections = append(sections, habitLine)
-
-	// Status
-	statusLine := m.renderStatus()
-	sections = append(sections, statusLine)
+	// What stands between the status and the keys; "" is a blank line.
+	var more []string
+	if m.state == Confirming {
+		if m.elapsed == secs(maxSession) {
+			more = append(more, common.MutedStyle.Render("A session lasts at most 2 hours."))
+		}
+		if split := m.renderSplit(); split != "" {
+			more = append(more, split)
+		}
+	}
 
 	// "Still studying?" question
 	if m.NeedsAnswer() {
-		sections = append(sections, "", m.renderQuestion())
+		more = append(more, "", m.renderQuestion())
 	}
 	if m.state == Confirming && m.missed {
-		sections = append(sections, common.MutedStyle.Render(
+		more = append(more, common.MutedStyle.Render(
 			clock(m.lastAnswer)+" confirmed · "+clock(m.elapsed-m.lastAnswer)+" unanswered"))
 	}
 	if m.entering {
-		sections = append(sections, "", common.AccentStyle.Render("real study time: "+m.entry+"█"))
+		more = append(more, "", common.AccentStyle.Render("real study time: "+m.entry+"█"))
 	}
 
 	// Error
 	if m.lastErr != "" {
-		sections = append(sections, common.OvertimeStyle.Render("⚠ "+m.lastErr))
+		more = append(more, common.OvertimeStyle.Render("⚠ "+m.lastErr))
 	}
 
-	// Spacer
-	sections = append(sections, "")
+	shown, style := m.shownTime()
+	return m.layout(face{
+		big: bigTime(shown, style), time: style.Render(timeText(shown)),
+		bar: m.renderProgress(), habit: m.renderHabit(), status: m.renderStatus(),
+		more: more, keys: m.renderHelp(m.width), keyLine: m.renderHelp(0),
+	})
+}
 
-	// Help
-	helpLine := m.renderHelp()
-	sections = append(sections, helpLine)
+// face is the timer's screen in parts.
+type face struct {
+	big, time, bar, habit, status string
+	more                          []string
+	// keys is wrapped to the window, keyLine the same keys on one line.
+	keys, keyLine string
+}
 
+// layout centres the timer. When it does not fit the panel, things are dropped
+// until it does: the blank lines, the progress bar, then the big digits, for
+// one line with the time, subject and state.
+func (m Model) layout(f face) string {
+	sections := append([]string{f.big, "", f.bar, "", f.habit, f.status}, f.more...)
+	if f.keys != "" {
+		sections = append(sections, "", f.keys)
+	}
 	content := lipgloss.JoinVertical(lipgloss.Center, sections...)
+
+	// The panel is 2 columns wider and 2 lines higher than the size given.
+	width, room := m.width+2, m.height+2
+	wrapped := lipgloss.NewStyle().Width(width)
+	fits := func(s string) bool { return lipgloss.Height(wrapped.Render(s)) <= room }
+	if m.width > 0 && (lipgloss.Width(f.big) > width || !fits(content)) {
+		const noBlanks, noBar, oneLine, cut = 0, 1, 2, 3
+		level := noBlanks
+		if lipgloss.Width(f.big) > width {
+			level = oneLine
+		}
+		for ; level <= cut; level++ {
+			content = f.compact(width, level >= noBar, level >= oneLine, level == cut)
+			if fits(content) {
+				break
+			}
+		}
+	}
 
 	// Center in available space
 	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, content)
+}
+
+// compact is the face without blank lines and with the keys on one line. A
+// line wider than width is wrapped, or cut off when cut.
+func (f face) compact(width int, noBar, oneLine, cut bool) string {
+	lines := []string{f.big, f.bar, f.habit, f.status}
+	if noBar {
+		lines = []string{f.big, f.habit, f.status}
+	}
+	if oneLine {
+		// The subject gives way first: the time and the state stay whole.
+		sep := common.MutedStyle.Render(" · ")
+		room := max(1, width-lipgloss.Width(f.time+sep+sep+f.status))
+		lines = []string{ansi.Truncate(f.time+sep+ansi.Truncate(f.habit, room, "…")+sep+f.status, width, "…")}
+	}
+	for _, block := range f.more {
+		for _, l := range strings.Split(block, "\n") {
+			// A centred block pads its lines: the padding would wrap too.
+			switch l = strings.TrimSpace(l); {
+			case l == "":
+			case cut:
+				lines = append(lines, ansi.Truncate(l, width, "…"))
+			case lipgloss.Width(l) > width:
+				lines = append(lines, lipgloss.NewStyle().Width(width).Align(lipgloss.Center).Render(l))
+			default:
+				lines = append(lines, l)
+			}
+		}
+	}
+	if f.keyLine != "" {
+		lines = append(lines, ansi.Truncate(f.keyLine, width, "…"))
+	}
+	return lipgloss.JoinVertical(lipgloss.Center, lines...)
 }
 
 // viewRemote renders, read-only, a run started on another device. The clock is
@@ -564,17 +696,9 @@ func (m Model) viewRemote() string {
 	isOver := r.State == "overtime" || elapsed >= planned
 	isPaused := r.State == "paused"
 
-	var minutes, seconds int
-	if isOver {
-		minutes = elapsed / 60
-		seconds = elapsed % 60
-	} else {
-		rem := planned - elapsed
-		if rem < 0 {
-			rem = 0
-		}
-		minutes = rem / 60
-		seconds = rem % 60
+	shown := elapsed
+	if !isOver {
+		shown = planned - elapsed
 	}
 
 	var timeStyle lipgloss.Style
@@ -621,37 +745,31 @@ func (m Model) viewRemote() string {
 		device = "another device"
 	}
 
-	sections := []string{
-		bigTime(minutes, seconds, timeStyle),
-		"",
-		m.progress.ViewAs(pct),
-		"",
-		lipgloss.NewStyle().Foreground(lipgloss.Color(habitColor)).Render(habitName),
-		common.MutedStyle.Render(fmt.Sprintf("⟲ %s on %s", phase, device)),
-	}
-
-	content := lipgloss.JoinVertical(lipgloss.Center, sections...)
-	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, content)
+	return m.layout(face{
+		big: bigTime(shown, timeStyle), time: timeStyle.Render(timeText(shown)),
+		bar:    m.progress.ViewAs(pct),
+		habit:  lipgloss.NewStyle().Foreground(lipgloss.Color(habitColor)).Render(habitName),
+		status: common.MutedStyle.Render(fmt.Sprintf("⟲ %s on %s", phase, device)),
+	})
 }
 
-func (m Model) renderBigTime() string {
-	var minutes, seconds int
+func (m Model) renderBigTime() string { return bigTime(m.shownTime()) }
+
+// shownTime is the time on the timer, and its style.
+func (m Model) shownTime() (int, lipgloss.Style) {
+	var shown int
 	isOvertime := m.state == Overtime
 
 	isPausedOvertime := m.state == Paused && m.overtime() > 0
 
 	if m.state == Confirming {
 		// Show total elapsed time during confirmation
-		minutes = m.elapsed / 60
-		seconds = m.elapsed % 60
+		shown = m.elapsed
 	} else if isOvertime || isPausedOvertime {
 		// Show total elapsed time (planned + overtime)
-		total := m.elapsed
-		minutes = total / 60
-		seconds = total % 60
+		shown = m.elapsed
 	} else {
-		minutes = m.remaining() / 60
-		seconds = m.remaining() % 60
+		shown = m.remaining()
 	}
 
 	// Style the time based on state
@@ -665,40 +783,35 @@ func (m Model) renderBigTime() string {
 		timeStyle = lipgloss.NewStyle().Foreground(theme.ColorAccent).Bold(true)
 	}
 
-	return bigTime(minutes, seconds, timeStyle)
+	return shown, timeStyle
 }
 
-// bigTime renders mm:ss as the 3-line tall ASCII display in the given style.
-// minutes is clamped to two digits.
-func bigTime(minutes, seconds int, style lipgloss.Style) string {
-	if minutes > 99 {
-		minutes = 99
+// timeText is mm:ss below 100 minutes, h:mm:ss from there.
+func timeText(seconds int) string {
+	if seconds >= 100*60 {
+		return fmt.Sprintf("%d:%02d:%02d", seconds/3600, seconds/60%60, seconds%60)
 	}
-	if minutes < 0 {
-		minutes = 0
-	}
-	d1 := minutes / 10
-	d2 := minutes % 10
-	d3 := seconds / 10
-	d4 := seconds % 10
+	return fmt.Sprintf("%02d:%02d", seconds/60, seconds%60)
+}
+
+// bigTime renders a time (see timeText) in the 3-line tall ASCII display in
+// the given style.
+func bigTime(seconds int, style lipgloss.Style) string {
+	text := timeText(max(0, seconds))
 
 	var lines [3]string
-	for row := 0; row < 3; row++ {
-		parts := []string{
-			bigDigits[d1][row], " ",
-			bigDigits[d2][row], " ",
-			bigColon[row], " ",
-			bigDigits[d3][row], " ",
-			bigDigits[d4][row],
+	for row := range lines {
+		parts := make([]string, 0, len(text))
+		for _, r := range text {
+			if r == ':' {
+				parts = append(parts, bigColon[row])
+			} else {
+				parts = append(parts, bigDigits[r-'0'][row])
+			}
 		}
-		lines[row] = strings.Join(parts, "")
+		lines[row] = style.Render(strings.Join(parts, " "))
 	}
-
-	styled := make([]string, 3)
-	for i, line := range lines {
-		styled[i] = style.Render(line)
-	}
-	return lipgloss.JoinVertical(lipgloss.Center, styled...)
+	return lipgloss.JoinVertical(lipgloss.Center, lines[:]...)
 }
 
 func (m Model) renderProgress() string {
@@ -724,12 +837,17 @@ func (m Model) renderProgress() string {
 }
 
 func (m Model) renderHabit() string {
-	name := m.habit.Name
-	if name == "" {
-		name = "no habit selected"
-		return common.MutedStyle.Render(name)
+	if m.habit.ID == 0 {
+		text := "no subjects yet: add one in Habits"
+		switch {
+		case m.problem != "":
+			text = m.problem
+		case m.unread:
+			text = "Loading…"
+		}
+		return common.MutedStyle.Render(text)
 	}
-	return lipgloss.NewStyle().Foreground(lipgloss.Color(m.habit.Color)).Render(name)
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(m.habit.Color)).Render(m.habit.Name)
 }
 
 func (m Model) renderStatus() string {
@@ -746,9 +864,6 @@ func (m Model) renderStatus() string {
 	case Overtime:
 		return common.SuccessStyle.Render("overtime")
 	case Confirming:
-		if m.confirmIsReset {
-			return common.WarningStyle.Render("save before resetting?")
-		}
 		return common.WarningStyle.Render("save this session?")
 	}
 	return ""
@@ -790,10 +905,11 @@ func (m Model) helpKeys() []keyHelp {
 	case m.NeedsAnswer():
 		return []keyHelp{{"y", "still studying"}, {"s", "stop"}, {"space", "pause"}}
 	}
-	return []keyHelp{{"space", "start/pause"}, {"s", "stop"}, {"j/k", "habit"}, {"+/-", "adjust time"}, {"r", "reset"}}
+	return []keyHelp{{"space", "start/pause"}, {"s", "stop"}, {"j/k", "habit"}, {"+/-", "adjust time"}}
 }
 
-func (m Model) renderHelp() string {
+// renderHelp is the keys, wrapped to width; on one line when it is 0.
+func (m Model) renderHelp(width int) string {
 	pairs := m.helpKeys()
 
 	var parts []string
@@ -803,15 +919,19 @@ func (m Model) renderHelp() string {
 		parts = append(parts, k+" "+d)
 	}
 
-	// Wrap onto more lines rather than overflow a narrow window
-	sep := common.MutedStyle.Render("  ·  ")
+	return wrap(parts, common.MutedStyle.Render("  ·  "), width)
+}
+
+// wrap joins parts with sep, onto more lines rather than overflow a narrow
+// window.
+func wrap(parts []string, sep string, width int) string {
 	var lines []string
 	line := ""
 	for _, part := range parts {
 		switch {
 		case line == "":
 			line = part
-		case m.width > 0 && lipgloss.Width(line+sep+part) > m.width:
+		case width > 0 && lipgloss.Width(line+sep+part) > width:
 			lines = append(lines, line)
 			line = part
 		default:

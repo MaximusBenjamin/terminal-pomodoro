@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
@@ -23,20 +25,35 @@ const (
 
 // Client is a Supabase REST API client that provides the same interface as store.Store.
 type Client struct {
-	baseURL      string
-	anonKey      string
+	baseURL string
+	anonKey string
+	// userID is the Supabase user id (JWT "sub"); see liveStateFilter. A
+	// renewal never changes the account, so it never changes either.
+	userID     string
+	email      string
+	httpClient *http.Client
+	// mu guards the tokens and renewing, as requests run at the same time.
+	mu           sync.Mutex
 	authToken    string
 	refreshToken string
-	userID       string // Supabase user id (JWT "sub"); see liveStateFilter.
-	email        string
-	httpClient   *http.Client
+	renewing     func() error // the renewal under way, if any
+	// notSaved is the access token auth.json still holds when the sign-in
+	// here is newer but could not be written (see renewAuth).
+	notSaved string
 	// local is set when tpom is used without an account: everything is kept
 	// in the offline file instead (see offline.go).
 	local *offlineStore
+	// queue is what this client remembers about the sessions it queued (see
+	// outbox.go).
+	queue queueState
+	// ahead is how far this computer's clock was ahead of the server's at the
+	// last reply, in nanoseconds (see clockAhead).
+	ahead atomic.Int64
 }
 
-// NewClient creates a new Supabase API client with the stored auth token.
-// It automatically refreshes an expired token using the refresh token.
+// NewClient creates a new Supabase API client with the stored auth token. It
+// asks the server nothing: an old sign-in is renewed by the first request that
+// is refused for it.
 func NewClient() (*Client, error) {
 	base, key, err := backend()
 	if err != nil {
@@ -47,15 +64,7 @@ func NewClient() (*Client, error) {
 		return nil, fmt.Errorf("not logged in: %w", err)
 	}
 
-	// Try refreshing the token proactively to avoid 401s
-	if auth.RefreshToken != "" {
-		if refreshed, err := RefreshAccessToken(); err == nil {
-			_ = SaveAuth(refreshed)
-			auth = refreshed
-		}
-	}
-
-	return &Client{
+	c := &Client{
 		baseURL:      base,
 		anonKey:      key,
 		authToken:    auth.AccessToken,
@@ -63,7 +72,8 @@ func NewClient() (*Client, error) {
 		userID:       userIDFromJWT(auth.AccessToken),
 		email:        auth.Email,
 		httpClient:   &http.Client{Timeout: 15 * time.Second},
-	}, nil
+	}
+	return c, nil
 }
 
 // Email is the signed-in account's email ("" offline).
@@ -107,27 +117,108 @@ func (c *Client) Close() error {
 	return nil
 }
 
+// noteClock remembers the difference between the server's clock, from the
+// Date header of a reply, and this computer's.
+func (c *Client) noteClock(resp *http.Response) {
+	if t, err := http.ParseTime(resp.Header.Get("Date")); err == nil {
+		c.ahead.Store(int64(time.Since(t)))
+	}
+}
+
+// clockAhead is how far this computer's clock is ahead of the server's.
+func (c *Client) clockAhead() time.Duration { return time.Duration(c.ahead.Load()) }
+
+func (c *Client) tokens() (access, refresh string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.authToken, c.refreshToken
+}
+
+// renew replaces the access token stale, which the server no longer takes.
+// Every request that asks while a renewal is under way shares its result.
+func (c *Client) renew(stale string) error {
+	c.mu.Lock()
+	if c.authToken != stale {
+		c.mu.Unlock()
+		return nil // renewed since the request was made
+	}
+	if c.renewing == nil {
+		mine, notSaved := AuthToken{AccessToken: c.authToken, RefreshToken: c.refreshToken}, c.notSaved
+		c.renewing = sync.OnceValue(func() error {
+			auth, saved, err := renewAuth(stale, c.userID, mine, notSaved)
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.renewing = nil
+			if err == nil {
+				c.authToken, c.refreshToken = auth.AccessToken, auth.RefreshToken
+				switch {
+				case saved:
+					c.notSaved = ""
+				case c.notSaved == "":
+					c.notSaved = stale
+				}
+			}
+			return err
+		})
+	}
+	renewal := c.renewing
+	c.mu.Unlock()
+	return renewal()
+}
+
 // doRequest performs an HTTP request to the Supabase REST API.
 func (c *Client) doRequest(method, path string, body interface{}, headers map[string]string) ([]byte, error) {
+	data, _, err := c.doRequestHeader(method, path, body, headers)
+	return data, err
+}
+
+// doRequestHeader is doRequest, returning the headers of the reply too.
+func (c *Client) doRequestHeader(method, path string, body interface{}, headers map[string]string) ([]byte, http.Header, error) {
 	if c.local != nil {
-		return nil, ErrOffline // every offline call is answered from the file before this
+		return nil, nil, ErrOffline // every offline call is answered from the file before this
 	}
-	var bodyReader io.Reader
+	var payload []byte
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return nil, fmt.Errorf("marshaling request body: %w", err)
+			return nil, nil, fmt.Errorf("marshaling request body: %w", err)
 		}
-		bodyReader = bytes.NewReader(b)
+		payload = b
 	}
 
-	req, err := http.NewRequest(method, c.baseURL+path, bodyReader)
+	access, refresh := c.tokens()
+	status, data, header, err := c.roundTrip(method, path, payload, headers, access)
+	// An old access token is renewed and the request tried again. The token
+	// another window saved can be old too: hence a second round.
+	for try := 0; try < 2 && err == nil && status == 401 && refresh != ""; try++ {
+		if err := c.renew(access); err != nil {
+			return nil, nil, err
+		}
+		access, refresh = c.tokens()
+		status, data, header, err = c.roundTrip(method, path, payload, headers, access)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("creating request: %w", err)
+		return nil, nil, err
+	}
+	if status < 200 || status >= 300 {
+		return nil, nil, &APIError{Status: status, Body: string(data)}
+	}
+	return data, header, nil
+}
+
+// roundTrip sends one request and reads the reply.
+func (c *Client) roundTrip(method, path string, payload []byte, headers map[string]string, access string) (int, []byte, http.Header, error) {
+	var body io.Reader
+	if payload != nil {
+		body = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequest(method, c.baseURL+path, body)
+	if err != nil {
+		return 0, nil, nil, fmt.Errorf("creating request: %w", err)
 	}
 
 	req.Header.Set("apikey", c.anonKey)
-	req.Header.Set("Authorization", "Bearer "+c.authToken)
+	req.Header.Set("Authorization", "Bearer "+access)
 	req.Header.Set("Content-Type", "application/json")
 
 	for k, v := range headers {
@@ -136,64 +227,16 @@ func (c *Client) doRequest(method, path string, body interface{}, headers map[st
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("executing request: %w", err)
+		return 0, nil, nil, fmt.Errorf("executing request: %w", err)
 	}
 	defer resp.Body.Close()
+	c.noteClock(resp)
 
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("reading response: %w", err)
+		return 0, nil, nil, fmt.Errorf("reading response: %w", err)
 	}
-
-	if resp.StatusCode == 401 && c.refreshToken != "" {
-		// Token expired — try refreshing and retry once
-		refreshed, err := refreshWithToken(c.refreshToken)
-		if err != nil {
-			return nil, fmt.Errorf("session expired, please run: tpom login")
-		}
-		_ = SaveAuth(refreshed)
-		c.authToken = refreshed.AccessToken
-		c.refreshToken = refreshed.RefreshToken
-		c.userID = userIDFromJWT(refreshed.AccessToken) // keep userID in sync with the token
-
-		// Rebuild the request with new token
-		var retryReader io.Reader
-		if body != nil {
-			b, _ := json.Marshal(body)
-			retryReader = bytes.NewReader(b)
-		}
-		retryReq, err := http.NewRequest(method, c.baseURL+path, retryReader)
-		if err != nil {
-			return nil, fmt.Errorf("creating retry request: %w", err)
-		}
-		retryReq.Header.Set("apikey", c.anonKey)
-		retryReq.Header.Set("Authorization", "Bearer "+c.authToken)
-		retryReq.Header.Set("Content-Type", "application/json")
-		for k, v := range headers {
-			retryReq.Header.Set(k, v)
-		}
-
-		retryResp, err := c.httpClient.Do(retryReq)
-		if err != nil {
-			return nil, fmt.Errorf("executing retry request: %w", err)
-		}
-		defer retryResp.Body.Close()
-
-		data, err = io.ReadAll(retryResp.Body)
-		if err != nil {
-			return nil, fmt.Errorf("reading retry response: %w", err)
-		}
-		if retryResp.StatusCode < 200 || retryResp.StatusCode >= 300 {
-			return nil, &APIError{Status: retryResp.StatusCode, Body: string(data)}
-		}
-		return data, nil
-	}
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, &APIError{Status: resp.StatusCode, Body: string(data)}
-	}
-
-	return data, nil
+	return resp.StatusCode, data, resp.Header, nil
 }
 
 // --- Habit types and methods ---
@@ -230,6 +273,7 @@ func (c *Client) ListHabits() ([]common.Habit, error) {
 			CountsForStreak: h.CountsForStreak,
 		}
 	}
+	c.remember(func(r *remembered) { r.Habits = apiHabits })
 	return habits, nil
 }
 
@@ -337,31 +381,10 @@ type SessionWithHabit struct {
 	Completed  bool
 }
 
-// CreateSession saves a timed session. start is when the timer was started, so
-// that saving less than the measured time keeps the session on the right day.
-func (c *Client) CreateSession(habitID, plannedMinutes, actualSeconds, overtimeSeconds int, completed bool, start time.Time) error {
-	if c.local != nil {
-		return c.local.createSession(habitID, plannedMinutes, actualSeconds, overtimeSeconds, completed, start)
-	}
-
-	body := map[string]interface{}{
-		"habit_id":         habitID,
-		"planned_minutes":  plannedMinutes,
-		"actual_seconds":   actualSeconds,
-		"overtime_seconds": overtimeSeconds,
-		"completed":        completed,
-		"start_time":       start.Format(time.RFC3339),
-	}
-	// A failed timer save must not lose the hours: insertSession keeps the row
-	// in the local outbox and returns ErrQueued when the server is unreachable.
-	_, _ = c.FlushPendingSessions()
-	return c.insertSession(body)
-}
-
 func (c *Client) CreateManualSession(habitID int, startTime, endTime time.Time, actualSeconds int) error {
 	plannedMinutes := actualSeconds / 60
 	if c.local != nil {
-		return c.local.createSession(habitID, plannedMinutes, actualSeconds, 0, true, startTime)
+		return c.local.createSession(habitID, plannedMinutes, actualSeconds, 0, true, startTime, nil)
 	}
 	body := map[string]interface{}{
 		"habit_id":         habitID,
@@ -377,10 +400,11 @@ func (c *Client) CreateManualSession(habitID int, startTime, endTime time.Time, 
 
 // UpdateSession changes a session's habit, start and length. Planned minutes
 // and completed are left as recorded; overtime moves with the length change
-// (see EditedOvertime) so an edit does not wipe it.
+// (see EditedOvertime) so an edit does not wipe it. The database checks the
+// rules for sessions (see EditSession, which checks them first).
 func (c *Client) UpdateSession(id, habitID int, startTime time.Time, actualSeconds, overtimeSeconds int) error {
 	if c.local != nil {
-		return c.local.updateSession(id, habitID, startTime, actualSeconds, overtimeSeconds)
+		return c.local.updateSession(id, habitID, startTime, actualSeconds, overtimeSeconds, nil)
 	}
 	body := map[string]interface{}{
 		"habit_id":         habitID,
@@ -389,8 +413,8 @@ func (c *Client) UpdateSession(id, habitID int, startTime time.Time, actualSecon
 		"start_time":       startTime.Format(time.RFC3339),
 	}
 	path := fmt.Sprintf("/rest/v1/sessions?id=eq.%d", id)
-	_, err := c.doRequest("PATCH", path, body, nil)
-	return err
+	_, err := c.doRequest("PATCH", path, body, rulesHeader)
+	return c.refusedChange(err)
 }
 
 func (c *Client) DeleteSession(id int) error {
@@ -869,15 +893,20 @@ func (c *Client) GetLiveState() (*common.LiveState, error) {
 
 // StartLiveState upserts the live_state row at the start of a run.
 func (c *Client) StartLiveState(habitID, plannedMinutes int, startedAt time.Time) error {
+	return c.PutLiveState("running", habitID, plannedMinutes, startedAt, 0)
+}
+
+// PutLiveState upserts the whole live_state row of a run that is counting.
+func (c *Client) PutLiveState(state string, habitID, plannedMinutes int, startedAt time.Time, elapsedBase int) error {
 	if c.local != nil {
 		return nil // offline: there is no one to show the timer to
 	}
 	body := map[string]interface{}{
-		"state":                "running",
+		"state":                state,
 		"habit_id":             habitID,
 		"planned_minutes":      plannedMinutes,
 		"started_at":           startedAt.UTC().Format(time.RFC3339),
-		"elapsed_base_seconds": 0,
+		"elapsed_base_seconds": elapsedBase,
 		"source":               "terminal",
 		"active":               true,
 		"updated_at":           time.Now().UTC().Format(time.RFC3339),
@@ -921,7 +950,7 @@ func (c *Client) HeartbeatLiveState() error {
 	return err
 }
 
-// ClearLiveState marks the run finished (idle/inactive).
+// ClearLiveState marks the run finished (idle/inactive). A phone's stays.
 func (c *Client) ClearLiveState() error {
 	if c.userID == "" || c.local != nil {
 		return nil // best-effort; never emit an unscoped (all-rows) UPDATE
@@ -933,7 +962,7 @@ func (c *Client) ClearLiveState() error {
 		"elapsed_base_seconds": 0,
 		"updated_at":           time.Now().UTC().Format(time.RFC3339),
 	}
-	_, err := c.doRequest("PATCH", "/rest/v1/live_state"+c.liveStateFilter(), body, nil)
+	_, err := c.doRequest("PATCH", "/rest/v1/live_state"+c.liveStateFilter()+"&source=eq.terminal", body, nil)
 	return err
 }
 

@@ -2,7 +2,9 @@ package habits
 
 import (
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -11,14 +13,23 @@ import (
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 )
 
-// habitsLoadedMsg is sent after habits are loaded from the store.
-type habitsLoadedMsg struct {
+// savedMsg is the answer to an add or an archive. failed is the text to show
+// ("" when it worked); notAdded is the name of a subject that was not stored.
+type savedMsg struct{ failed, notAdded string }
+
+// retryEvery is how long after a failed read of the list the next one is tried.
+var retryEvery = 5 * time.Second
+
+type retryMsg struct{}
+
+// retriedMsg is the answer to a try.
+type retriedMsg struct {
 	habits []common.Habit
+	err    error
 }
 
-// Default colors assigned to new habits in rotation.
-var defaultColors = []string{
-	"#ff9e64", "#bb9af7", "#9ece6a", "#e0af68", "#7dcfff", "#f7768e",
+func retryCmd() tea.Cmd {
+	return tea.Tick(retryEvery, func(time.Time) tea.Msg { return retryMsg{} })
 }
 
 // Model is the Bubble Tea sub-model for the habits view.
@@ -27,67 +38,142 @@ type Model struct {
 	habits     []common.Habit
 	cursor     int
 	adding     bool
-	confirming bool // true when confirming archive
+	confirming bool         // true when confirming archive
+	archiving  common.Habit // the subject the archive question is about
 	input      textinput.Model
 	width      int
 	height     int
-	selected   int // currently selected habit ID
 	lastErr    string
+
+	saving int // adds and archives not yet answered
+	// subjects added but not yet in the list, so that none is added twice
+	// and their colours count as taken
+	unlisted []common.Habit
+	// reading and readAgain keep it to one read of the list at a time: two
+	// side by side could answer out of order and leave the older list.
+	reading   bool
+	readAgain bool
+
+	loaded   bool   // the list has been read
+	problem  string // why the last read failed, "" when it worked
+	retrying bool   // the next try is scheduled
 }
 
-// New creates a new habits Model with initial data loaded from the API.
+// New creates a new habits Model with the list as last read, without asking the
+// server: Init reads it.
 func New(c *api.Client) Model {
 	ti := textinput.New()
 	ti.Placeholder = "habit name..."
 	ti.CharLimit = 40
 	ti.Width = 30
 
-	m := Model{
-		client: c,
-		input:  ti,
+	return Model{
+		client:  c,
+		input:   ti,
+		habits:  c.CachedHabits(),
+		reading: !c.Offline(), // by Init; offline use has its list already
 	}
-
-	// Eagerly load habits so we have data before Init runs.
-	if habits, err := c.ListHabits(); err == nil {
-		m.habits = habits
-		if len(habits) > 0 {
-			m.selected = habits[0].ID
-		}
-	}
-
-	return m
 }
 
-// Init returns a command that loads habits from the store.
-func (m Model) Init() tea.Cmd {
-	return m.loadHabits
-}
+// Init reads the list, which every tab gets.
+func (m Model) Init() tea.Cmd { return m.loadHabits }
 
 func (m Model) loadHabits() tea.Msg {
 	habits, err := m.client.ListHabits()
-	if err != nil {
-		return habitsLoadedMsg{habits: nil}
+	return common.HabitsLoadedMsg{Habits: habits, Err: err}
+}
+
+// tryAgain is loadHabits after a failure.
+func (m Model) tryAgain() tea.Msg {
+	habits, err := m.client.ListHabits()
+	return retriedMsg{habits, err}
+}
+
+// reload reads the list, after the read under way if there is one.
+func (m *Model) reload() tea.Cmd {
+	if m.reading {
+		m.readAgain = true
+		return nil
 	}
-	return habitsLoadedMsg{habits: habits}
+	m.reading = true
+	return m.loadHabits
+}
+
+// Habits is the list as last read.
+func (m Model) Habits() []common.Habit { return m.habits }
+
+// setHabits takes a fresh list. The cursor stays on the same subject.
+func (m *Model) setHabits(habits []common.Habit) {
+	id := 0
+	if m.cursor < len(m.habits) {
+		id = m.habits[m.cursor].ID
+	}
+	m.habits = habits
+	m.cursor = min(m.cursor, max(0, len(habits)-1))
+	for i, h := range habits {
+		if h.ID == id {
+			m.cursor = i
+		}
+		m.unlisted = slices.DeleteFunc(m.unlisted, func(u common.Habit) bool { return strings.EqualFold(u.Name, h.Name) })
+	}
 }
 
 // Update handles messages for the habits view.
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
 
-	case habitsLoadedMsg:
-		m.habits = msg.habits
-		if m.cursor >= len(m.habits) {
-			m.cursor = max(0, len(m.habits)-1)
+	case common.HabitsLoadedMsg:
+		m.reading = false
+		var cmds []tea.Cmd
+		if msg.Err == nil {
+			if m.problem != "" {
+				cmds = append(cmds, func() tea.Msg { return common.BackOnlineMsg{} })
+			}
+			m.loaded, m.problem = true, ""
+			m.setHabits(msg.Habits)
+		} else {
+			m.problem = api.LoadProblem(msg.Err)
+			if !m.retrying {
+				m.retrying = true
+				cmds = append(cmds, retryCmd())
+			}
 		}
-		if len(m.habits) > 0 {
-			m.selected = m.habits[m.cursor].ID
+		if m.readAgain {
+			m.readAgain = false
+			cmds = append(cmds, m.reload())
 		}
-		return m, nil
+		return m, tea.Batch(cmds...)
+
+	// Tried every few seconds until the list is there, also while an earlier try
+	// still waits for its answer.
+	case retryMsg:
+		if m.problem == "" {
+			m.retrying = false
+			return m, nil
+		}
+		return m, tea.Batch(retryCmd(), m.tryAgain)
+
+	// Every tab gets the answer only if it is news: once a list is there a later
+	// answer is old, and failing in the same way again changes nothing.
+	case retriedMsg:
+		if m.problem == "" || api.LoadProblem(msg.err) == m.problem {
+			return m, nil
+		}
+		return m, func() tea.Msg { return common.HabitsLoadedMsg{Habits: msg.habits, Err: msg.err} }
+
+	case savedMsg:
+		m.saving--
+		if msg.failed != "" {
+			m.lastErr = msg.failed
+		}
+		m.unlisted = slices.DeleteFunc(m.unlisted, func(u common.Habit) bool { return u.Name == msg.notAdded })
+		return m, m.reload()
 
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		m.input.Width = max(1, min(30, msg.Width-10))
+		m.input.SetCursor(m.input.Position()) // scroll the text to the new width
 		return m, nil
 
 	case tea.KeyMsg:
@@ -107,27 +193,35 @@ func (m Model) updateAdding(msg tea.KeyMsg) (Model, tea.Cmd) {
 	switch msg.String() {
 	case "enter":
 		name := strings.TrimSpace(m.input.Value())
-		for _, h := range m.habits {
-			if strings.EqualFold(h.Name, name) {
-				// Hours split over "latin" and "Latin" would be lost to view.
-				m.lastErr = "You already have " + h.Name + "."
-				name = ""
-			}
-		}
-		if name != "" {
-			color := defaultColors[len(m.habits)%len(defaultColors)]
-			if _, err := m.client.AddHabit(name, color); err != nil {
-				m.lastErr = "Failed to add habit"
-			} else {
-				m.lastErr = ""
-			}
-		}
 		m.adding = false
 		m.input.Reset()
 		m.input.Blur()
-		return m, m.loadHabits
+		m.lastErr = ""
+		if name == "" {
+			return m, nil
+		}
+		var used []string
+		for _, h := range slices.Concat(m.unlisted, m.habits) {
+			if strings.EqualFold(h.Name, name) {
+				// Hours split over "latin" and "Latin" would be lost to view.
+				m.lastErr = "You already have " + h.Name + "."
+				return m, nil
+			}
+			used = append(used, h.Color)
+		}
+		color := common.NextColor(used)
+		m.unlisted = append(m.unlisted, common.Habit{Name: name, Color: color})
+		m.saving++
+		client := m.client
+		return m, func() tea.Msg {
+			if _, err := client.AddHabit(name, color); err != nil {
+				return savedMsg{failed: "Failed to add habit", notAdded: name}
+			}
+			return savedMsg{}
+		}
 
 	case "esc":
+		m.lastErr = ""
 		m.adding = false
 		m.input.Reset()
 		m.input.Blur()
@@ -142,17 +236,20 @@ func (m Model) updateAdding(msg tea.KeyMsg) (Model, tea.Cmd) {
 func (m Model) updateConfirming(msg tea.KeyMsg) (Model, tea.Cmd) {
 	switch msg.String() {
 	case "y":
-		if len(m.habits) > 0 {
-			h := m.habits[m.cursor]
-			if err := m.client.ArchiveHabit(h.ID); err != nil {
-				m.lastErr = "Failed to archive habit"
-			} else {
-				m.lastErr = ""
-			}
-		}
 		m.confirming = false
-		return m, m.loadHabits
+		m.lastErr = ""
+		m.saving++
+		client, id := m.client, m.archiving.ID
+		return m, func() tea.Msg {
+			if err := client.ArchiveHabit(id); err != nil {
+				return savedMsg{failed: "Failed to archive habit"}
+			}
+			return savedMsg{}
+		}
 	case "x", "esc", "n":
+		if msg.String() == "esc" {
+			m.lastErr = ""
+		}
 		m.confirming = false
 		return m, nil
 	}
@@ -176,7 +273,6 @@ func (m Model) updateNormal(msg tea.KeyMsg) (Model, tea.Cmd) {
 	case "enter":
 		if len(m.habits) > 0 {
 			h := m.habits[m.cursor]
-			m.selected = h.ID
 			return m, func() tea.Msg {
 				return common.HabitSelectedMsg{
 					ID:    h.ID,
@@ -187,7 +283,12 @@ func (m Model) updateNormal(msg tea.KeyMsg) (Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case "esc":
+		m.lastErr = ""
+		return m, nil
+
 	case "a":
+		m.lastErr = ""
 		m.adding = true
 		m.input.Focus()
 		return m, textinput.Blink
@@ -195,6 +296,7 @@ func (m Model) updateNormal(msg tea.KeyMsg) (Model, tea.Cmd) {
 	case "d":
 		if len(m.habits) > 0 {
 			m.confirming = true
+			m.archiving = m.habits[m.cursor]
 		}
 		return m, nil
 	}
@@ -204,14 +306,16 @@ func (m Model) updateNormal(msg tea.KeyMsg) (Model, tea.Cmd) {
 
 // View renders the habits view.
 func (m Model) View() string {
-	var b strings.Builder
-
-	b.WriteString(common.TitleStyle.Render("Habits"))
-	b.WriteString("\n\n")
-
+	var items []string
 	if len(m.habits) == 0 {
-		b.WriteString(common.MutedStyle.Render("  No habits yet. Press [a] to add one."))
-		b.WriteString("\n")
+		text := "No habits yet. Press [a] to add one."
+		switch {
+		case m.problem != "":
+			text = m.problem
+		case !m.loaded:
+			text = "Loading…"
+		}
+		items = []string{common.MutedStyle.Render("  " + text)}
 	}
 
 	for i, h := range m.habits {
@@ -225,15 +329,20 @@ func (m Model) View() string {
 			nameStyle = nameStyle.Background(lipgloss.Color("#24283b"))
 		}
 
-		line := fmt.Sprintf("%s%s", cursor, nameStyle.Render(h.Name))
-		b.WriteString(line)
+		items = append(items, fmt.Sprintf("%s%s", cursor, nameStyle.Render(h.Name)))
+	}
+
+	// Everything under the list.
+	var b strings.Builder
+	if m.problem != "" && len(m.habits) > 0 {
+		b.WriteString("\n")
+		b.WriteString(common.MutedStyle.Render("  " + m.problem))
 		b.WriteString("\n")
 	}
 
-	if m.confirming && len(m.habits) > 0 {
-		h := m.habits[m.cursor]
+	if m.confirming {
 		b.WriteString("\n")
-		b.WriteString(common.WarningStyle.Render(fmt.Sprintf("  Archive \"%s\"? It leaves your lists; its hours stay.", h.Name)))
+		b.WriteString(common.WarningStyle.Render(fmt.Sprintf("  Archive \"%s\"? It leaves your lists; its hours stay.", m.archiving.Name)))
 		b.WriteString("\n")
 		b.WriteString("  " + helpEntry("y", "archive") + "  " + helpEntry("x", "cancel"))
 		b.WriteString("\n")
@@ -241,6 +350,12 @@ func (m Model) View() string {
 		b.WriteString("\n")
 		b.WriteString(common.MutedStyle.Render("  New: "))
 		b.WriteString(m.input.View())
+		b.WriteString("\n")
+	}
+
+	if m.saving > 0 {
+		b.WriteString("\n")
+		b.WriteString(common.MutedStyle.Render("  Saving…"))
 		b.WriteString("\n")
 	}
 
@@ -256,24 +371,13 @@ func (m Model) View() string {
 		helpEntry("esc", "back")
 	b.WriteString(help)
 
-	return b.String()
+	head := []string{common.TitleStyle.Render("Habits"), ""}
+	foot := strings.Split(b.String(), "\n")
+	return common.FitList(head, items, m.cursor, foot, m.width, m.height)
 }
 
 func helpEntry(key, desc string) string {
 	return common.HelpKeyStyle.Render("["+key+"]") + " " + common.HelpDescStyle.Render(desc)
-}
-
-// SelectedHabit returns the currently selected habit.
-func (m Model) SelectedHabit() common.Habit {
-	for _, h := range m.habits {
-		if h.ID == m.selected {
-			return h
-		}
-	}
-	if len(m.habits) > 0 {
-		return m.habits[0]
-	}
-	return common.Habit{}
 }
 
 // IsBusy reports whether the view is waiting for a name or an archive

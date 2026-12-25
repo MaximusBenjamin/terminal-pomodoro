@@ -3,15 +3,21 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 )
 
 // offlineHome points HOME at a temporary folder, so the offline file is a
@@ -126,6 +132,8 @@ func TestUploadOfflineMovesItToTheAccount(t *testing.T) {
 			w.WriteHeader(201)
 		case r.URL.Path == "/rest/v1/user_settings":
 			w.Write([]byte(`{"setup_done":true}`))
+		case r.URL.Path == "/rest/v1/sessions" || r.URL.Path == "/rest/v1/todos":
+			w.Write([]byte(`[]`))
 		default:
 			w.WriteHeader(404)
 		}
@@ -182,5 +190,1038 @@ func TestUploadOfflineKeepsTheFileWhenSessionsFail(t *testing.T) {
 	}
 	if !HasOfflineData() {
 		t.Error("the offline file is gone after a failed upload")
+	}
+}
+
+// --- B55: moving offline hours to an account ---
+
+// movedTo is a server with an account that offline hours move to. It caps a
+// reply at 1,000 rows and takes a request whole or not at all, as PostgREST
+// does, and checks the rules for sessions as the database does.
+type movedTo struct {
+	mu       sync.Mutex
+	everyone bool // F28: the rules without the header too
+	habits   []apiHabit
+	sessions []apiSession
+	todos    []apiTodo
+	nextID   int
+	posts    int // requests that added sessions
+	// fault says what happens to a request: "" (nothing), "500", "429" (no
+	// hint), or "lost" (done, and the reply never comes).
+	fault func(request string) string
+}
+
+func (s *movedTo) id() int { s.nextID++; return 100 + s.nextID }
+
+// locked runs fn while no request is being answered: for what a test reads or
+// changes once the first one was sent.
+func (s *movedTo) locked(fn func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fn()
+}
+
+func (s *movedTo) failing(fault func(request string) string) { s.locked(func() { s.fault = fault }) }
+
+func (s *movedTo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	request := r.Method + " " + strings.TrimPrefix(r.URL.Path, "/rest/v1/")
+	fault := ""
+	if s.fault != nil {
+		fault = s.fault(request)
+	}
+	switch fault {
+	case "500", "429":
+		status := 500
+		if fault == "429" {
+			status = 429
+		}
+		w.WriteHeader(status)
+		w.Write([]byte(`{"message":"made up"}`))
+		return
+	}
+	reply := func(status int, v any) {
+		if fault == "lost" {
+			drop(w)
+			return
+		}
+		w.WriteHeader(status)
+		if v != nil {
+			json.NewEncoder(w).Encode(v)
+		}
+	}
+	var rows []map[string]json.RawMessage
+	if r.Method == "POST" {
+		body, _ := io.ReadAll(r.Body)
+		if json.Unmarshal(body, &rows) != nil {
+			var row map[string]json.RawMessage
+			json.Unmarshal(body, &row)
+			rows = []map[string]json.RawMessage{row}
+		}
+		for _, row := range rows {
+			same := len(row) == len(rows[0])
+			for key := range row {
+				_, ok := rows[0][key]
+				same = same && ok
+			}
+			if !same {
+				reply(400, map[string]string{"message": "All object keys must match"})
+				return
+			}
+		}
+	}
+	decode := func(row map[string]json.RawMessage, into any) {
+		data, _ := json.Marshal(row)
+		if err := json.Unmarshal(data, into); err != nil {
+			panic(err)
+		}
+	}
+	switch request {
+	case "GET habits":
+		reply(200, s.habits)
+	case "POST habits":
+		var h apiHabit
+		decode(rows[0], &h)
+		h.ID = s.id()
+		s.habits = append(s.habits, h)
+		reply(201, []apiHabit{h})
+	case "GET sessions":
+		out := []apiSession{}
+		for _, se := range s.sessions {
+			if inRange(r.URL.Query()["start_time"], se.StartTime) {
+				for _, h := range s.habits {
+					if h.ID == se.HabitID {
+						hc := h
+						se.Habit = &hc
+					}
+				}
+				out = append(out, se)
+			}
+		}
+		slices.SortFunc(out, func(a, b apiSession) int {
+			if c := a.StartTime.Compare(b.StartTime); c != 0 {
+				return c
+			}
+			return a.ID - b.ID
+		})
+		reply(200, out[:min(len(out), 1000)])
+	case "POST sessions":
+		var add []apiSession
+		for _, row := range rows {
+			var se apiSession
+			decode(row, &se)
+			if s.everyone || r.Header.Get("X-Tpom-Rules") != "" {
+				hint := ""
+				if se.ActualSeconds > longestSpan {
+					hint = "tpom_too_long"
+				}
+				n := Span{Start: se.StartTime, Seconds: se.ActualSeconds}
+				for _, o := range append(slices.Clone(s.sessions), add...) {
+					if Overlaps(n, Span{Start: o.StartTime, Seconds: o.ActualSeconds}) {
+						hint = "tpom_overlap"
+					}
+				}
+				if hint != "" {
+					reply(429, map[string]string{"message": "rules", "hint": hint})
+					return
+				}
+			}
+			add = append(add, se)
+		}
+		for i := range add {
+			add[i].ID = s.id()
+		}
+		s.posts++
+		s.sessions = append(s.sessions, add...)
+		reply(201, nil)
+	case "GET todos":
+		out := []apiTodo{}
+		for _, t := range s.todos {
+			if inRange(r.URL.Query()["created_at"], t.CreatedAt) {
+				out = append(out, t)
+			}
+		}
+		slices.SortFunc(out, func(a, b apiTodo) int {
+			if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+				return c
+			}
+			return a.ID - b.ID
+		})
+		reply(200, out[:min(len(out), 1000)])
+	case "POST todos":
+		for _, row := range rows {
+			t := apiTodo{CreatedAt: time.Now()} // the database's default
+			decode(row, &t)
+			t.ID = s.id()
+			// The database keeps microseconds.
+			t.CreatedAt = t.CreatedAt.Round(time.Microsecond)
+			s.todos = append(s.todos, t)
+		}
+		reply(201, nil)
+	default:
+		reply(200, map[string]any{"setup_done": true})
+	}
+}
+
+// inRange reports whether t passes PostgREST's gte. and lte. filters.
+func inRange(filters []string, t time.Time) bool {
+	for _, f := range filters {
+		op, value, _ := strings.Cut(f, ".")
+		at, err := time.Parse(time.RFC3339, value)
+		if err != nil {
+			panic(err)
+		}
+		if op == "gte" && t.Before(at) || op == "lte" && t.After(at) {
+			return false
+		}
+	}
+	return true
+}
+
+// moving is offline use with the subjects maths and art, and an account that
+// has maths.
+func moving(t *testing.T) (s *movedTo, account, off *Client, maths, art int) {
+	t.Helper()
+	offlineHome(t)
+	s = &movedTo{habits: []apiHabit{{ID: 7, Name: "Maths"}}}
+	srv := httptest.NewServer(s)
+	t.Cleanup(srv.Close)
+	account = windowClient(srv.URL)
+	off, err := NewOfflineClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	maths, _ = off.AddHabit("maths", "#fff")
+	art, _ = off.AddHabit("art", "#000")
+	return s, account, off, maths, art
+}
+
+// someDay is a day in the past that all made-up times are on.
+var someDay = time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
+
+func onDay(hour, minute int) time.Time {
+	return someDay.Add(time.Duration(hour*60+minute) * time.Minute)
+}
+
+// stored puts a session in the offline file as it is, as older versions did:
+// without any rule.
+func stored(t *testing.T, off *Client, habit int, start time.Time, seconds int) {
+	t.Helper()
+	err := off.local.update(func(d *offlineData) error {
+		d.Sessions = append(d.Sessions, apiSession{ID: d.newID(), HabitID: habit, PlannedMinutes: 25,
+			ActualSeconds: seconds, Completed: true, StartTime: start.UTC(), CreatedAt: start.UTC()})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// has puts a session in the account, saved there by another computer.
+func (s *movedTo) has(habit int, start time.Time, seconds int) {
+	s.locked(func() {
+		s.sessions = append(s.sessions, apiSession{ID: s.id(), HabitID: habit, ActualSeconds: seconds, StartTime: start})
+	})
+}
+
+func (s *movedTo) name(id int) string {
+	for _, h := range s.habits {
+		if h.ID == id {
+			return strings.ToLower(h.Name)
+		}
+	}
+	return "?"
+}
+
+// held is the account's sessions as "subject hh:mm:ss seconds", by start.
+func (s *movedTo) held() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, se := range s.sessions {
+		out = append(out, fmt.Sprintf("%s %s %d", s.name(se.HabitID), se.StartTime.UTC().Format("15:04:05"), se.ActualSeconds))
+	}
+	slices.SortFunc(out, func(a, b string) int { return strings.Compare(strings.Fields(a)[1]+a, strings.Fields(b)[1]+b) })
+	return out
+}
+
+func move(t *testing.T, account *Client) OfflineSummary {
+	t.Helper()
+	sum, err := account.UploadOffline()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if HasOfflineData() {
+		t.Fatal("the offline file is still there")
+	}
+	return sum
+}
+
+// cutOff moves with the reply to the sessions lost, so that the file stays, and
+// then again.
+func moveCutOff(t *testing.T, s *movedTo, account *Client, between func()) OfflineSummary {
+	t.Helper()
+	s.failing(func(request string) string {
+		if request == "POST sessions" {
+			return "lost"
+		}
+		return ""
+	})
+	if _, err := account.UploadOffline(); err == nil || !HasOfflineData() {
+		t.Fatalf("a move with a lost reply: %v", err)
+	}
+	s.failing(nil)
+	if between != nil {
+		between()
+	}
+	return move(t, account)
+}
+
+func wantHeld(t *testing.T, s *movedTo, want ...string) {
+	t.Helper()
+	if got := s.held(); !slices.Equal(got, want) {
+		t.Errorf("the account holds\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
+// tenSessions is B55's offline file: two of them overlap each other and one
+// lasts 5 hours.
+func tenSessions(t *testing.T, off *Client, maths, art int) []string {
+	t.Helper()
+	stored(t, off, maths, onDay(0, 0).Add(123456789*time.Nanosecond), 1800)
+	stored(t, off, art, onDay(1, 0), 1500)
+	stored(t, off, maths, onDay(2, 0), 3600)
+	stored(t, off, art, onDay(2, 30), 3600) // overlaps the one before
+	stored(t, off, maths, onDay(4, 0), 5*3600)
+	for hour := 10; hour < 15; hour++ {
+		stored(t, off, art, onDay(hour, 0).Add(999*time.Millisecond), 600+hour)
+	}
+	return []string{"maths 00:00:00 1800", "art 01:00:00 1500", "maths 02:00:00 3600", "art 02:30:00 3600",
+		"maths 04:00:00 18000", "art 10:00:00 610", "art 11:00:00 611", "art 12:00:00 612", "art 13:00:00 613", "art 14:00:00 614"}
+}
+
+// B55.1: into an empty account all ten arrive unchanged.
+func TestB55EmptyAccountGetsThemAsTheyAre(t *testing.T) {
+	s, account, off, maths, art := moving(t)
+	want := tenSessions(t, off, maths, art)
+	if sum := move(t, account); sum.Sessions != 10 {
+		t.Errorf("summary %+v", sum)
+	}
+	wantHeld(t, s, want...)
+	if notes := account.OverlapNotes(); len(notes) != 0 {
+		t.Errorf("messages %+v", notes)
+	}
+}
+
+// B55.2: a session the account has across one of them cuts that one, with the
+// message. The other nine arrive unchanged.
+func TestB55CutToWhatTheAccountLeavesFree(t *testing.T) {
+	s, account, off, maths, art := moving(t)
+	want := tenSessions(t, off, maths, art)
+	s.has(7, onDay(0, 50), 900) // 00:50-01:05, across art 01:00-01:25
+	sum := move(t, account)
+	want[1] = "art 01:05:00 1200"
+	want = slices.Insert(want, 1, "maths 00:50:00 900")
+	wantHeld(t, s, want...)
+	if sum.Sessions != 10 || sum.Hours < 8.6 {
+		t.Errorf("summary %+v", sum)
+	}
+	notes := account.OverlapNotes()
+	if len(notes) != 1 || notes[0].Name != "art" || notes[0].Seconds != 1500 || notes[0].Saved != 1200 ||
+		len(notes[0].Others) != 1 || notes[0].Others[0].Name != "Maths" {
+		t.Errorf("messages %+v", notes)
+	}
+}
+
+// B55.3: the reply to the sessions is lost: ten sessions, not twenty.
+func TestB55LostReplyAddsNothingTwice(t *testing.T) {
+	s, account, off, maths, art := moving(t)
+	want := tenSessions(t, off, maths, art)
+	if sum := moveCutOff(t, s, account, nil); sum.Sessions != 10 {
+		t.Errorf("the text would name %d sessions, want 10", sum.Sessions)
+	}
+	wantHeld(t, s, want...)
+}
+
+// B55.4: once the rules hold for everyone (F28), everything still arrives: 5
+// hours as 2+2+1 and the overlapping pair cut, with a message. Also when the
+// reply to that is lost.
+func TestB55RulesForEveryone(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		s, account, off, maths, art := moving(t)
+		s.everyone = true
+		tenSessions(t, off, maths, art)
+		var sum OfflineSummary
+		if lost {
+			posts := 0
+			s.failing(func(request string) string {
+				if request == "POST sessions" {
+					if posts++; posts == 2 {
+						return "lost"
+					}
+				}
+				return ""
+			})
+			if _, err := account.UploadOffline(); err == nil {
+				t.Fatal("want an error")
+			}
+			s.failing(nil)
+			account.DropOverlapNotes("2@" + fmt.Sprint(onDay(2, 30).Unix()))
+			for _, n := range account.OverlapNotes() {
+				account.DropOverlapNotes(n.ID) // seen
+			}
+		}
+		sum = move(t, account)
+		wantHeld(t, s, "maths 00:00:00 1800", "art 01:00:00 1500", "maths 02:00:00 3600", "art 03:00:00 1800",
+			"maths 04:00:00 7200", "maths 06:00:00 7200", "maths 08:00:00 3600",
+			"art 10:00:00 610", "art 11:00:00 611", "art 12:00:00 612", "art 13:00:00 613", "art 14:00:00 614")
+		if sum.Sessions != 10 {
+			t.Errorf("lost=%v: summary %+v", lost, sum)
+		}
+		notes := account.OverlapNotes()
+		if !lost && (len(notes) != 1 || notes[0].Saved != 1800 || notes[0].Others[0].Name != "Maths") || lost && len(notes) != 0 {
+			t.Errorf("lost=%v: messages %+v", lost, notes)
+		}
+	}
+}
+
+// Before F28 a 429 without a hint (too many requests) is not taken for the
+// rules: nothing is cut, and the file stays.
+func TestB55AnyOther429Waits(t *testing.T) {
+	s, account, off, maths, art := moving(t)
+	tenSessions(t, off, maths, art)
+	posts := 0
+	s.failing(func(request string) string {
+		if request == "POST sessions" {
+			posts++
+			return "429"
+		}
+		return ""
+	})
+	if _, err := account.UploadOffline(); err == nil || !HasOfflineData() || len(s.held()) != 0 {
+		t.Errorf("err %v, holds %v", err, s.held())
+	}
+	s.locked(func() {
+		if posts != 1 {
+			t.Errorf("%d requests with sessions, want 1", posts)
+		}
+	})
+}
+
+// B55.5: 3,000 sessions, and 1,500 of them in the account already, with replies
+// capped at 1,000 rows.
+func TestB55ThreeThousandSessions(t *testing.T) {
+	s, account, off, maths, _ := moving(t)
+	err := off.local.update(func(d *offlineData) error {
+		for i := range 3000 {
+			d.Sessions = append(d.Sessions, apiSession{ID: d.newID(), HabitID: maths, ActualSeconds: 600,
+				StartTime: someDay.Add(time.Duration(i) * time.Hour)})
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3000; i += 2 {
+		s.has(7, someDay.Add(time.Duration(i)*time.Hour), 600)
+	}
+	if sum := move(t, account); sum.Sessions != 3000 {
+		t.Errorf("summary %+v", sum)
+	}
+	if got := len(s.held()); got != 3000 {
+		t.Errorf("%d sessions in the account, want 3000", got)
+	}
+}
+
+// B55.7: sessions that are cut, moved by tries that were cut off: the pieces
+// are there once, the text counts every session, and a message names the other
+// session, never the session's own pieces, also when the first message was seen
+// and cleared.
+func TestB55CutSessionsAreKnownByWhatWasSent(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		// file fills the offline file and the account, and returns how many
+		// sessions the file holds.
+		file func(t *testing.T, s *movedTo, off *Client, maths, art int) int
+		want []string
+		cut  int // the length of the session the one message is about
+	}{
+		{"one of the ten", func(t *testing.T, s *movedTo, off *Client, maths, art int) int {
+			tenSessions(t, off, maths, art)
+			s.has(7, onDay(0, 50), 900)
+			return 10
+		}, []string{"maths 00:00:00 1800", "maths 00:50:00 900", "art 01:05:00 1200", "maths 02:00:00 3600",
+			"art 02:30:00 3600", "maths 04:00:00 18000", "art 10:00:00 610", "art 11:00:00 611",
+			"art 12:00:00 612", "art 13:00:00 613", "art 14:00:00 614"}, 1500},
+		{"it overlaps another of the file", func(t *testing.T, s *movedTo, off *Client, maths, art int) int {
+			stored(t, off, maths, onDay(2, 0), 3600)
+			stored(t, off, art, onDay(2, 30), 3600)
+			s.has(8, onDay(3, 15), 3600)
+			return 2
+		}, []string{"maths 02:00:00 3600", "art 02:30:00 2700", "art 03:15:00 3600"}, 3600},
+		{"the account's is inside it, same subject", func(t *testing.T, s *movedTo, off *Client, maths, art int) int {
+			stored(t, off, maths, onDay(2, 0), 3600)
+			s.has(7, onDay(2, 10), 600)
+			return 1
+		}, []string{"maths 02:00:00 600", "maths 02:10:00 600", "maths 02:20:00 2400"}, 3600},
+	} {
+		for _, seen := range []bool{false, true} {
+			// again: before the second try another session is logged in a
+			// window left in offline use, which is cut too, and that try's
+			// reply is lost as well.
+			for _, again := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, seen=%v, again=%v", c.name, seen, again), func(t *testing.T) {
+					s, account, off, maths, art := moving(t)
+					s.habits = append(s.habits, apiHabit{ID: 8, Name: "art"})
+					sessions, want := c.file(t, s, off, maths, art), c.want
+					look := func() {
+						if seen {
+							for _, n := range account.OverlapNotes() {
+								account.DropOverlapNotes(n.ID)
+							}
+						}
+					}
+					sum := moveCutOff(t, s, account, func() {
+						look()
+						if !again {
+							return
+						}
+						stored(t, off, art, onDay(20, 0), 3600)
+						s.has(7, onDay(20, 30), 3600)
+						sessions, want = sessions+1, append(slices.Clone(want), "art 20:00:00 1800", "maths 20:30:00 3600")
+						s.failing(func(request string) string {
+							if request == "POST sessions" {
+								return "lost"
+							}
+							return ""
+						})
+						if _, err := account.UploadOffline(); err == nil {
+							t.Fatal("a second move with a lost reply succeeded")
+						}
+						s.failing(nil)
+						look()
+					})
+					wantHeld(t, s, want...)
+					if sum.Sessions != sessions {
+						t.Errorf("the text counts %d sessions of %d", sum.Sessions, sessions)
+					}
+					var about []int
+					for _, n := range account.OverlapNotes() {
+						about = append(about, n.Seconds)
+						if len(n.Others) != 1 {
+							t.Errorf("a message names more than the other session: %+v", n)
+						}
+					}
+					slices.Sort(about)
+					wanted := []int{}
+					if !seen {
+						wanted = append(wanted, c.cut)
+						if again {
+							wanted = append(wanted, 3600)
+						}
+						slices.Sort(wanted)
+					}
+					if !slices.Equal(about, wanted) {
+						t.Errorf("messages about %v, want %v: %+v", about, wanted, account.OverlapNotes())
+					}
+				})
+			}
+		}
+	}
+}
+
+// B55.7: one piece in the account shows that the request was stored: a piece
+// removed there since is not sent again.
+func TestB55ARemovedPieceStaysRemoved(t *testing.T) {
+	s, account, off, maths, _ := moving(t)
+	stored(t, off, maths, onDay(2, 0), 3600)
+	s.has(7, onDay(2, 10), 600)
+	sum := moveCutOff(t, s, account, func() {
+		s.locked(func() {
+			s.sessions = slices.DeleteFunc(s.sessions, func(se apiSession) bool { return se.StartTime.Equal(onDay(2, 0)) })
+		})
+	})
+	wantHeld(t, s, "maths 02:10:00 600", "maths 02:20:00 2400")
+	if sum.Sessions != 1 || sum.Hours != 3000.0/3600 {
+		t.Errorf("summary %+v", sum)
+	}
+}
+
+// B55: when what is about to be sent cannot be noted, nothing is sent and the
+// offline file stays. Here the data folder turns read-only after the database
+// refused 5 hours in one piece.
+func TestB55NothingIsSentWithoutItsNote(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a folder cannot be made read-only there")
+	}
+	s, account, off, maths, _ := moving(t)
+	s.everyone = true
+	stored(t, off, maths, onDay(2, 0), 5*3600)
+	dir := filepath.Dir(off.local.path)
+	posts := 0
+	s.failing(func(request string) string {
+		if request == "POST sessions" {
+			posts++
+			if err := os.Chmod(dir, 0500); err != nil {
+				t.Error(err)
+			}
+		}
+		return ""
+	})
+	_, err := account.UploadOffline()
+	_ = os.Chmod(dir, 0700)
+	held := s.held()
+	s.locked(func() {
+		if err == nil || posts != 1 || len(held) != 0 || !HasOfflineData() {
+			t.Errorf("err %v, %d requests, holds %v", err, posts, held)
+		}
+	})
+}
+
+// twoTodos adds a to-do that is done and one that is not.
+func twoTodos(t *testing.T, off *Client) {
+	t.Helper()
+	read, err := off.AddTodo("read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := off.ToggleTodo(read.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := off.AddTodo("write"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// B55.8: the request for the to-dos fails, or its reply is lost: the offline
+// file stays, and after the next try the to-dos are there once, no session
+// doubled.
+func TestB55ToDosMoveOrTheFileStays(t *testing.T) {
+	for _, c := range [][2]string{{"POST todos", "500"}, {"POST todos", "lost"}, {"GET todos", "500"}} {
+		s, account, off, maths, art := moving(t)
+		want := tenSessions(t, off, maths, art)
+		twoTodos(t, off)
+		s.failing(func(request string) string {
+			if request == c[0] {
+				return c[1]
+			}
+			return ""
+		})
+		if _, err := account.UploadOffline(); err == nil || !HasOfflineData() {
+			t.Errorf("%v: %v, offline file there: %v", c, err, HasOfflineData())
+			continue
+		}
+		s.failing(nil)
+		sum := move(t, account)
+		wantHeld(t, s, want...)
+		s.locked(func() {
+			if len(s.todos) != 2 || sum.Todos != 2 || sum.Sessions != 10 {
+				t.Errorf("%v: %d to-dos, summary %+v", c, len(s.todos), sum)
+			}
+			for _, td := range s.todos {
+				if td.Completed != (td.Text == "read") || (td.CompletedAt != nil) != td.Completed {
+					t.Errorf("%v: to-do %+v", c, td)
+				}
+			}
+		})
+	}
+}
+
+// B55.9: a message from offline use that was not seen is shown once after the
+// move, also when the move was cut off and done again.
+func TestB55UnseenOfflineMessagesMoveAlong(t *testing.T) {
+	for _, c := range []string{"", "POST sessions", "GET user_settings"} {
+		s, account, off, maths, art := moving(t)
+		keep(t, off, NewSession{HabitID: maths, ActualSeconds: 3600, Start: onDay(2, 0)})
+		keep(t, off, NewSession{HabitID: art, ActualSeconds: 3600, Start: onDay(2, 30)}) // cut in offline.json
+		if n := len(off.OverlapNotes()); n != 1 {
+			t.Fatalf("%d offline messages", n)
+		}
+		path := off.local.notesPath()
+		if c != "" {
+			s.failing(func(request string) string {
+				if request == c {
+					return "lost"
+				}
+				return ""
+			})
+			_, _ = account.UploadOffline()
+			s.failing(nil)
+		}
+		if HasOfflineData() {
+			move(t, account)
+		}
+		if notes := account.OverlapNotes(); len(notes) != 1 || notes[0].Name != "art" || notes[0].Saved != 1800 {
+			t.Errorf("cut off at %q: messages of the account %+v", c, notes)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("cut off at %q: overlaps_offline.json is left: %v", c, err)
+		}
+	}
+}
+
+// B55.10: a window left open in offline use logs a session after another window
+// moved the hours. The next move brings it along once, on the same subject.
+func TestB55SecondMove(t *testing.T) {
+	s, account, off, maths, _ := moving(t)
+	if _, err := off.ListHabits(); err != nil {
+		t.Fatal(err)
+	}
+	stored(t, off, maths, onDay(2, 0), 1800)
+	move(t, account)
+	if _, err := off.LogSession(NewSession{HabitID: maths, ActualSeconds: 1800, Start: onDay(5, 0)}, false, nil, onDay(12, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if !HasOfflineData() {
+		t.Fatal("no new offline file")
+	}
+	move(t, account)
+	wantHeld(t, s, "maths 02:00:00 1800", "maths 05:00:00 1800")
+}
+
+// listed is the subjects c lists, as "name number".
+func listed(t *testing.T, c *Client) []string {
+	t.Helper()
+	hs, err := c.ListHabits()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, h := range hs {
+		out = append(out, fmt.Sprintf("%s %d", h.Name, h.ID))
+	}
+	return out
+}
+
+// B59: a window left open in offline use keeps the subjects it has shown after
+// another window moved the offline hours, and can save on them. Looking writes
+// nothing, and only what is used moves again.
+func TestB59WindowLeftOpenKeepsItsSubjects(t *testing.T) {
+	s, account, off, maths, art := moving(t)
+	gym, _ := off.AddHabit("gym", "#111")
+	before := listed(t, off)
+	stored(t, off, maths, onDay(2, 0), 1800)
+	move(t, account)
+	s.locked(func() { // removed in the account since, and not used here
+		s.habits = slices.DeleteFunc(s.habits, func(h apiHabit) bool { return h.Name == "gym" })
+	})
+
+	if got := listed(t, off); !slices.Equal(got, before) {
+		t.Errorf("after the move %v, before %v", got, before)
+	}
+	for _, id := range []int{maths, art, gym} {
+		if _, err := off.GetHabit(id); err != nil {
+			t.Errorf("subject %d: %v", id, err)
+		}
+	}
+	if HasOfflineData() {
+		t.Error("looking made an offline file")
+	}
+
+	for hour, id := range map[int]int{5: maths, 7: art} {
+		if _, err := off.LogSession(NewSession{HabitID: id, ActualSeconds: 1800, Start: onDay(hour, 0)}, false, nil, onDay(23, 0)); err != nil {
+			t.Errorf("typed on subject %d: %v", id, err)
+		}
+	}
+	keep(t, off, NewSession{HabitID: art, ActualSeconds: 600, Start: onDay(9, 0)}) // a timer run
+	if got := listed(t, off); !slices.Equal(got, before) {
+		t.Errorf("after saving %v, before %v", got, before)
+	}
+
+	move(t, account)
+	wantHeld(t, s, "maths 02:00:00 1800", "maths 05:00:00 1800", "art 07:00:00 1800", "art 09:00:00 600")
+	s.locked(func() {
+		if len(s.habits) != 2 {
+			t.Errorf("subjects of the account %+v, want Maths and art", s.habits)
+		}
+	})
+}
+
+// B59.3: a subject added after the move gets its own number, before and after a
+// first save, and takes no one's place.
+func TestB59NewSubjectGetsItsOwnNumber(t *testing.T) {
+	for _, saveFirst := range []bool{false, true} {
+		_, account, off, maths, art := moving(t)
+		gym, _ := off.AddHabit("gym", "#111")
+		listed(t, off)
+		move(t, account)
+		if saveFirst {
+			keep(t, off, NewSession{HabitID: maths, ActualSeconds: 600, Start: onDay(5, 0)})
+		}
+		bio, err := off.AddHabit("bio", "#111")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{fmt.Sprint("art ", art), fmt.Sprint("bio ", bio), fmt.Sprint("gym ", gym), fmt.Sprint("maths ", maths)}
+		if got := listed(t, off); bio == maths || bio == art || bio == gym || !slices.Equal(got, want) {
+			t.Errorf("saved first %v: listed %v, want %v", saveFirst, got, want)
+		}
+	}
+}
+
+// B59.4: a subject that moved away can still be archived, and be taken out of
+// the streak.
+func TestB59ArchiveAndStreak(t *testing.T) {
+	_, account, off, maths, art := moving(t)
+	listed(t, off)
+	move(t, account)
+	if err := off.ArchiveHabit(art); err != nil {
+		t.Errorf("archive: %v", err)
+	}
+	if got, want := listed(t, off), []string{fmt.Sprint("maths ", maths)}; !slices.Equal(got, want) {
+		t.Errorf("after archiving %v, want %v", got, want)
+	}
+	if err := off.SetHabitCountsForStreak(maths, false); err != nil {
+		t.Errorf("streak: %v", err)
+	}
+	if h, err := off.GetHabit(maths); err != nil || h.CountsForStreak {
+		t.Errorf("%+v %v: want it out of the streak", h, err)
+	}
+}
+
+// B59 on generated cases: a window left in offline use adds, archives and saves
+// while another one moves the hours at random moments. It always lists its own
+// subjects under the numbers it knows them by, and in the end every session is
+// in the account once, on its subject.
+func TestB59Generated(t *testing.T) {
+	for seed := range uint64(100) {
+		r := rand.New(rand.NewPCG(seed, 30))
+		s, account, off, maths, art := moving(t)
+		ids, live := map[string]int{"maths": maths, "art": art}, []string{"art", "maths"}
+		var want []string
+		var did []string
+		listed(t, off)
+		for step := range 25 {
+			i := r.IntN(len(live) + 1)
+			name := ""
+			if i < len(live) {
+				name = live[i]
+			}
+			var err error
+			switch op := r.IntN(6); {
+			case op == 0:
+				did = append(did, "move")
+				move(t, account)
+			case op == 1 || name == "":
+				name = fmt.Sprintf("s%02d", step)
+				did = append(did, "add "+name)
+				ids[name], err = off.AddHabit(name, "#111")
+				live = append(live, name)
+				slices.Sort(live)
+			case op == 2:
+				did = append(did, "archive "+name)
+				err = off.ArchiveHabit(ids[name])
+				live = slices.Delete(live, i, i+1)
+			case op == 3:
+				did = append(did, "streak "+name)
+				err = off.SetHabitCountsForStreak(ids[name], r.IntN(2) == 0)
+			default:
+				did = append(did, "save "+name)
+				n := NewSession{HabitID: ids[name], ActualSeconds: 600, Start: onDay(0, 20*step)}
+				if op == 4 {
+					_, err = off.LogSession(n, false, nil, onDay(23, 0))
+				} else {
+					keep(t, off, n)
+				}
+				want = append(want, fmt.Sprintf("%s %s 600", name, n.Start.Format("15:04:05")))
+			}
+			var names []string
+			for _, n := range live {
+				names = append(names, fmt.Sprintf("%s %d", n, ids[n]))
+			}
+			if got := listed(t, off); err != nil || !slices.Equal(got, names) {
+				t.Fatalf("seed %d after %v: %v, listed %v, want %v", seed, did, err, got, names)
+			}
+		}
+		move(t, account)
+		if got := s.held(); !slices.Equal(got, want) {
+			t.Fatalf("seed %d after %v:\nthe account holds %v\nwant %v", seed, did, got, want)
+		}
+		seen := map[string]bool{}
+		s.locked(func() {
+			for _, h := range s.habits {
+				if seen[strings.ToLower(h.Name)] {
+					t.Fatalf("seed %d after %v: %q is twice in the account", seed, did, h.Name)
+				}
+				seen[strings.ToLower(h.Name)] = true
+			}
+		})
+	}
+}
+
+// B55 on generated cases: random offline files and accounts, moved through
+// requests that fail or lose their reply at random, over several tries, with
+// messages seen at random and sessions logged between tries in a window left in
+// offline use. In the end every session and to-do is there once, cut only to
+// what the account had.
+func TestB55Generated(t *testing.T) {
+	seed := uint64(time.Now().UnixNano())
+	t.Log("seed", seed)
+	r := rand.New(rand.NewPCG(seed, 0))
+	thrice := 0
+	defer func() {
+		t.Log("moves that took three tries or more:", thrice)
+		if !t.Failed() && thrice == 0 {
+			t.Error("no move took three tries")
+		}
+	}()
+	for round := range 600 {
+		s, account, off, maths, art := moving(t)
+		s.everyone = round%3 == 0
+		s.habits = append(s.habits, apiHabit{ID: 8, Name: "art"})
+		type made struct {
+			habit int
+			span  Span
+		}
+		// Sessions of another computer: they do not overlap each other.
+		var before []Span
+		for i := range r.IntN(5) {
+			before = append(before, Span{HabitID: 7 + r.IntN(2), Start: onDay(i*3, r.IntN(120)), Seconds: 1 + r.IntN(3600)})
+		}
+		var offline []made
+		for range 1 + r.IntN(8) {
+			habit := []int{maths, art}[r.IntN(2)]
+			span := Span{HabitID: map[int]int{maths: 7, art: 8}[habit], Start: onDay(r.IntN(12), r.IntN(60)).Add(time.Duration(r.IntN(60_000)) * time.Millisecond),
+				Seconds: 1 + r.IntN([]int{30, 3600, 4 * 3600}[r.IntN(3)])}
+			span.Start = span.Start.Truncate(time.Second)
+			if slices.ContainsFunc(offline, func(m made) bool { return m.span == span }) {
+				continue
+			}
+			offline = append(offline, made{habit, span})
+			stored(t, off, habit, span.Start.Add(time.Duration(r.IntN(1000))*time.Millisecond), span.Seconds)
+		}
+		for _, o := range before {
+			s.has(o.HabitID, o.Start, o.Seconds)
+		}
+		todos := r.IntN(3)
+		for i := range todos {
+			if _, err := off.AddTodo(fmt.Sprint("to-do ", i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		faults, seen := r.IntN(8), false
+		bad := rand.New(rand.NewPCG(seed, uint64(round)+1)) // for the server's side
+		s.failing(func(string) string {
+			if faults > 0 && bad.IntN(3) == 0 {
+				faults--
+				return []string{"500", "lost", "lost"}[bad.IntN(3)]
+			}
+			return ""
+		})
+		tries, later, sum := 0, 0, OfflineSummary{}
+		for HasOfflineData() {
+			var err error
+			if sum, err = account.UploadOffline(); err != nil && r.IntN(2) == 0 {
+				for _, n := range account.OverlapNotes() {
+					account.DropOverlapNotes(n.ID)
+					seen = true
+				}
+			}
+			if tries++; tries > 40 {
+				t.Fatalf("round %d: never moved: %v", round, err)
+			}
+			// Far from all the others, and half taken in the account: it is
+			// cut, so the next try has something new to note.
+			if err != nil && later < 2 && r.IntN(3) == 0 {
+				span := Span{HabitID: 8, Start: onDay(20+2*later, 0), Seconds: 3600}
+				taken := Span{HabitID: 7, Start: onDay(20+2*later, 30), Seconds: 3600}
+				stored(t, off, art, span.Start, span.Seconds)
+				s.has(taken.HabitID, taken.Start, taken.Seconds)
+				offline, before = append(offline, made{art, span}), append(before, taken)
+				later++
+			}
+		}
+		if tries > 2 {
+			thrice++
+		}
+		fail := func(format string, args ...any) {
+			t.Fatalf("round %d (everyone=%v, %d tries): %s\nbefore %+v\noffline %+v\naccount %v\nmessages %+v",
+				round, s.everyone, tries, fmt.Sprintf(format, args...), before, offline, s.held(), account.OverlapNotes())
+		}
+		var rows []Span
+		stored := 0
+		s.locked(func() {
+			stored = len(s.todos)
+			for _, se := range s.sessions {
+				rows = append(rows, Span{HabitID: se.HabitID, Start: se.StartTime, Seconds: se.ActualSeconds})
+			}
+		})
+		if stored != todos {
+			fail("%d to-dos, want %d", stored, todos)
+		}
+		if !s.everyone {
+			want := slices.Clone(before)
+			there := 0
+			for _, m := range offline {
+				pieces, clashes := Cut(m.span, before)
+				if clashes != nil {
+					if len(pieces) > 0 {
+						there++
+					}
+					if !seen && !slices.ContainsFunc(account.OverlapNotes(), func(n common.Overlap) bool { return n.Start.Equal(m.span.Start) }) {
+						fail("no message about %+v", m.span)
+					}
+				} else {
+					there++
+				}
+				want = append(want, pieces...)
+			}
+			key := func(spans []Span) []string {
+				var out []string
+				for _, p := range spans {
+					out = append(out, fmt.Sprint(p.HabitID, p.Start.Unix(), p.Seconds))
+				}
+				slices.Sort(out)
+				return out
+			}
+			if !slices.Equal(key(rows), key(want)) {
+				fail("holds %v, want %v", key(rows), key(want))
+			}
+			if sum.Sessions != there {
+				fail("the text counts %d sessions, want %d", sum.Sessions, there)
+			}
+			// A session with nothing free is cut again at a later try, and
+			// may then be told of what was saved meanwhile.
+			for _, n := range account.OverlapNotes() {
+				for _, o := range n.Others {
+					if n.Saved == 0 {
+						break
+					}
+					if !slices.ContainsFunc(before, func(b Span) bool { return b.Start.Equal(o.Start) && b.Seconds == o.Seconds }) {
+						fail("a message names a session of the file: %+v", n)
+					}
+				}
+			}
+			continue
+		}
+		for i, a := range rows {
+			if a.Seconds > longestSpan {
+				fail("a session of %d s", a.Seconds)
+			}
+			for _, b := range rows[i+1:] {
+				if Overlaps(a, b) {
+					fail("%+v overlaps %+v", a, b)
+				}
+			}
+		}
+		// Every offline second is in the account, but for rests under 10 s.
+		for _, m := range offline {
+			taken := slices.Clone(rows)
+			slices.SortFunc(taken, func(a, b Span) int { return a.Start.Compare(b.Start) })
+			free := m.span.Start
+			for _, o := range append(taken, Span{Start: m.span.End()}) {
+				to := o.Start
+				if to.After(m.span.End()) {
+					to = m.span.End()
+				}
+				if to.Sub(free) >= shortPiece*time.Second {
+					fail("%v of %+v is nowhere, from %v", to.Sub(free), m.span, free)
+				}
+				if o.End().After(free) {
+					free = o.End()
+				}
+			}
+		}
 	}
 }
