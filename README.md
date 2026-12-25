@@ -146,7 +146,7 @@ Past days are read-only.
 | `↑` / `↓` (`k` / `j`) | Choose a person (the line under the board sums them up) |
 | `Enter` | Open their profile |
 | `p` | Open your own profile |
-| `←` / `→` | This week / all time (side by side in a wide window: which one `↑`/`↓` follows) |
+| `←` / `→` | This week / all time |
 | `r` | Refresh (it also refreshes every 20 seconds) |
 
 A green dot marks who is studying now. Bars compare each person with the leader.

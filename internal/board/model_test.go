@@ -1,11 +1,11 @@
 package board
 
 import (
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math/rand"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,7 +18,9 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+// fakeClient is a server without board_page, unless pages is set.
 type fakeClient struct {
+	pages    map[string]api.BoardPage
 	members  []api.BoardMember
 	profiles map[string]api.UserProfile
 	err      error
@@ -28,6 +30,14 @@ type fakeClient struct {
 }
 
 func (f *fakeClient) Offline() bool { return f.offline }
+func (f *fakeClient) BoardPage(period string) (api.BoardPage, error) {
+	if f.pages == nil {
+		return api.BoardPage{}, api.ErrNoBoardPage
+	}
+	pg := f.pages[period]
+	pg.Rows = slices.Clone(pg.Rows)
+	return pg, f.err
+}
 func (f *fakeClient) Board() ([]api.BoardMember, error) {
 	f.reads++
 	return f.members, f.err
@@ -119,11 +129,11 @@ func everyone() *fakeClient {
 	}
 }
 
-func TestBoardShowsTwoLeaderboardsAndWhoIsStudying(t *testing.T) {
+func TestBoardShowsThisWeekAndWhoIsStudying(t *testing.T) {
 	m := loaded(everyone())
 	v := m.View()
-	for _, s := range []string{"Everyone", "2 people", "This week", "All time", "Mei", "Alex (you)",
-		"studying now", "Mei 1h 20m", "enter profile"} {
+	for _, s := range []string{"Everyone", "2 people this week", "Mei", "Alex (you)",
+		"studying now", "Mei 1h 20m", "enter profile", "←/→ all time"} {
 		if !strings.Contains(v, s) {
 			t.Errorf("board lacks %q:\n%s", s, v)
 		}
@@ -136,20 +146,18 @@ func TestBoardShowsTwoLeaderboardsAndWhoIsStudying(t *testing.T) {
 	}
 }
 
-func TestNarrowBoardSwitchesBetweenLeaderboards(t *testing.T) {
+func TestBoardSwitchesBetweenLeaderboards(t *testing.T) {
 	m := loaded(everyone())
 	m.width = 42
-	v := m.View()
-	if !strings.Contains(v, "▾ This week") || strings.Count(v, "hours") != 1 {
-		t.Fatalf("narrow: want one leaderboard, this week:\n%s", v)
-	}
 	// This week: Mei (3h and 1h20m running) ranks above Alex (2h).
-	if strings.Index(v, "Mei") > strings.Index(v, "Alex") {
+	v := m.View()
+	if !strings.Contains(v, "people this week") || strings.Index(v, "Mei") > strings.Index(v, "Alex") {
 		t.Errorf("week: Mei should rank first:\n%s", v)
 	}
-	m, _ = m.Update(key("right"))
+	m, cmd := m.Update(key("right"))
+	m = run(m, cmd)
 	v = m.View()
-	if !strings.Contains(v, "▾ All time") || strings.Index(v, "Alex") > strings.Index(v, "Mei") {
+	if !strings.Contains(v, "people all time") || strings.Index(v, "Alex") > strings.Index(v, "Mei") {
 		t.Errorf("all time: Alex (300h) should rank first:\n%s", v)
 	}
 }
@@ -197,7 +205,7 @@ func TestSelectionStartsOnYouAndOpensProfiles(t *testing.T) {
 		t.Errorf("right: selected %q, want Alex:\n%s", m.selected, m.View())
 	}
 	m, _ = m.Update(key("esc"))
-	if m.ProfileOpen() || !strings.Contains(m.View(), "All time") {
+	if m.ProfileOpen() || !strings.Contains(m.View(), "enter profile") {
 		t.Errorf("esc did not return to the board:\n%s", m.View())
 	}
 	m, cmd = m.Update(key("p"))
@@ -286,17 +294,8 @@ func TestOfflineOffersSignIn(t *testing.T) {
 	}
 }
 
-func TestBoardsKeepTheirPlacesAndLeavingClosesTheProfile(t *testing.T) {
+func TestLeavingTheTabClosesTheProfile(t *testing.T) {
 	m := loaded(everyone())
-	v := m.View()
-	if strings.Index(v, "This week") > strings.Index(v, "All time") {
-		t.Fatalf("this week should be left:\n%s", v)
-	}
-	m, _ = m.Update(key("right"))
-	v = m.View()
-	if strings.Index(v, "This week") > strings.Index(v, "All time") || !strings.Contains(v, "▾ All time") {
-		t.Errorf("after right: this week still left, all time in focus:\n%s", v)
-	}
 	m, cmd := m.Update(key("enter"))
 	m = run(m, cmd)
 	m.SetActive(false)
@@ -353,112 +352,61 @@ func ranked(n int) *fakeClient {
 	return f
 }
 
-// b16Sizes are terminal sizes; the app gives the board 6 less each way. The
-// last one is narrow enough for a single table with the "studying" column.
+// b16Sizes are terminal sizes; the app gives the board 6 less each way.
 var b16Sizes = [][2]int{{80, 24}, {90, 30}, {100, 30}, {158, 47}, {48, 20}}
 
 // b16Screens draws the board at a terminal size with the selection at the
-// top, in the middle and at the bottom, on both leaderboards.
+// top, in the middle and at the bottom of the rows, on both leaderboards.
 func b16Screens(n int, size [2]int) []string {
 	m := loaded(ranked(n))
 	m.width, m.height = size[0]-6, size[1]-6
 	var out []string
 	for _, p := range []Period{Week, AllTime} {
-		for _, i := range []int{0, n / 2, n - 1} {
-			m.period, m.selected = p, m.members[i].UserID
+		m.period = p
+		rows := m.rows()
+		for _, i := range []int{0, len(rows) / 2, len(rows) - 1} {
+			m.selected = rows[i].UserID
 			out = append(out, ansi.Strip(m.View()))
 		}
 	}
 	return out
 }
 
-// Below 100 people the board is to the character what it was before the rank
-// column could grow: these are hashes of the screens drawn by def7b71.
-func TestB16BoardBelow100PeopleIsUnchanged(t *testing.T) {
-	want := map[string]string{
-		"9 people at 80x24":   "c2d46fed012e579b023a500411ab4a930fc5929e1c9fe7483e35f2876a3c8ac0",
-		"9 people at 90x30":   "4b4ddf11d39439348bf561c852e4e9a2e67c02164148ea86ad86e4c5f8daca2d",
-		"9 people at 100x30":  "24ee69e26f0f9491849f020554cbc7f8f36d4cb4874f80c37728dc616c31ce15",
-		"9 people at 158x47":  "836dd5b2dfd521a770dc2d2ba18021a468fd293d255bda250a1b3e029ef3c7b5",
-		"9 people at 48x20":   "d55c8cd909fabc3d527087904a1daa978306cfc406749294fb4b8d3272bb51dc",
-		"99 people at 80x24":  "8bc961929855d4e345af3c73b7990c2ce6ae1e8679a910fcce332528898351c0",
-		"99 people at 90x30":  "233f1bc37bedc76849216493ddf3eebf7c180647b1c096e90461aad63e31e022",
-		"99 people at 100x30": "6d310600af245f1b1f6bb4a008386bd75dcdcce72bd707a44bd5d976e6376bb5",
-		"99 people at 158x47": "adca078dc3936dd1ebd4fd97997992981102074b8d4784ab08c44aa273606812",
-		"99 people at 48x20":  "88f83d9ed6433d4b99d489ff6e0f64ed27297361692f68882847eb7fd7d8bb2e",
-	}
-	for _, n := range []int{9, 99} {
-		for _, size := range b16Sizes {
-			name := fmt.Sprintf("%d people at %dx%d", n, size[0], size[1])
-			screens := strings.Join(b16Screens(n, size), "\n\x00\n")
-			if got := fmt.Sprintf("%x", sha256.Sum256([]byte(screens))); got != want[name] {
-				t.Errorf("%q: %q, // changed; first screen:\n%s", name, got, b16Screens(n, size)[0])
-			}
-		}
-	}
-}
-
 var rankCell = regexp.MustCompile(`(\d+)\. [▸ ][● ] `)
 
-// Every row shows its whole hours, in one column a table, at any rank.
+// Every row shows its hours, in one column, at any rank.
 func TestB16RanksLeaveHoursReadable(t *testing.T) {
 	for _, n := range []int{9, 99, 100, 300, 9999} {
 		for _, size := range b16Sizes {
-			rows := BuildRows(ranked(n).members, Week, now)
-			tables := 2
-			if size[0] < 60 {
-				tables = 1
-			}
+			byRank := BuildRows(ranked(n).members, Week, now)
 			for _, screen := range b16Screens(n, size) {
 				at := fmt.Sprintf("%d people at %dx%d", n, size[0], size[1])
-				var ends [2]map[int]bool
-				ends[0], ends[1] = map[int]bool{}, map[int]bool{}
-				seen, bad := 0, ""
+				ends := map[int]bool{}
 				for _, line := range strings.Split(screen, "\n") {
-					cells := rankCell.FindAllStringSubmatchIndex(line, -1)
-					if len(cells) == 0 {
+					c := rankCell.FindStringSubmatchIndex(line)
+					if c == nil {
 						continue
 					}
-					if len(cells) != tables {
-						bad = line
-						break
+					rank, _ := strconv.Atoi(line[c[2]:c[3]])
+					r := byRank[rank-1]
+					hours := regexp.MustCompile(`\s` + regexp.QuoteMeta(FormatHours(r.Week)) + `(\s|$)`)
+					loc := hours.FindStringIndex(line[c[1]:])
+					if !strings.HasPrefix(line[c[1]:], r.Name) || loc == nil {
+						t.Fatalf("%s: a row lacks its hours: %q", at, line)
 					}
-					for k, c := range cells {
-						end := len(line)
-						if k+1 < len(cells) {
-							end = cells[k+1][0]
-						}
-						rank, _ := strconv.Atoi(line[c[2]:c[3]])
-						r := rows[rank-1]
-						hours := regexp.MustCompile(`\s` + regexp.QuoteMeta(FormatHours(r.Week)) + `(\s|$)`)
-						loc := hours.FindStringIndex(line[c[1]:end])
-						if !strings.HasPrefix(line[c[1]:end], r.Name) || loc == nil {
-							bad = line
-							continue
-						}
-						upTo := strings.TrimRight(line[:c[1]+loc[1]], " ")
-						ends[k][lipgloss.Width(upTo)] = true
-						seen++
-					}
+					ends[lipgloss.Width(strings.TrimRight(line[:c[1]+loc[1]], " "))] = true
 				}
-				switch {
-				case bad != "":
-					t.Errorf("%s: a row lacks its hours: %q", at, bad)
-				case seen == 0 || strings.Count(screen, "hours") != tables:
-					t.Errorf("%s: %d rows, or a heading is cut:\n%s", at, seen, screen)
-				case len(ends[0]) != 1 || (tables == 2 && len(ends[1]) != 1):
-					t.Errorf("%s: hours do not end in one column: %v", at, ends)
-				default:
-					continue
+				if len(ends) != 1 {
+					t.Fatalf("%s: hours do not end in one column: %v\n%s", at, ends, screen)
 				}
-				break
 			}
 		}
 	}
 }
 
 // The rule over many boards: a table no narrower than its smallest layout
-// never gets wider than its room, and every line of it is equally wide.
+// never gets wider than its room or taller than its lines, every line of it
+// is equally wide, and you and the selected person are in it.
 func TestB16TablesFitTheirRoom(t *testing.T) {
 	rng := rand.New(rand.NewSource(16))
 	for i := 0; i < 2000; i++ {
@@ -466,23 +414,28 @@ func TestB16TablesFitTheirRoom(t *testing.T) {
 		if i%100 == 0 {
 			n = 9000 + rng.Intn(1000) // up to rank 9999
 		}
-		w, maxLines, single := 34+rng.Intn(180), 4+rng.Intn(40), rng.Intn(2) == 0
-		rows := BuildRows(ranked(n).members, Week, now)
-		sel := rows[rng.Intn(n)].UserID
-		table := ansi.Strip(renderTable(rows, Week, true, sel, w, maxLines, single))
-		for _, line := range strings.Split(table, "\n") {
-			got := lipgloss.Width(line)
-			if got > w || got != lipgloss.Width(strings.Split(table, "\n")[0]) {
-				t.Fatalf("case %d: %d people, width %d, single %v: line of %d:\n%s", i, n, w, single, got, table)
+		w, maxLines := 34+rng.Intn(180), 4+rng.Intn(40)
+		page := pageOf(ranked(n).members, Week, now)
+		sel := page.Rows[rng.Intn(len(page.Rows))]
+		lines := strings.Split(ansi.Strip(table(page, sel.UserID, w, maxLines)), "\n")
+		// The first one's note and a narrow window's note come on top.
+		if len(lines) > maxLines+1 {
+			t.Fatalf("case %d: %d people, %d lines for %d:\n%s", i, n, len(lines), maxLines, strings.Join(lines, "\n"))
+		}
+		seen := map[int]bool{}
+		for _, line := range lines {
+			if got := lipgloss.Width(line); got > w || got != lipgloss.Width(lines[0]) {
+				t.Fatalf("case %d: %d people, width %d: line of %d:\n%s", i, n, w, got, strings.Join(lines, "\n"))
 			}
-			c := rankCell.FindStringSubmatch(line)
-			if c == nil {
-				continue
+			if c := rankCell.FindStringSubmatch(line); c != nil {
+				rank, _ := strconv.Atoi(c[1])
+				seen[rank] = true
 			}
-			rank, _ := strconv.Atoi(c[1])
-			if !strings.Contains(line+" ", " "+FormatHours(rows[rank-1].Week)+" ") {
-				t.Fatalf("case %d: %d people, width %d: rank %d lacks its hours: %q", i, n, w, rank, line)
-			}
+		}
+		mine := n/2 + 1
+		if !seen[mine] || !seen[sel.Rank] {
+			t.Fatalf("case %d: %d people, %d lines: rank %d (yours) or %d (selected) is not in view:\n%s",
+				i, n, maxLines, mine, sel.Rank, strings.Join(lines, "\n"))
 		}
 	}
 }

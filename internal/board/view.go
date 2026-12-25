@@ -2,9 +2,12 @@ package board
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/profile"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/theme"
@@ -35,10 +38,10 @@ func (m Model) View() string {
 	switch {
 	case m.offline:
 		body = m.viewOffline(w)
-	case !m.loaded && m.loadErr != "":
+	case m.page() == nil && m.loadErr != "":
 		body = strings.Join(flow(wordsStyled("Could not load the board: "+m.loadErr, errStyle), " ", w), "\n") +
 			"\n\n" + help("r", "try again")
-	case !m.loaded:
+	case m.page() == nil:
 		body = muted.Render("Loading board...")
 	case m.open:
 		out, _ := m.renderProfile()
@@ -92,10 +95,8 @@ func (m Model) renderProfile() (string, int) {
 }
 
 func (m Model) selectedName() string {
-	for _, mb := range m.members {
-		if mb.UserID == m.selected {
-			return CleanName(mb.DisplayName)
-		}
+	if i := indexOf(m.rows(), m.selected); i >= 0 {
+		return m.rows()[i].DisplayName
 	}
 	return "this person"
 }
@@ -164,31 +165,76 @@ func (m Model) viewOffline(w int) string {
 	return lipgloss.NewStyle().Align(lipgloss.Center).Render(strings.Join(lines, "\n"))
 }
 
+// headline says who is on the leaderboard, and above fullList people where
+// you are on it.
+func headline(pg api.BoardPage, p Period) []string {
+	when, mine := strings.ToLower(p.String()), 0
+	for _, r := range pg.Rows {
+		if r.IsMe {
+			mine = r.Rank
+		}
+	}
+	switch {
+	case pg.People > fullList && mine > 0:
+		out := []string{fmt.Sprintf("you are %s of %s %s", ordinal(mine), count(pg.People), when)}
+		if pg.AheadPercent > 0 {
+			out = append(out, fmt.Sprintf("ahead of %d%%", pg.AheadPercent))
+		}
+		return out
+	case pg.People > 1 || (pg.People == 1 && mine == 0):
+		return []string{fmt.Sprintf("%s %s %s", count(pg.People), plural(pg.People, "person", "people"), when)}
+	}
+	return []string{when}
+}
+
+// notes are what the board says to you: beside your row, or on a line
+// under the table.
+func notes(pg api.BoardPage, p Period) (beside, under string) {
+	for _, r := range pg.Rows {
+		switch {
+		case !r.IsMe:
+		case r.Rank == 0:
+			return "log a session to join", ""
+		case pg.People == 1 && p == Week:
+			return "", "You are the first one this week."
+		case pg.People == 1:
+			return "", "You are the first one."
+		case pg.ToNextMinutes > 0:
+			// The rank above may be among the rows that are not shown.
+			to := " to move up"
+			for _, o := range pg.Rows {
+				if o.Rank > 0 && o.Minutes == r.Minutes+pg.ToNextMinutes {
+					to = fmt.Sprintf(" to #%d", o.Rank)
+				}
+			}
+			return formatGap(pg.ToNextMinutes) + to, ""
+		}
+	}
+	return "", ""
+}
+
 func (m Model) viewBoard(w int) string {
-	top := flow([]string{titleStyle.Render("Everyone"),
-		muted.Render(fmt.Sprintf("%d %s", len(m.members), plural(len(m.members), "person", "people")))}, muted.Render("  ·  "), w)
+	pg := *m.page()
+	title := []string{titleStyle.Render("Everyone")}
+	for _, s := range headline(pg, m.period) {
+		title = append(title, muted.Render(s))
+	}
+	top := flow(title, muted.Render("  ·  "), w)
 	if m.notice != "" {
 		top = append(append(top, ""), flow(wordsStyled(m.notice, noticeStyle), " ", w)...)
 	}
 	top = append(top, "")
 
-	focus := BuildRows(m.members, m.period, m.now())
-	other := BuildRows(m.members, m.period.Other(), m.now())
-	both := planBoth(focus, w)
+	beside, note := notes(pg, m.period)
+	l := planLayout(pg.Rows, w, beside)
+	if beside != "" && !l.beside {
+		note = beside
+	}
 
-	var live []string
-	if both {
-		// A single table has its own "studying" column.
-		live = m.liveLine(focus, w)
-	}
-	preview := m.previewLine(focus, w)
-	keys := []string{help("↑/↓", "choose"), help("enter", "profile")}
-	if both {
-		keys = append(keys, help("←/→", "switch board"))
-	} else {
-		keys = append(keys, help("←/→", strings.ToLower(m.period.Other().String())))
-	}
-	keys = append(keys, help("p", "you"), help("r", "refresh"))
+	live := m.liveLine(pg.Rows, w)
+	preview := m.previewLine(pg.Rows, w)
+	keys := []string{help("↑/↓", "choose"), help("enter", "profile"),
+		help("←/→", strings.ToLower(m.period.Other().String())), help("p", "you"), help("r", "refresh")}
 	tail := []string{"", fitKeys(keys, w)}
 	if m.loadErr != "" {
 		tail = append(tail, flow(wordsStyled("Could not refresh: "+m.loadErr, errStyle), " ", w)...)
@@ -204,8 +250,14 @@ func (m Model) viewBoard(w int) string {
 		}
 		return append(append(u, live...), preview...)
 	}
-	used := func() int { return len(top) + len(under()) + len(tail) }
-	for need := len(focus) + 1; m.height-used() < need; {
+	used := func() int {
+		n := len(top) + len(under()) + len(tail)
+		if note != "" {
+			n++
+		}
+		return n
+	}
+	for need := len(lay(pg.Rows, pg.People, nil)); m.height-used() < need; {
 		var ok bool
 		if top, ok = dropBlank(top); ok {
 			continue
@@ -227,49 +279,30 @@ func (m Model) viewBoard(w int) string {
 		}
 		break
 	}
-	maxLines := m.height - used()
 
-	var table string
-	if both {
-		gap := 4
-		tw := (w - gap) / 2
-		// This week stays left and all time right; the focus moves.
-		week, all := focus, other
-		if m.period == AllTime {
-			week, all = other, focus
-		}
-		left := renderTable(week, Week, m.period == Week, m.selected, tw, maxLines, false)
-		right := renderTable(all, AllTime, m.period == AllTime, m.selected, tw, maxLines, false)
-		table = lipgloss.JoinHorizontal(lipgloss.Top, left, strings.Repeat(" ", gap), right)
-	} else {
-		table = renderTable(focus, m.period, true, m.selected, w, maxLines, true)
-	}
-
-	parts := append(top, table)
+	parts := append(top, renderTable(pg, l, m.selected, m.height-used(), beside, note))
 	parts = append(parts, under()...)
 	parts = append(parts, tail...)
 	return lipgloss.NewStyle().Align(lipgloss.Center).Render(strings.Join(parts, "\n"))
 }
 
-// liveLine lists who is studying now, longest first, on one line.
-func (m Model) liveLine(rows []Row, w int) []string {
-	var studying []Row
+// liveLine lists who of the rows is studying now, longest first, on one line.
+func (m Model) liveLine(rows []api.BoardRow, w int) []string {
+	var studying []api.BoardRow
 	for _, r := range rows {
-		if r.Studying {
+		if r.StudyingSince != nil {
 			studying = append(studying, r)
 		}
 	}
 	if len(studying) == 0 {
 		return nil
 	}
-	for i := 1; i < len(studying); i++ {
-		for j := i; j > 0 && studying[j].For > studying[j-1].For; j-- {
-			studying[j], studying[j-1] = studying[j-1], studying[j]
-		}
-	}
+	slices.SortStableFunc(studying, func(a, b api.BoardRow) int { return a.StudyingSince.Compare(*b.StudyingSince) })
 	line := liveStyle.Render("● studying now")
 	for i, r := range studying {
-		item := friendStyle.Render(truncate(r.Name, 16)) + " " + liveStyle.Render(FormatFor(r.For))
+		r.IsMe = false
+		running := max(0, m.now().Sub(*r.StudyingSince))
+		item := friendStyle.Render(fitName(r, 16)) + " " + liveStyle.Render(FormatFor(running))
 		sep := "  "
 		if i > 0 {
 			sep = muted.Render(" · ")
@@ -285,25 +318,19 @@ func (m Model) liveLine(rows []Row, w int) []string {
 	return []string{line}
 }
 
-// previewLine sums up the highlighted person: level, hours, and, once their
-// profile has been read, streak and main subject.
-func (m Model) previewLine(rows []Row, w int) []string {
+// previewLine sums up the highlighted person, once their profile has been
+// read: level, hours, streak and main subject.
+func (m Model) previewLine(rows []api.BoardRow, w int) []string {
 	i := indexOf(rows, m.selected)
 	if i < 0 {
 		return nil
 	}
 	r := rows[i]
-	lvl := profile.LevelFor(r.Total)
-	name := r.Name
-	if r.IsMe {
-		name += " (you)"
-	}
-	pieces := []string{
-		common.AccentStyle.Render("▸ ") + friendStyle.Bold(true).Render(truncate(name, 22)),
-		levelStyle.Render(fmt.Sprintf("Lv %d %s", lvl.N, lvl.Title)),
-		muted.Render(FormatHours(r.Total) + " total"),
-	}
+	pieces := []string{common.AccentStyle.Render("▸ ") + friendStyle.Bold(true).Render(fitName(r, 30))}
 	if c := m.profiles[r.UserID]; c != nil && c.ok {
+		lvl := profile.LevelFor(c.profile.TotalHours)
+		pieces = append(pieces, levelStyle.Render(fmt.Sprintf("Lv %d %s", lvl.N, lvl.Title)),
+			muted.Render(FormatHours(c.profile.TotalHours)+" total"))
 		if c.profile.CurrentStreak > 0 {
 			pieces = append(pieces, fireStyle.Render(fmt.Sprintf("%dd streak", c.profile.CurrentStreak)))
 		}
@@ -342,23 +369,24 @@ func plural(n int, one, many string) string {
 	return many
 }
 
-// layout is how wide each part of a table is.
+// layout is how wide each part of the table is.
 type layout struct {
 	rankW       int // as wide as the highest rank and its point
 	nameW, barW int
-	live        bool // a "studying 1h 20m" column, only in a single table
-	liveLong    bool
+	beside      bool // the note about your row fits beside it
 }
 
 const (
 	minRankW = 3 // "10."
 	markW    = 3 // "▸● ": the cursor, then the studying dot
 	hoursW   = 7 // "1363h", "12.5h"
+	maxNameW = 40
 	maxBarW  = 40
+	noteGap  = 3 // between the hours and the note
 )
 
 // rankWidth is how wide the rank column has to be for rows.
-func rankWidth(rows []Row) int {
+func rankWidth(rows []api.BoardRow) int {
 	top := 0
 	for _, r := range rows {
 		top = max(top, r.Rank)
@@ -371,27 +399,21 @@ func (l layout) width() int {
 	if l.barW > 0 {
 		w += l.barW + 1
 	}
-	switch {
-	case l.live && l.liveLong:
-		w += 2 + len("studying 10h 59m")
-	case l.live:
-		w += 2 + len("10h 59m")
-	}
 	return w
 }
 
-// planLayout fits a table in w: names up to 22 wide, then a bar into the
-// spare room. Short of room the bar goes, names shorten, and "studying"
-// shortens to the time alone.
-func planLayout(rows []Row, w int, single bool) layout {
-	nameW, live := 4, false
+// planLayout fits the table in w: names whole, then a bar into the spare
+// room. Short of room the bar goes and names shorten. The note goes beside
+// your row when whole names leave room for it.
+func planLayout(rows []api.BoardRow, w int, note string) layout {
+	nameW := 4
 	for _, r := range rows {
-		nameW = max(nameW, lipgloss.Width(displayName(r)))
-		live = live || r.Studying
+		nameW = max(nameW, lipgloss.Width(fitName(r, 1000)))
 	}
-	l := layout{rankW: rankWidth(rows), nameW: min(nameW, 22), live: single && live, liveLong: true}
-	if l.width() > w && l.live {
-		l.liveLong = false
+	l := layout{rankW: rankWidth(rows), nameW: min(nameW, maxNameW)}
+	if note != "" && l.width()+noteGap+lipgloss.Width(note) <= w {
+		l.beside = true
+		w -= noteGap + lipgloss.Width(note)
 	}
 	if over := l.width() - w; over > 0 {
 		l.nameW = max(6, l.nameW-over)
@@ -406,13 +428,56 @@ func planLayout(rows []Row, w int, single bool) layout {
 	return l
 }
 
-// planBoth reports whether the two leaderboards fit side by side, each with
-// names of 10 and a bar of 8.
-func planBoth(rows []Row, w int) bool {
-	// Measured with the narrowest rank column: a longer board shortens its
-	// bars and names, and keeps both tables.
-	need := layout{rankW: minRankW, nameW: 10, barW: 8}.width()
-	return (w-4)/2 >= need && len(rows) > 0
+// gapLine stands in the table for the people who are left out.
+const gapLine = -1
+
+// lay is the table's lines: indexes into rows, without the hidden ones, with
+// a gapLine wherever positions jump.
+func lay(rows []api.BoardRow, people int, hidden map[int]bool) []int {
+	var out []int
+	last := 0
+	for i, r := range rows {
+		if hidden[i] {
+			continue
+		}
+		// You, unranked, follow the last person when nobody is left out.
+		follows := r.Position == last+1 || (r.Position == 0 && last == people)
+		if len(out) > 0 && !follows {
+			out = append(out, gapLine)
+		}
+		out = append(out, i)
+		last = r.Position
+	}
+	return out
+}
+
+// shorten leaves out the lowest of the top 10, as few as it takes to fit
+// maxLines, keeping the first, you, your neighbours and the selected person;
+// nil when that cannot be done.
+func shorten(rows []api.BoardRow, people, sel, maxLines int) []int {
+	if people <= fullList {
+		return nil // the full list scrolls
+	}
+	mine := 0
+	for _, r := range rows {
+		if r.IsMe {
+			mine = r.Position
+		}
+	}
+	hidden := map[int]bool{}
+	for i := min(topRows, len(rows)) - 1; i > 0; i-- {
+		if r := rows[i]; r.Position > topRows || near(r.Position, mine) {
+			continue
+		}
+		hidden[i] = true
+		if lines := lay(rows, people, hidden); len(lines) <= maxLines {
+			if hidden[sel] {
+				return nil
+			}
+			return lines
+		}
+	}
+	return nil
 }
 
 func pad(s string, n int, right bool) string {
@@ -423,9 +488,9 @@ func pad(s string, n int, right bool) string {
 	return s + strings.Repeat(" ", gap)
 }
 
-// window picks which rows show in maxLines lines (heading included),
-// keeping the selected row in view. above and below are how many rows are
-// left out on each side (each takes a line saying so).
+// window picks which of n lines show in maxLines lines (a heading
+// included), keeping the selected one in view. above and below are how many
+// are left out on each side (each side takes a line saying so).
 func window(n, sel, maxLines int) (start, end, above, below int) {
 	if maxLines <= 0 || n+1 <= maxLines {
 		return 0, n, 0, 0
@@ -449,68 +514,90 @@ func window(n, sel, maxLines int) (start, end, above, below int) {
 	}
 }
 
-// renderTable draws one leaderboard in at most w columns and maxLines
-// lines: a heading, then rank, name, bar and hours. The selected person is
-// highlighted, with a marker when this board has the focus.
-func renderTable(rows []Row, p Period, focused bool, selected string, w, maxLines int, single bool) string {
+// renderTable draws a leaderboard in at most maxLines lines (all of it when
+// maxLines is 0): rank, name, bar and hours. The selected person is
+// highlighted. beside goes after your row when it fits there; under goes
+// below the table.
+func renderTable(pg api.BoardPage, l layout, selected string, maxLines int, beside, under string) string {
+	rows := pg.Rows
 	if len(rows) == 0 {
 		return muted.Render("Nobody here yet.")
 	}
-	l := planLayout(rows, w, single)
-	maxH := 0.0
-	for _, r := range rows {
-		maxH = max(maxH, r.Hours(p))
-	}
-
-	var head string
-	if focused {
-		head = common.AccentStyle.Bold(true).Render("▾ " + p.String())
-	} else {
-		head = headStyle.Render("  " + p.String())
-	}
-	head = pad(head, l.width()-hoursW-liveExtra(l), false) + headStyle.Render(pad("hours", hoursW, true))
-	if l.live && !l.liveLong {
-		head += headStyle.Render("  now") // the times alone need a heading
-	}
-	lines := []string{head}
-
-	sel := indexOf(rows, selected)
-	me := -1
+	maxMin := 0
+	sel, me := max(0, indexOf(rows, selected)), -1
 	for i, r := range rows {
+		maxMin = max(maxMin, r.Minutes)
 		if r.IsMe {
 			me = i
 		}
 	}
-	start, end, above, below := window(len(rows), max(0, sel), maxLines)
-	// Your own row stays in view: it takes a line of its own, at its side.
-	pinned := me >= 0 && (me < start || me >= end) && maxLines > 3
-	if pinned {
-		start, end, above, below = window(len(rows), max(0, sel), maxLines-1)
-		if me >= start && me < end {
-			pinned = false
+	if !l.beside {
+		beside = ""
+	}
+	width := l.width()
+	if beside != "" {
+		width += noteGap + lipgloss.Width(beside)
+	}
+	row := func(i int) string {
+		note := ""
+		if i == me {
+			note = beside
+		}
+		return renderRow(rows[i], l, maxMin, i == sel, note)
+	}
+	gap := trackStyle.Render("  " + strings.Repeat("┄", max(0, l.width()-2)))
+
+	all := lay(rows, pg.People, nil)
+	start, end := 0, len(all)
+	var pinned bool // your row, on a line of its own at its side
+	if maxLines > 0 && len(all) > maxLines {
+		if short := shorten(rows, pg.People, sel, maxLines); short != nil {
+			all, end = short, len(short)
+		} else {
+			selAt, meAt := slices.Index(all, sel), slices.Index(all, me)
+			start, end, _, _ = window(len(all), selAt, maxLines+1)
+			// Your own row stays in view.
+			if meAt >= 0 && (meAt < start || meAt >= end) && maxLines > 2 {
+				start, end, _, _ = window(len(all), selAt, maxLines)
+				pinned = meAt < start || meAt >= end
+			}
 		}
 	}
-	if pinned && me < start {
-		lines = append(lines, renderRow(rows[me], p, l, maxH, me == sel, focused))
-		above--
+	// more says how many people are left out above or below.
+	more := func(arrow string, lines []int) []string {
+		n := 0
+		for _, i := range lines {
+			if i != gapLine && !(pinned && i == me) {
+				n++
+			}
+		}
+		if n == 0 {
+			return nil
+		}
+		return []string{muted.Render(fmt.Sprintf("%*s%s %d more", l.rankW+1, "", arrow, n))}
 	}
-	if above > 0 {
-		lines = append(lines, muted.Render(fmt.Sprintf("%*s↑ %d more", l.rankW+1, "", above)))
+	var lines []string
+	if pinned && me < all[start] {
+		lines = append(lines, row(me))
 	}
-	for i := start; i < end; i++ {
-		lines = append(lines, renderRow(rows[i], p, l, maxH, i == sel, focused))
+	lines = append(lines, more("↑", all[:start])...)
+	for _, i := range all[start:end] {
+		if i == gapLine {
+			lines = append(lines, gap)
+		} else {
+			lines = append(lines, row(i))
+		}
 	}
-	if pinned && me >= end {
-		below--
+	lines = append(lines, more("↓", all[end:])...)
+	if pinned && me > sel {
+		lines = append(lines, row(me))
 	}
-	if below > 0 {
-		lines = append(lines, muted.Render(fmt.Sprintf("%*s↓ %d more", l.rankW+1, "", below)))
-	}
-	if pinned && me >= end {
-		lines = append(lines, renderRow(rows[me], p, l, maxH, me == sel, focused))
+	if under != "" {
+		// Under the names, further left when there is no room for that.
+		indent := max(0, min(l.rankW+1+markW, width-lipgloss.Width(under)))
+		lines = append(lines, strings.Repeat(" ", indent)+muted.Render(under))
 	}
 	// One width for every line so the centred block keeps its columns.
-	width := l.width()
 	for _, ln := range lines {
 		width = max(width, lipgloss.Width(ln))
 	}
@@ -520,12 +607,8 @@ func renderTable(rows []Row, p Period, focused bool, selected string, w, maxLine
 	return strings.Join(lines, "\n")
 }
 
-func liveExtra(l layout) int {
-	return l.width() - layout{rankW: l.rankW, nameW: l.nameW, barW: l.barW}.width()
-}
-
 // renderRow draws one person. The selected row has a lighter background.
-func renderRow(r Row, p Period, l layout, maxH float64, selected, focused bool) string {
+func renderRow(r api.BoardRow, l layout, maxMin int, selected bool, note string) string {
 	on := func(st lipgloss.Style) lipgloss.Style {
 		if selected {
 			return st.Background(selBg)
@@ -535,10 +618,10 @@ func renderRow(r Row, p Period, l layout, maxH float64, selected, focused bool) 
 	sp := func(n int) string { return on(lipgloss.NewStyle()).Render(strings.Repeat(" ", max(0, n))) }
 
 	mark := sp(1)
-	if selected && focused {
+	if selected {
 		mark = on(common.AccentStyle).Render("▸")
 	}
-	if r.Studying {
+	if r.StudyingSince != nil {
 		mark += on(liveStyle).Render("●") + sp(1)
 	} else {
 		mark += sp(2)
@@ -547,60 +630,53 @@ func renderRow(r Row, p Period, l layout, maxH float64, selected, focused bool) 
 	if r.IsMe {
 		nameS = meStyle
 	}
-	if selected && focused {
+	if selected {
 		nameS = nameS.Bold(true)
 	}
-	name := fitName(r, l.nameW)
-	line := on(headStyle).Render(pad(fmt.Sprintf("%d.", r.Rank), l.rankW, true)) + sp(1) + mark +
-		on(nameS).Render(name) + sp(l.nameW-lipgloss.Width(name)+1)
-	if l.barW > 0 {
-		line += bar(r.Hours(p), maxH, l.barW, r.IsMe, on) + sp(1)
+	rank := "–"
+	if r.Rank > 0 {
+		rank = fmt.Sprintf("%d.", r.Rank)
 	}
-	h := r.Hours(p)
+	name := fitName(r, l.nameW)
+	line := on(headStyle).Render(pad(rank, l.rankW, true)) + sp(1) + mark +
+		on(nameS).Render(name) + sp(l.nameW-lipgloss.Width(name)+1)
+	h := time.Duration(r.Minutes) * time.Minute
+	if l.barW > 0 {
+		line += bar(h.Hours(), (time.Duration(maxMin)*time.Minute).Hours(), l.barW, r.IsMe, on) + sp(1)
+	}
 	st := muted
-	if h > 0 {
+	if r.Minutes > 0 {
 		st = common.AccentStyle
 	}
-	line += on(st).Render(pad(FormatHours(h), hoursW, true))
-	if l.live {
-		if r.Studying {
-			label := FormatFor(r.For)
-			if l.liveLong {
-				label = "studying " + label
-			}
-			line += sp(2) + on(liveStyle).Render(label)
-			line += sp(liveExtra(l) - 2 - lipgloss.Width(label))
-		} else {
-			line += sp(liveExtra(l))
-		}
+	line += on(st).Render(pad(FormatHours(h.Hours()), hoursW, true))
+	if note != "" {
+		line += strings.Repeat(" ", noteGap) + muted.Render(note)
 	}
 	return line
 }
 
-func displayName(r Row) string {
-	if r.IsMe {
-		return r.Name + " (you)"
-	}
-	return r.Name
-}
-
-// fitName fits a row's name in n columns, with " (you)" when it fits.
-func fitName(r Row, n int) string {
-	if !r.IsMe {
-		return truncate(r.Name, n)
+// fitName fits a row's name in n columns, with its web address when it has
+// one to show and " (you)" when that fits.
+func fitName(r api.BoardRow, n int) string {
+	tail := ""
+	if r.Handle != "" {
+		tail = " /" + r.Handle // what tells equal names apart stays whole
 	}
 	// Short of room, a shortened name keeps "(you)" while at least four
 	// letters of it fit; then the name alone (your row is coloured anyway).
 	const you = " (you)"
+	name, room := r.DisplayName, n-lipgloss.Width(tail)
 	switch {
-	case lipgloss.Width(r.Name)+len(you) <= n:
-		return r.Name + you
-	case lipgloss.Width(r.Name) <= n:
-		return r.Name // whole, coloured as yours, rather than "Dev T… (you)"
-	case n-len(you) >= 5:
-		return truncate(r.Name, n-len(you)) + you
+	case r.IsMe && lipgloss.Width(name)+len(you) <= room:
+		return name + tail + you
+	case lipgloss.Width(name) <= room:
+		return name + tail // whole, coloured as yours, rather than "Dev T… (you)"
+	case r.IsMe && room-len(you) >= 5:
+		return truncate(name, room-len(you)) + tail + you
+	case room >= 2:
+		return truncate(name, room) + tail
 	}
-	return truncate(r.Name, n)
+	return truncate(name+tail, n)
 }
 
 func truncate(s string, n int) string {

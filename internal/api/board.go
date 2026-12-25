@@ -2,7 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -70,4 +72,47 @@ func (c *Client) Board() ([]BoardMember, error) {
 		return nil, fmt.Errorf("decoding board: %w", err)
 	}
 	return rows, nil
+}
+
+// ErrNoBoardPage means the server has no board_page() yet: the board is then
+// worked out from everyone_board().
+var ErrNoBoardPage = errors.New("the server has no board_page")
+
+// BoardPage is one leaderboard as the server ranked it (board_page()).
+type BoardPage struct {
+	People        int `json:"people"`          // ranked: with hours in the period
+	ToNextMinutes int `json:"to_next_minutes"` // to the next rank up; 0 when first or unranked
+	AheadPercent  int `json:"ahead_percent"`   // 0 when the server gives none
+	// Rows is everyone ranked, up to 30 people; above that the top 10 and
+	// the caller's neighbours. The caller is always there, last when unranked.
+	Rows []BoardRow `json:"rows"`
+}
+
+// BoardRow is one person on a BoardPage.
+type BoardRow struct {
+	UserID      string `json:"user_id"`
+	DisplayName string `json:"display_name"`
+	Handle      string `json:"handle"` // their web address, if any
+	IsMe        bool   `json:"is_me"`
+	Minutes     int    `json:"minutes"`
+	Rank        int    `json:"rank"`     // equal minutes share one; 0 when unranked
+	Position    int    `json:"position"` // 1 to People without gaps; 0 when unranked
+	// StudyingSince is set while their timer runs.
+	StudyingSince *time.Time `json:"studying_since"`
+}
+
+// BoardPage reads one leaderboard, period "week" or "all".
+func (c *Client) BoardPage(period string) (BoardPage, error) {
+	var page BoardPage
+	data, err := c.rpc("board_page", map[string]interface{}{"period": period})
+	if apiErr, ok := err.(*APIError); ok && apiErr.Status == 404 && strings.Contains(apiErr.Body, "PGRST202") {
+		return page, ErrNoBoardPage
+	}
+	if err != nil {
+		return page, rpcError(err)
+	}
+	if err := json.Unmarshal(data, &page); err != nil {
+		return page, fmt.Errorf("decoding board: %w", err)
+	}
+	return page, nil
 }

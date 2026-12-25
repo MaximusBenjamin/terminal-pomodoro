@@ -1,12 +1,14 @@
 // Package board is the Board tab: two leaderboards of everyone using tpom,
-// hours this week and hours all time, with who is studying right now. A
-// row opens that person's profile.
+// hours this week and hours all time, one at a time, with who is studying
+// right now. A row opens that person's profile. The server ranks
+// (board_page()); a server that cannot yet is ranked for here.
 package board
 
 import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +29,14 @@ func (p Period) String() string {
 		return "All time"
 	}
 	return "This week"
+}
+
+// key is what board_page() calls p.
+func (p Period) key() string {
+	if p == AllTime {
+		return "all"
+	}
+	return "week"
 }
 
 // Other is the other leaderboard.
@@ -127,12 +137,96 @@ func BuildRows(members []api.BoardMember, p Period, now time.Time) []Row {
 	return rows
 }
 
+// The rows of a leaderboard: everyone up to fullList ranked people; above
+// that the top topRows and neighbours on each side of you.
+const (
+	fullList   = 30
+	topRows    = 10
+	neighbours = 3
+)
+
+// near reports whether position p is yours or one of your neighbours'.
+func near(p, mine int) bool {
+	return mine > 0 && p >= mine-neighbours && p <= mine+neighbours
+}
+
+// pageOf is board_page() worked out here from everyone_board(), for a server
+// that has no board_page yet. The rules are the database's (see
+// supabase/migrations/20261224000000_board_page.sql); it gives no web
+// addresses.
+func pageOf(members []api.BoardMember, p Period, now time.Time) api.BoardPage {
+	var page api.BoardPage
+	var ranked []api.BoardRow
+	var unranked []api.BoardRow // you, without hours
+	mine := 0                   // your position
+	for _, r := range BuildRows(members, p, now) {
+		row := api.BoardRow{UserID: r.UserID, DisplayName: r.Name, IsMe: r.IsMe, Minutes: roundH(r.Hours(p))}
+		if r.Studying {
+			since := now.Add(-r.For)
+			row.StudyingSince = &since
+		}
+		switch {
+		case row.Minutes > 0:
+			row.Rank, row.Position = r.Rank, len(ranked)+1
+			ranked = append(ranked, row)
+			if r.IsMe {
+				mine = row.Position
+			}
+		case r.IsMe:
+			unranked = append(unranked, row)
+		}
+	}
+	page.People = len(ranked)
+	for _, r := range ranked {
+		if page.People <= fullList || r.Position <= topRows || near(r.Position, mine) {
+			page.Rows = append(page.Rows, r)
+		}
+	}
+	page.Rows = append(page.Rows, unranked...)
+	if mine == 0 {
+		return page
+	}
+	me := ranked[mine-1]
+	if me.Rank > 1 {
+		page.ToNextMinutes = ranked[me.Rank-2].Minutes - me.Minutes
+	}
+	if page.People >= 50 {
+		below := 0
+		for _, r := range ranked {
+			if r.Minutes < me.Minutes {
+				below++
+			}
+		}
+		if pct := 100 * below / (page.People - 1); pct >= 50 {
+			page.AheadPercent = pct
+		}
+	}
+	return page
+}
+
+// tidy cleans what other people typed, and keeps a web address only where two
+// rows have the same name.
+func tidy(rows []api.BoardRow) {
+	named := map[string]int{}
+	for i := range rows {
+		rows[i].DisplayName = CleanName(rows[i].DisplayName)
+		named[strings.ToLower(rows[i].DisplayName)]++
+	}
+	for i := range rows {
+		if named[strings.ToLower(rows[i].DisplayName)] < 2 {
+			rows[i].Handle = ""
+		} else if rows[i].Handle != "" {
+			rows[i].Handle = CleanName(rows[i].Handle)
+		}
+	}
+}
+
 // roundH compares hours at the precision the board shows (whole minutes), so
 // rows that look equal share a rank.
 func roundH(h float64) int { return int(math.Round(h * 60)) }
 
-// indexOf is the position of the user in rows, or -1.
-func indexOf(rows []Row, userID string) int {
+// indexOf is the index of the user in rows, or -1.
+func indexOf(rows []api.BoardRow, userID string) int {
 	for i, r := range rows {
 		if r.UserID == userID {
 			return i
@@ -144,6 +238,39 @@ func indexOf(rows []Row, userID string) int {
 // FormatHours shows hours like the Stats tab: "45m" under an hour, "2.5h"
 // from an hour on, "0m" for none; whole hours from 100 on.
 func FormatHours(h float64) string { return profile.FormatHours(h) }
+
+// formatGap shows the time to the next rank: "12 min", "3h 06m".
+func formatGap(minutes int) string {
+	if minutes < 60 {
+		return fmt.Sprintf("%d min", minutes)
+	}
+	return fmt.Sprintf("%dh %02dm", minutes/60, minutes%60)
+}
+
+// count shows a number of people: "1,711".
+func count(n int) string {
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
+}
+
+// ordinal shows a rank: "1st", "12th", "1,711th".
+func ordinal(n int) string {
+	suffix := "th"
+	if n%100 < 11 || n%100 > 13 {
+		switch n % 10 {
+		case 1:
+			suffix = "st"
+		case 2:
+			suffix = "nd"
+		case 3:
+			suffix = "rd"
+		}
+	}
+	return count(n) + suffix
+}
 
 // FormatFor shows a running timer's length: "1h 20m", "12m", "<1m".
 func FormatFor(d time.Duration) string {

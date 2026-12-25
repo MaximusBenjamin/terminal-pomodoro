@@ -1,6 +1,7 @@
 package board
 
 import (
+	"errors"
 	"time"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
@@ -10,7 +11,10 @@ import (
 
 // Client is what the board needs from the API (satisfied by *api.Client).
 type Client interface {
-	// Board is every user's row (everyone_board()).
+	// BoardPage is one leaderboard, ranked by the server (board_page());
+	// api.ErrNoBoardPage when it cannot yet.
+	BoardPage(period string) (api.BoardPage, error)
+	// Board is every user's row (everyone_board()), read then instead.
 	Board() ([]api.BoardMember, error)
 	// UserProfile is one person's profile (user_profile()).
 	UserProfile(userID string) (api.UserProfile, error)
@@ -37,9 +41,10 @@ const (
 // read for the preview line (so scrolling past rows reads nothing).
 const hoverDelay = 300 * time.Millisecond
 
+// boardLoadedMsg carries the leaderboards a read gave, by period.
 type boardLoadedMsg struct {
-	members []api.BoardMember
-	err     error
+	pages [2]*api.BoardPage
+	err   error
 }
 
 type profileLoadedMsg struct {
@@ -70,8 +75,7 @@ type Model struct {
 	height int
 	active bool
 
-	loaded   bool // a board has been read at least once
-	members  []api.BoardMember
+	pages    [2]*api.BoardPage // by period; nil until read
 	loadErr  string
 	notice   string
 	noticeAt time.Time // notices fade after noticeFor
@@ -106,6 +110,7 @@ func (m Model) Init() tea.Cmd {
 func (m *Model) SetActive(active bool) {
 	if !active {
 		m.open = false
+		m.ensureSelection()
 	}
 	m.active = active
 }
@@ -124,13 +129,13 @@ func (m Model) SessionChanged() tea.Cmd {
 		return nil
 	}
 	cmds := []tea.Cmd{m.load()}
-	for _, mb := range m.members {
-		if mb.IsMe {
-			if c := m.profiles[mb.UserID]; c != nil {
+	for _, r := range m.rows() {
+		if r.IsMe {
+			if c := m.profiles[r.UserID]; c != nil {
 				c.at = time.Time{}
 			}
-			if m.open && m.selected == mb.UserID {
-				cmds = append(cmds, m.loadProfile(mb.UserID))
+			if m.open && m.selected == r.UserID {
+				cmds = append(cmds, m.loadProfile(r.UserID))
 			}
 		}
 	}
@@ -156,11 +161,28 @@ func clockCmd() tea.Cmd {
 	return tea.Tick(time.Second, func(time.Time) tea.Msg { return clockMsg{} })
 }
 
+// load reads the leaderboard in focus. From a server without board_page it
+// reads everyone_board, which gives both.
 func (m Model) load() tea.Cmd {
-	c := m.client
+	c, p, now := m.client, m.period, m.now
 	return func() tea.Msg {
-		rows, err := c.Board()
-		return boardLoadedMsg{members: rows, err: err}
+		var msg boardLoadedMsg
+		page, err := c.BoardPage(p.key())
+		switch {
+		case errors.Is(err, api.ErrNoBoardPage):
+			var members []api.BoardMember
+			if members, msg.err = c.Board(); msg.err == nil {
+				for _, q := range []Period{Week, AllTime} {
+					pg := pageOf(members, q, now())
+					msg.pages[q] = &pg
+				}
+			}
+		case err != nil:
+			msg.err = err
+		default:
+			msg.pages[p] = &page
+		}
+		return msg
 	}
 }
 
@@ -188,14 +210,23 @@ func (m Model) stale(id string) bool {
 	return c == nil || (!c.loading && m.now().Sub(c.at) > profileFresh)
 }
 
-// rows is the leaderboard in focus.
-func (m Model) rows() []Row { return BuildRows(m.members, m.period, m.now()) }
+// page is the leaderboard in focus, nil until read.
+func (m Model) page() *api.BoardPage { return m.pages[m.period] }
+
+// rows is the people on it.
+func (m Model) rows() []api.BoardRow {
+	if pg := m.page(); pg != nil {
+		return pg.Rows
+	}
+	return nil
+}
 
 // ensureSelection keeps the highlight on someone on the board: you at
-// first, the top row when you are not there.
+// first, the top row when you are not there. An open profile stays, though
+// its person may have left the rows that are shown.
 func (m *Model) ensureSelection() {
 	rows := m.rows()
-	if len(rows) == 0 || indexOf(rows, m.selected) >= 0 {
+	if m.open || len(rows) == 0 || indexOf(rows, m.selected) >= 0 {
 		return
 	}
 	m.selected = rows[0].UserID
@@ -243,9 +274,14 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			m.loadErr = api.Reason(msg.err)
 			return m, nil
 		}
-		first := !m.loaded
+		first := m.pages == [2]*api.BoardPage{}
 		m.loadErr = ""
-		m.members, m.loaded = msg.members, true
+		for p, pg := range msg.pages {
+			if pg != nil {
+				tidy(pg.Rows)
+				m.pages[p] = pg
+			}
+		}
 		m.ensureSelection()
 		if first {
 			return m, m.hover()
@@ -298,15 +334,17 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		}
 		switch msg.String() {
 		case "left", "right", "tab":
-			m.period = m.period.Other()
+			m.period, m.loadErr = m.period.Other(), ""
+			m.ensureSelection()
+			return m, m.load()
 		case "up", "k":
 			return m, m.moveSelection(-1)
 		case "down", "j":
 			return m, m.moveSelection(1)
 		case "home", "g":
-			return m, m.moveSelection(-len(m.members))
+			return m, m.moveSelection(-len(m.rows()))
 		case "end", "G":
-			return m, m.moveSelection(len(m.members))
+			return m, m.moveSelection(len(m.rows()))
 		case "enter", " ":
 			return m.openProfile()
 		case "p":
@@ -341,6 +379,7 @@ func (m Model) updateProfile(msg tea.KeyMsg) (Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc", "backspace", "enter":
 		m.open = false
+		m.ensureSelection()
 	case "up", "k":
 		m.scroll = max(0, m.scroll-3)
 	case "down", "j":

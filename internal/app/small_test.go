@@ -106,7 +106,10 @@ func boardOf(t *testing.T, width, height int) tea.Model {
 		"by_hour": make([]float64, 24), "subjects": subjects, "recent": recent}
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var v any = []any{}
-		if strings.Contains(r.URL.Path, "everyone_board") {
+		if strings.Contains(r.URL.Path, "board_page") { // a server without it
+			w.WriteHeader(http.StatusNotFound)
+			v = map[string]any{"code": "PGRST202"}
+		} else if strings.Contains(r.URL.Path, "everyone_board") {
 			v = []any{member}
 		} else if strings.Contains(r.URL.Path, "profile") {
 			v = profile

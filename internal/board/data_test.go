@@ -175,30 +175,29 @@ func TestTableFitsEveryWidth(t *testing.T) {
 	}
 	ms[1].StudyingSince = tp(now.Add(-11 * time.Hour))
 	ms[0].IsMe = true
-	rows := BuildRows(ms, Week, now)
+	page := pageOf(ms, Week, now)
 	for w := 30; w <= 200; w++ {
-		for _, single := range []bool{true, false} {
-			for _, line := range strings.Split(renderTable(rows, Week, true, "id-Mei", w, 0, single), "\n") {
-				if lipgloss.Width(line) > w {
-					t.Fatalf("width %d single %v: line %q is %d wide", w, single, line, lipgloss.Width(line))
-				}
+		for _, line := range strings.Split(table(page, "id-Mei", w, 0), "\n") {
+			if lipgloss.Width(line) > w {
+				t.Fatalf("width %d: line %q is %d wide", w, line, lipgloss.Width(line))
 			}
 		}
 	}
-	if got := fitName(Row{Name: "Alex", IsMe: true}, 10); got != "Alex (you)" {
+	me := func(name string) api.BoardRow { return api.BoardRow{DisplayName: name, IsMe: true} }
+	if got := fitName(me("Alex"), 10); got != "Alex (you)" {
 		t.Errorf("fitName = %q, want Alex (you)", got)
 	}
-	if got := fitName(Row{Name: "Dev Tester", IsMe: true}, 12); got != "Dev Tester" {
+	if got := fitName(me("Dev Tester"), 12); got != "Dev Tester" {
 		t.Errorf("fitName = %q, want the whole name rather than a cut one", got)
 	}
-	if got := fitName(Row{Name: "Alex", IsMe: true}, 9); got != "Alex" {
+	if got := fitName(me("Alex"), 9); got != "Alex" {
 		t.Errorf("fitName = %q, want the name alone", got)
 	}
-	if got := fitName(Row{Name: "Bartholomew Longname", IsMe: true}, 14); got != "Barthol… (you)" {
+	if got := fitName(me("Bartholomew Longname"), 14); got != "Barthol… (you)" {
 		t.Errorf("fitName = %q, want a shortened name with (you)", got)
 	}
-	wide := renderTable(rows, Week, true, "", 100, 0, true)
-	for _, s := range []string{"▾ This week", "studying 11h 0m", "━", "(you)", "hours"} {
+	wide := table(page, "", 100, 0)
+	for _, s := range []string{"●", "━", "(you)", "23.0h", "20h 00m to #1"} {
 		if !strings.Contains(wide, s) {
 			t.Errorf("wide table lacks %q:\n%s", s, wide)
 		}
@@ -236,6 +235,16 @@ func TestWindowKeepsTheSelectionInView(t *testing.T) {
 			t.Errorf("window(%d, %d, %d): selection out of view", c.n, c.sel, c.lines)
 		}
 	}
+}
+
+// table is the board's table at width w, as viewBoard draws it.
+func table(pg api.BoardPage, selected string, w, maxLines int) string {
+	beside, under := notes(pg, Week)
+	l := planLayout(pg.Rows, w, beside)
+	if beside != "" && !l.beside {
+		under = beside
+	}
+	return renderTable(pg, l, selected, maxLines, beside, under)
 }
 
 func equalInts(a, b []int) bool {
