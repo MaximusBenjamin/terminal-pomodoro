@@ -2,33 +2,59 @@
 	import { page } from '$app/stores';
 	import { onMount } from 'svelte';
 	import { fetchBoard, BOARD_URL } from '$lib/publicBoard';
-	import { rank, studyingNow, withLive, liveSeconds, type Board, type Metric } from '$lib/board';
+	import type { BoardPage, Period } from '$lib/board';
 
 	// ?view=today|week|all|now shows one card only, e.g. for an embed or OBS.
 	const view = $derived($page.url.searchParams.get('view'));
 
 	// How often to re-read the endpoint (it caches replies for 5 s).
 	const POLL_MS = 30000;
+	const MORE = 50;
+	const REPO_URL = 'https://github.com/MaximusBenjamin/terminal-pomodoro#readme';
 
-	let board = $state<Board | null>(null);
+	const periods: { key: Period; title: string }[] = [
+		{ key: 'week', title: 'this week' },
+		{ key: 'all', title: 'all time' },
+		{ key: 'today', title: 'today' }
+	];
+
+	let chosen = $state<Period>('week');
+	let show = $state(MORE);
+	let typed = $state('');
+	const period = $derived<Period>(view === null ? chosen : view === 'today' || view === 'all' ? view : 'week');
+	const find = $derived(typed.trim());
+
+	// The last reply, and the name it was asked for.
+	let got = $state<{ board: BoardPage; find: string } | null>(null);
 	let skewMs = $state(0);
 	let failed = $state(false);
 	let now = $state(new Date());
+	let asked = 0;
 
 	async function load() {
+		const mine = ++asked;
+		const query = { period, show, find };
 		try {
-			const r = await fetchBoard();
-			board = r.board;
+			const r = await fetchBoard(query);
+			// A slow reply must not replace the answer to a newer question.
+			if (mine !== asked) return;
+			got = { board: r.board, find: query.find };
 			skewMs = r.skewMs;
 			failed = false;
 		} catch {
 			// keep showing the last good board; the next poll retries
-			if (!board) failed = true;
+			if (mine === asked) failed = true;
 		}
 	}
 
+	// Read at once, and again when the question changes (typing waits a moment).
+	$effect(() => {
+		void [period, show];
+		const t = setTimeout(load, find ? 250 : 0);
+		return () => clearTimeout(t);
+	});
+
 	onMount(() => {
-		load();
 		const clock = setInterval(() => (now = new Date()), 1000);
 		const poll = setInterval(load, POLL_MS);
 		// On refocus the 1 s clock may have been throttled: snap it and re-read.
@@ -49,30 +75,25 @@
 
 	// The server's clock now, so running timers do not depend on this device's.
 	const serverNow = $derived(new Date(now.getTime() + skewMs));
-	// Running timers count towards today, this week and all time on the page.
-	const people = $derived(board ? board.people.map((p) => withLive(p, serverNow)) : []);
-	const studying = $derived(board ? studyingNow(board.people) : []);
-	const byId = $derived(new Map(people.map((p) => [p.id, p])));
+	const board = $derived(got?.board ?? null);
+	// The list only when it answers what is asked now.
+	const list = $derived(got && got.board.period === period && got.find === find ? got.board : null);
 
-	const boards: { metric: Metric; key: string; title: string }[] = [
-		{ metric: 'today', key: 'today', title: 'today' },
-		{ metric: 'week', key: 'week', title: 'this week' },
-		{ metric: 'allTime', key: 'all', title: 'all time' }
-	];
-
-	const hm = (h: number) => {
-		const m = Math.floor(h * 60 + 1e-9);
-		return m >= 60 ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m` : `${m}m`;
+	const time = (minutes: number) => {
+		if (period === 'all') {
+			const h = minutes / 60;
+			return h >= 100 ? `${Math.floor(h)}h` : `${(Math.floor(h * 10 + 1e-9) / 10).toFixed(1)}h`;
+		}
+		return minutes >= 60 ? `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m` : `${minutes}m`;
 	};
-	const hours = (h: number) => (h >= 100 ? `${Math.floor(h)}h` : `${(Math.floor(h * 10 + 1e-9) / 10).toFixed(1)}h`);
-	const clock = (s: number) => {
+	const clock = (since: string) => {
+		const s = Math.max(0, Math.floor((serverNow.getTime() - new Date(since).getTime()) / 1000));
 		const h = Math.floor(s / 3600);
-		const m = Math.floor((s % 3600) / 60);
-		const sec = s % 60;
-		const mmss = `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+		const mmss = `${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 		return h > 0 ? `${h}:${mmss}` : mmss;
 	};
-
+	const when = $derived(period === 'today' ? ' today' : period === 'week' ? ' this week' : '');
+	const people = (n: number) => `${n.toLocaleString('en')} ${n === 1 ? 'person' : 'people'}`;
 </script>
 
 <svelte:head>
@@ -83,52 +104,49 @@
 	{#if handle}<a href="/{handle}">{name}</a>{:else}{name}{/if}
 {/snippet}
 
-{#snippet nowCard()}
+{#snippet nowCard(b: BoardPage)}
 	<section class="card now">
 		<div class="label">studying now</div>
-		{#if studying.length === 0}
+		{#if b.studying === 0}
 			<div class="nobody">
 				<span class="dot" style:background="var(--muted)"></span>
 				<span class="muted">NOBODY RIGHT NOW</span>
 			</div>
 		{:else}
 			<ul>
-				{#each studying as s (s.id)}
-					{@const p = byId.get(s.id)}
+				{#each b.studyingNow as s (s.id)}
 					<li>
 						<span class="dot pulse" style:background="var(--success)"></span>
 						<span class="name">{@render who(s.name, s.handle)}</span>
-						<span class="clock">{p ? clock(liveSeconds(p, serverNow)) : ''}</span>
+						<span class="clock">{clock(s.since)}</span>
 					</li>
 				{/each}
 			</ul>
+			{#if b.studying > b.studyingNow.length}
+				<div class="note muted">and {(b.studying - b.studyingNow.length).toLocaleString('en')} more</div>
+			{/if}
 		{/if}
 	</section>
 {/snippet}
 
-{#snippet rankCard(metric: Metric, title: string)}
-	{@const entries = rank(people, metric)}
-	{@const top = Math.max(entries[0]?.hours ?? 0, 0.01)}
-	<section class="card ranking">
-		<div class="label">{title}</div>
-		<ol>
-			{#each entries as e (e.id)}
-				{@const p = byId.get(e.id)}
-				<li class:first={e.rank === 1 && e.hours > 0}>
-					<span class="rank">{e.rank}</span>
-					<span class="name">
-						{@render who(e.name, e.handle)}
-						{#if p?.studyingSince}<span class="dot small pulse" style:background="var(--success)" title="studying now"></span>{/if}
-						{#if metric === 'today' && p && p.streak > 0}
-							<span class="streak" title="current streak">{p.streak}d</span>
-						{/if}
-					</span>
-					<span class="hours">{metric === 'allTime' ? hours(e.hours) : hm(e.hours)}</span>
-					<span class="bar"><span style:width="{Math.min(100, (e.hours / top) * 100)}%"></span></span>
-				</li>
-			{/each}
-		</ol>
-	</section>
+{#snippet rows(b: BoardPage)}
+	<!-- As wide as the longest rank shown: four figures and more stay straight. -->
+	<ol style:--rankw="{Math.max(2, ...b.rows.map((r) => String(r.rank ?? '').length))}ch">
+		{#each b.rows as r (r.id)}
+			<li class:first={r.rank === 1}>
+				<span class="rank">{r.rank ?? '–'}</span>
+				<span class="name">
+					{@render who(r.name, r.handle)}
+					{#if r.studying}<span class="dot small pulse" style:background="var(--success)" title="studying now"></span>{/if}
+					{#if b.period === 'today' && r.streak > 0}
+						<span class="streak" title="current streak">{r.streak}d</span>
+					{/if}
+				</span>
+				<span class="hours">{time(r.minutes)}</span>
+				<span class="bar"><span style:width="{Math.min(100, (r.minutes / Math.max(b.top, 1)) * 100)}%"></span></span>
+			</li>
+		{/each}
+	</ol>
 {/snippet}
 
 {#if !board}
@@ -141,33 +159,73 @@
 {:else if view}
 	<div class="widget">
 		{#if view === 'now'}
-			{@render nowCard()}
-		{:else}
-			{#each boards.filter((x) => x.key === view) as b (b.key)}
-				{@render rankCard(b.metric, b.title)}
-			{/each}
+			{@render nowCard(board)}
+		{:else if view === period && list}
+			<section class="card ranking">
+				<div class="label">{periods.find((p) => p.key === period)?.title}</div>
+				{@render rows(list)}
+			</section>
 		{/if}
 	</div>
 {:else}
 	<main>
 		<header>
-			<div class="brand">tpom</div>
-			<div class="who">leaderboard</div>
+			<div class="brand">tpom <span class="who">leaderboard</span></div>
+			<a class="button" href={REPO_URL}>Get tpom</a>
 		</header>
 
-		{#if board.people.length === 0}
+		{#if board.listed === 0}
 			<div class="card empty muted">Nobody is on the public board yet.</div>
 		{:else}
-			{@render nowCard()}
-			<div class="grid">
-				{#each boards as b (b.key)}
-					{@render rankCard(b.metric, b.title)}
-				{/each}
-			</div>
+			{@render nowCard(board)}
+			<section class="card ranking">
+				<nav>
+					{#each periods as p (p.key)}
+						<button
+							class="tab"
+							aria-pressed={period === p.key}
+							onclick={() => {
+								chosen = p.key;
+								show = MORE;
+							}}>{p.title}</button
+						>
+					{/each}
+				</nav>
+				<input
+					type="search"
+					placeholder="Find a name"
+					aria-label="Find a name"
+					autocomplete="off"
+					bind:value={typed}
+					oninput={() => (show = MORE)}
+				/>
+				{#if !list}
+					<div class="note muted">{failed ? 'Could not load this. Retrying every 30 seconds.' : 'Loading…'}</div>
+				{:else}
+					<div class="note muted">
+						{#if find}
+							{list.matches === 0 ? 'Nobody by that name.' : `${people(list.matches)} found`}
+						{:else if list.ranked === 0}
+							Nobody has any time{when} yet.
+						{:else}
+							{people(list.ranked)}{period === 'all' ? '' : ` studying${when}`}
+						{/if}
+					</div>
+					{@render rows(list)}
+					{#if list.matches > list.rows.length}
+						<button class="button more" onclick={() => (show = list.rows.length + MORE)}>
+							Show {Math.min(MORE, list.matches - list.rows.length)} more
+						</button>
+					{/if}
+					{#if !find && list.listed > list.ranked}
+						<div class="note muted">{people(list.listed - list.ranked)} without time{when}: find them by name.</div>
+					{/if}
+				{/if}
+			</section>
 		{/if}
 
 		<footer class="muted">
-			updates every 30&nbsp;s · running timers count live · days start at 4&nbsp;AM in each person's time zone
+			updates every 30&nbsp;s · running timers count · days start at 4&nbsp;AM in each person's time zone
 			· <a href={BOARD_URL}>JSON</a> for your own widget
 		</footer>
 	</main>
@@ -175,7 +233,7 @@
 
 <style>
 	main {
-		max-width: 1080px;
+		max-width: 720px;
 		margin: 0 auto;
 		padding: 32px 20px 64px;
 		display: flex;
@@ -184,7 +242,7 @@
 	}
 	header {
 		display: flex;
-		align-items: baseline;
+		align-items: center;
 		justify-content: space-between;
 		margin-bottom: 6px;
 	}
@@ -194,17 +252,59 @@
 		color: var(--accent);
 	}
 	.who {
+		margin-left: 10px;
+		font-size: 1rem;
+		font-weight: 400;
 		color: var(--muted);
 	}
-	.grid {
-		display: grid;
-		grid-template-columns: repeat(3, minmax(0, 1fr));
-		gap: 18px;
+	.button,
+	.tab,
+	input {
+		font: inherit;
+		background: transparent;
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		padding: 8px 12px;
 	}
-	@media (max-width: 820px) {
-		.grid {
-			grid-template-columns: 1fr;
-		}
+	.button,
+	.tab {
+		color: var(--accent);
+		cursor: pointer;
+	}
+	nav {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
+		margin-bottom: 12px;
+	}
+	.tab {
+		/* All three on one line on a 360px phone. */
+		flex: 1;
+		white-space: nowrap;
+		padding-inline: 6px;
+		color: var(--muted);
+	}
+	.tab[aria-pressed='true'] {
+		color: var(--accent);
+		border-color: var(--accent);
+	}
+	input {
+		width: 100%;
+		color: var(--fg);
+		/* Below 16px, phones zoom the page when the field is tapped. */
+		font-size: 16px;
+	}
+	.note {
+		font-size: 0.8rem;
+		margin: 14px 0;
+	}
+	.now .note,
+	.ranking .note:last-child {
+		margin-bottom: 0;
+	}
+	.more {
+		width: 100%;
+		margin-top: 16px;
 	}
 	.label {
 		font-size: 0.8rem;
@@ -275,7 +375,7 @@
 	}
 	.ranking li {
 		display: grid;
-		grid-template-columns: 1.6em minmax(0, 1fr) auto;
+		grid-template-columns: var(--rankw) minmax(0, 1fr) auto;
 		grid-template-rows: auto 4px;
 		column-gap: 10px;
 		row-gap: 5px;
