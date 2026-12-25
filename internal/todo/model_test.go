@@ -15,6 +15,7 @@ import (
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/testhome"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -143,9 +144,7 @@ func newClient(t *testing.T) (*server, *api.Client) {
 	s := &server{}
 	hs := httptest.NewServer(s)
 	t.Cleanup(hs.Close)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	testhome.New(t)
 	t.Setenv(api.EnvSupabaseURL, hs.URL)
 	t.Setenv(api.EnvSupabaseAnonKey, "test")
 	return s, api.NewClientWithToken("test")

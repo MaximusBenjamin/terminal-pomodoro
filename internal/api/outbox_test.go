@@ -19,6 +19,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/testhome"
 )
 
 // The names F10's tests (files_test.go, offline_test.go) use for keeping and
@@ -878,9 +880,7 @@ func TestG4ExactlyOnce(t *testing.T) {
 	totalKept, totalArrived, killed := 0, 0, 0
 	for run := 0; run < runs; run++ {
 		pick := rand.New(rand.NewSource(seed + int64(run)))
-		home := t.TempDir()
-		t.Setenv("HOME", home)
-		t.Setenv("USERPROFILE", home)
+		testhome.New(t)
 		mu.Lock()
 		killing := run%4 != 0 // some runs have no kills, and slow requests
 		rng, arrived, faults, kills = rand.New(rand.NewSource(seed+int64(run)+1<<32)), map[int]int{}, true, killing

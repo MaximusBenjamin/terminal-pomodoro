@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/testhome"
 )
 
 // These tests drive the whole app against a made-up server, using only what
@@ -120,9 +121,7 @@ func signedIn(t *testing.T) *sessionServer {
 	srv := httptest.NewServer(s)
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { close(s.release) })
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	testhome.New(t)
 	t.Setenv(api.EnvSupabaseURL, srv.URL)
 	t.Setenv(api.EnvSupabaseAnonKey, "test-key")
 	token := "x." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"user-a"}`)) + ".x"
@@ -142,6 +141,7 @@ func open(t *testing.T, c *api.Client) *testApp {
 		}
 	}
 	a := &testApp{msgs: make(chan tea.Msg, 1000), m: New(c)}
+	t.Cleanup(func() { m := a.m.(Model); m.Close() })
 	a.send(tea.WindowSizeMsg{Width: 120, Height: 45})
 	a.exec(a.m.(Model).Init())
 	a.wait(300 * time.Millisecond)

@@ -23,6 +23,7 @@ import (
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/app"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/testhome"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -127,9 +128,7 @@ func (s *server) names(archived bool) []string {
 // so that nothing can reach the real one.
 func sandbox(t *testing.T) {
 	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	testhome.New(t)
 	t.Setenv(api.EnvSupabaseURL, "http://127.0.0.1:1")
 	t.Setenv(api.EnvSupabaseAnonKey, "made-up-key")
 }
@@ -163,7 +162,9 @@ type tpom struct {
 func start(t *testing.T, c *api.Client) *tpom {
 	t.Helper()
 	// Shorter than a tick or a cursor blink.
-	return open(c, 450*time.Millisecond)
+	a := open(c, 450*time.Millisecond)
+	t.Cleanup(func() { m := a.m.(app.Model); m.Close() })
+	return a
 }
 
 func open(c *api.Client, wait time.Duration) *tpom {

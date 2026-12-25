@@ -110,6 +110,13 @@ func (r *Run) Remove() {
 	r.lock.Unlock()
 }
 
+// Free lets go of the note without removing it: the next window to look gets it.
+func (r *Run) Free() {
+	if r != nil {
+		r.lock.Unlock()
+	}
+}
+
 // FreeRuns locks and returns the notes no window has, oldest first. A note
 // that cannot be read is left as it is.
 func (c *Client) FreeRuns() []*Run {

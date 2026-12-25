@@ -5,14 +5,14 @@ import (
 	"testing"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/testhome"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
 // The update notice is a boxed line under the tab content: it shows when
 // there is room and never makes the view taller than without it.
 func TestUpdateBannerFits(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("USERPROFILE", t.TempDir())
+	testhome.New(t)
 	c, err := api.NewOfflineClient()
 	if err != nil {
 		t.Fatal(err)

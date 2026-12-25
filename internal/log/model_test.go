@@ -25,6 +25,7 @@ import (
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/testhome"
 )
 
 // fakeAccount is a made-up account: subjects and sessions, in memory.
@@ -225,9 +226,7 @@ func (a *fakeAccount) row(id int) fakeSession {
 
 func emptyHome(t *testing.T) {
 	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	testhome.New(t)
 }
 
 // newFakeAccount serves a made-up account and returns a client signed in to

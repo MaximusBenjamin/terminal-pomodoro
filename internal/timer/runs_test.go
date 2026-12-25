@@ -2,10 +2,12 @@ package timer
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/testhome"
 )
 
 // A killed window is a child process: it plays a run on the real notes and
@@ -36,15 +39,15 @@ func open(t *testing.T) (Model, *api.Client) {
 	m := New(c)
 	m.SetHabits(habits)
 	m.Recover()
+	found := m // a copy: what it takes later is not in it
+	t.Cleanup(found.Close)
 	return m, c
 }
 
 // home sets up an empty home folder with one subject.
 func home(t *testing.T) {
 	t.Helper()
-	dir := t.TempDir()
-	t.Setenv("HOME", dir)
-	t.Setenv("USERPROFILE", dir)
+	testhome.New(t)
 	c, err := api.NewOfflineClient()
 	if err != nil {
 		t.Fatal(err)
@@ -359,5 +362,59 @@ func TestB44LongerNoteFromAnOlderBuild(t *testing.T) {
 	// Saved in pieces of at most 2 hours, newest first.
 	if all := sessionsOf(t, c); m.state != Idle || len(all) != 2 || all[0].ActualSecs != 3600 || all[1].ActualSecs != 7200 {
 		t.Errorf("state %v, saved %+v", m.state, all)
+	}
+}
+
+// fullDisk is a client that cannot save.
+type fullDisk struct{ *api.Client }
+
+func (fullDisk) KeepSessions([]api.NewSession) error { return errors.New("the disk is full") }
+
+// B60: a run that could not be saved as the hours move is free again at once:
+// the next try, in this window or another, saves it once.
+func TestB60RunThatCannotBeSavedIsFree(t *testing.T) {
+	home(t)
+	killed(t, " ", "70s")
+	c, err := api.NewOfflineClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := New(c)
+	first.client = fullDisk{c}
+	first.KeepRecovered()
+	if n := len(sessionsOf(t, c)); n != 0 {
+		t.Fatalf("%d saved on a full disk", n)
+	}
+	for range 2 {
+		again := New(c)
+		again.KeepRecovered()
+		if all := sessionsOf(t, c); len(all) != 1 || all[0].ActualSecs != 70 {
+			t.Fatalf("after another try: %+v", all)
+		}
+	}
+}
+
+// B60: closing a window with a run at the save question and one more waiting
+// removes neither: the next window is offered both, once each.
+func TestB60ClosingRemovesNothing(t *testing.T) {
+	home(t)
+	killed(t, " ", "70s", " ", "window", " ", "80s")
+	m, _ := open(t)
+	if !m.IsConfirming() || len(m.waiting) != 1 {
+		t.Fatalf("confirming=%v, %d waiting", m.IsConfirming(), len(m.waiting))
+	}
+	m.Close()
+	m, c := open(t)
+	var got []int
+	for m.IsConfirming() {
+		got = append(got, m.elapsed)
+		m = press(m, "x") // not saved: both began in the same second
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, []int{70, 80}) {
+		t.Errorf("offered %v after closing, want 70 and 80", got)
+	}
+	if left := c.FreeRuns(); len(left) != 0 {
+		t.Errorf("%d notes left", len(left))
 	}
 }

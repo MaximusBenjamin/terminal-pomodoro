@@ -18,13 +18,14 @@ import (
 	"time"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/testhome"
 )
 
 // offlineHome points HOME at a temporary folder, so the offline file is a
 // fresh one, never the real ~/.pomo.
 func offlineHome(t *testing.T) {
 	t.Helper()
-	setHome(t, t.TempDir())
+	testhome.New(t)
 	t.Setenv(EnvSupabaseURL, "")
 	t.Setenv(EnvSupabaseAnonKey, "")
 }

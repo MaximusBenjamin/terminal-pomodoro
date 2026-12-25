@@ -115,6 +115,9 @@ func (m Model) SessionToSave() []api.NewSession {
 func (m *Model) SavingOnQuit(sessions []api.NewSession) { m.timer.Saving(sessions) }
 func (m *Model) DiscardOnQuit()                         { m.timer.Forget() }
 
+// Close lets go of the timer's locks, once tpom is done with this window.
+func (m *Model) Close() { m.timer.Close() }
+
 // SaveRequested reports that the person chose "save and quit": the session
 // is saved however short it is.
 func (m Model) SaveRequested() bool { return m.saveOnQuit }

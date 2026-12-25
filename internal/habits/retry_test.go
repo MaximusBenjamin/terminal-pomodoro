@@ -12,6 +12,7 @@ import (
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/testhome"
 )
 
 // B37: recovery by itself, whatever order the answers and the 5-second ticks
@@ -31,9 +32,7 @@ func TestB37RetriesNeverStopAndNeverDouble(t *testing.T) {
 		w.Write([]byte(`[{"id":1,"name":"Maths","color":"#ff0000"}]`))
 	}))
 	t.Cleanup(srv.Close)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	testhome.New(t)
 	t.Setenv(api.EnvSupabaseURL, srv.URL)
 	t.Setenv(api.EnvSupabaseAnonKey, "test-key")
 

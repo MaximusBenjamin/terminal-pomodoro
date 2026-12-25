@@ -531,6 +531,7 @@ func (m *Model) KeepRecovered() {
 		if m.client.KeepSessions(sessions) == nil {
 			m.Forget()
 		}
+		m.run.Free() // one that could not be saved
 		m.run, m.state = nil, Idle
 	}
 }

@@ -67,6 +67,8 @@ func TestB29NoteBelongsToItsWindow(t *testing.T) {
 	runs[1].lock.Unlock()
 	if rest := b.FreeRuns(); len(rest) != 1 || rest[0].Note.Elapsed != 80 {
 		t.Errorf("after removing one: %+v", rest)
+	} else {
+		rest[0].Free()
 	}
 }
 

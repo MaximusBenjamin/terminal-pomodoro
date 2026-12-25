@@ -16,6 +16,7 @@ import (
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/testhome"
 )
 
 // Like save_test.go these use only what the app and the api already offered,
@@ -127,9 +128,7 @@ func newAccount(t *testing.T) *account {
 	srv := httptest.NewServer(s)
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { close(s.release) })
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	testhome.New(t)
 	t.Setenv(api.EnvSupabaseURL, srv.URL)
 	t.Setenv(api.EnvSupabaseAnonKey, "test-key")
 	if err := api.SaveAuth(api.AuthToken{AccessToken: oldAccess, RefreshToken: "r1", Email: "a@example.com"}); err != nil {

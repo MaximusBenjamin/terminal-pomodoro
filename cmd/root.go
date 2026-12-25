@@ -229,6 +229,7 @@ const quitWait = 5 * time.Second
 // tpom at any point loses nothing: the note of the run, which m holds, stays
 // until they are kept.
 func finishRun(c quitClient, m *app.Model, unsaved []api.NewSession, clearLive bool, out, errOut io.Writer) {
+	defer m.Close() // last: until then the live status is this window's
 	var kept []api.NewSession
 	if len(unsaved) == 0 {
 		m.DiscardOnQuit()

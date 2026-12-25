@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/testhome"
 )
 
 // signIn is a made-up sign-in server with a data server behind it. Like the
@@ -43,7 +45,7 @@ func newSignIn(t *testing.T) *signIn {
 		accounts: map[string]string{}, ended: map[string]bool{}, spent: map[string]string{}}
 	srv := httptest.NewServer(s)
 	t.Cleanup(srv.Close)
-	setHome(t, t.TempDir())
+	testhome.New(t)
 	t.Setenv(EnvSupabaseURL, srv.URL)
 	t.Setenv(EnvSupabaseAnonKey, "test-key")
 	return s
