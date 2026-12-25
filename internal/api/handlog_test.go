@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/testhome"
 )
 
 // F25. The cases as a person meets them are in internal/log/rules_test.go.
@@ -111,7 +113,7 @@ func TestB53TwoWindowsAtOnce(t *testing.T) {
 						t.Fatal(err)
 					}
 				} else {
-					setHome(t, t.TempDir())
+					testhome.New(t)
 					first = testClient(t, d.ServeHTTP)
 				}
 				const windows, each = 4, 5
@@ -187,7 +189,7 @@ func TestB53TwoWindowsAtOnce(t *testing.T) {
 // B52: a run noted on this computer takes its time, part by part; a running one
 // 10 seconds more than noted, because it is noted only every 10 seconds.
 func TestB52TimerNote(t *testing.T) {
-	setHome(t, t.TempDir())
+	testhome.New(t)
 	c := windowClient("http://127.0.0.1:1")
 	parts := []RunPart{{HabitID: 1, From: 0, Start: on("09:00")}, {HabitID: 2, From: 600, Start: on("09:30")}}
 	for _, tt := range []struct {

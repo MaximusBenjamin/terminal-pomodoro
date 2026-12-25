@@ -8,6 +8,7 @@ import (
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/habits"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/testhome"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -23,9 +24,7 @@ type tab struct {
 
 func newTab(t *testing.T) *tab {
 	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	testhome.New(t)
 	t.Setenv(api.EnvSupabaseURL, "http://127.0.0.1:1")
 	t.Setenv(api.EnvSupabaseAnonKey, "made-up-key")
 	c, err := api.NewOfflineClient()

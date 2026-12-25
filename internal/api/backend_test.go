@@ -3,20 +3,14 @@ package api
 import (
 	"path/filepath"
 	"testing"
-)
 
-// setHome points os.UserHomeDir at dir: $HOME on Unix, %USERPROFILE% on
-// Windows.
-func setHome(t *testing.T, dir string) {
-	t.Helper()
-	t.Setenv("HOME", dir)
-	t.Setenv("USERPROFILE", dir)
-}
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/testhome"
+)
 
 func TestBackendDefaultsToTheRealProject(t *testing.T) {
 	t.Setenv(EnvSupabaseURL, "")
 	t.Setenv(EnvSupabaseAnonKey, "")
-	setHome(t, t.TempDir())
+	testhome.New(t)
 	u, k, err := backend()
 	if err != nil || u != supabaseURL || k != supabaseAnonKey {
 		t.Fatalf("backend() = %q, %q, %v", u, k, err)
@@ -28,8 +22,7 @@ func TestBackendDefaultsToTheRealProject(t *testing.T) {
 }
 
 func TestBackendOverrideKeepsItsOwnSignIn(t *testing.T) {
-	home := t.TempDir()
-	setHome(t, home)
+	home := testhome.New(t)
 	t.Setenv(EnvSupabaseURL, "http://127.0.0.1:54321/")
 	t.Setenv(EnvSupabaseAnonKey, "local-key")
 	u, k, err := backend()
@@ -47,7 +40,7 @@ func TestBackendOverrideKeepsItsOwnSignIn(t *testing.T) {
 }
 
 func TestBackendOverrideNeedsBoth(t *testing.T) {
-	setHome(t, t.TempDir())
+	testhome.New(t)
 	t.Setenv(EnvSupabaseAnonKey, "")
 	for _, u := range []string{"http://127.0.0.1:54321"} {
 		t.Setenv(EnvSupabaseURL, u)

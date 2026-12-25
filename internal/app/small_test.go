@@ -16,6 +16,7 @@ import (
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/testhome"
 )
 
 // Case B41, very small windows. Like scroll_test.go these drive the whole app
@@ -52,9 +53,7 @@ func fits(view string, width, height int) string {
 // todos, everything read.
 func studying(t *testing.T) Model {
 	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	testhome.New(t)
 	c, err := api.NewOfflineClient()
 	if err != nil {
 		t.Fatal(err)
@@ -115,9 +114,7 @@ func boardOf(t *testing.T, width, height int) tea.Model {
 		_ = json.NewEncoder(w).Encode(v)
 	}))
 	t.Cleanup(ts.Close)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	testhome.New(t)
 	t.Setenv(api.EnvSupabaseURL, ts.URL)
 	t.Setenv(api.EnvSupabaseAnonKey, "made-up-key")
 	a := New(api.NewClientWithToken("test"))
@@ -209,6 +206,8 @@ func ticks(t *testing.T, m tea.Model) (tea.Model, func(tea.Model, int) tea.Model
 			tick = msg
 		}
 	}
+	// Every copy of m has the same run, so this lets go of theirs too.
+	t.Cleanup(func() { a := m.(Model); a.Close() })
 	if tick == nil {
 		t.Fatal("no tick")
 	}

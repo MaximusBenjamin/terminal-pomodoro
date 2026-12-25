@@ -19,6 +19,7 @@ import (
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/app"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/testhome"
 )
 
 // quitting is an account on a made-up server, and what tpom prints on the way
@@ -27,9 +28,7 @@ func quitting(t *testing.T, handler http.HandlerFunc) (*api.Client, *strings.Bui
 	t.Helper()
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	testhome.New(t)
 	t.Setenv(api.EnvSupabaseURL, srv.URL)
 	t.Setenv(api.EnvSupabaseAnonKey, "test-key")
 	token := "x." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"user-a"}`)) + ".x"
@@ -317,4 +316,48 @@ func TestB35QuitWaitsForTheWriteBeingSent(t *testing.T) {
 	if s := strings.Join(got, " "); s != "running switch idle" {
 		t.Errorf("arrived %q by the time tpom is gone", s)
 	}
+}
+
+// B60: quitting lets go of the running timer's lock, but only after its live
+// status is taken down: another window's timer could be wiped otherwise.
+func TestB60QuitFreesTheTimerLast(t *testing.T) {
+	clearing, answer := make(chan bool, 1), make(chan bool)
+	client, out := quitting(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "live_state") && r.Method != "GET" {
+			select {
+			case clearing <- true:
+			default:
+			}
+			<-answer
+		}
+		w.Write([]byte(`[{"id":1,"name":"Maths"}]`))
+	})
+	if _, err := client.ListHabits(); err != nil { // used once: the subjects are known
+		t.Fatal(err)
+	}
+	var m tea.Model = app.New(client)
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(" ")})
+	am := m.(app.Model)
+	leave := am.LeaveLive()
+	gone := make(chan bool)
+	go func() {
+		defer close(gone)
+		finishRun(leaving{client, leave}, &am, nil, leave != nil, out, out)
+	}()
+	select {
+	case <-clearing:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the live status is not taken down")
+	}
+	if unlock, ok := client.LockRunning(); ok {
+		unlock()
+		t.Error("the lock is free while the live status is still being taken down")
+	}
+	close(answer)
+	<-gone
+	unlock, ok := client.LockRunning()
+	if !ok {
+		t.Fatal("the lock is still held after quitting")
+	}
+	unlock()
 }

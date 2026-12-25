@@ -116,6 +116,19 @@ func (m *Model) Forget() {
 	m.run = nil
 }
 
+// Close lets go of the locks this window holds: that of the running timer and
+// those of its notes, which stay. The model is not used after it.
+func (m *Model) Close() {
+	if m.unlock != nil {
+		m.unlock()
+		m.unlock = nil
+	}
+	for _, r := range append(m.waiting, m.run) {
+		r.Free()
+	}
+	m.run, m.waiting = nil, nil
+}
+
 // Recover takes the runs tpom was closed during, before the first screen: a
 // save that was cut off is finished, a run of a minute or more is offered at
 // the save question, and a shorter one is dropped.

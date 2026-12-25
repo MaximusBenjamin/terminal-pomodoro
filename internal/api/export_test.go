@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/store"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/testhome"
 )
 
 // exportServer answers like PostgREST: at most 1,000 rows a request, in the
@@ -77,8 +78,7 @@ const oddName = "Größe, \"π\"\nline two 📚"
 // everything else.
 func exportClient(t *testing.T) (*Client, *exportServer, string) {
 	t.Helper()
-	home := t.TempDir()
-	setHome(t, home)
+	home := testhome.New(t)
 	s := &exportServer{t: t, tables: map[string][]map[string]any{
 		"habits": {
 			{"id": 1, "name": oddName, "color": "#fff", "archived": false, "counts_for_streak": true, "created_at": "2026-01-02T03:04:05Z"},

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/testhome"
 )
 
 // B37/B38: the subjects and "setup is done" are remembered from each good read,
@@ -30,9 +31,7 @@ func TestB37SubjectsAndSetupAreRemembered(t *testing.T) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	testhome.New(t)
 	t.Setenv(EnvSupabaseURL, srv.URL)
 	t.Setenv(EnvSupabaseAnonKey, "test-key")
 	token := "x." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"user-a"}`)) + ".x"
@@ -103,9 +102,7 @@ func TestB37LoadProblem(t *testing.T) {
 // B37: the subjects and the settings arrive side by side: remembering one does
 // not undo the other.
 func TestB37RememberedSideBySide(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	testhome.New(t)
 	c := NewClientWithToken("x." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"user-a"}`)) + ".x")
 	for i := 1; i <= 200; i++ {
 		var wg sync.WaitGroup

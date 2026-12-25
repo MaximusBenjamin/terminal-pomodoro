@@ -14,6 +14,7 @@ import (
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/testhome"
 )
 
 // These tests drive the whole app against a made-up account with many
@@ -42,9 +43,7 @@ func listServer(t *testing.T, n int, todoText func(int) string) *api.Client {
 		_ = json.NewEncoder(w).Encode(rows)
 	}))
 	t.Cleanup(ts.Close)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	testhome.New(t)
 	t.Setenv(api.EnvSupabaseURL, ts.URL)
 	t.Setenv(api.EnvSupabaseAnonKey, "made-up-key")
 	return api.NewClientWithToken("test")
@@ -318,8 +317,7 @@ func TestB40ListsWithAMessageBelow(t *testing.T) {
 }
 
 func TestB40LogWithAMessageBelow(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("USERPROFILE", t.TempDir())
+	testhome.New(t)
 	c, err := api.NewOfflineClient()
 	if err != nil {
 		t.Fatal(err)

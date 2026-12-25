@@ -15,6 +15,7 @@ import (
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/testhome"
 )
 
 // testApp is the app signed in to a made-up server, driven as Bubble Tea would
@@ -51,9 +52,7 @@ func newTestApp(t *testing.T) *testApp {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	testhome.New(t)
 	t.Setenv(api.EnvSupabaseURL, srv.URL)
 	t.Setenv(api.EnvSupabaseAnonKey, "test-key")
 	token := "x." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"user-a"}`)) + ".x"
@@ -68,6 +67,7 @@ func newTestApp(t *testing.T) *testApp {
 		t.Fatal(err)
 	}
 	a.m = New(c)
+	t.Cleanup(func() { m := a.m.(Model); m.Close() })
 	a.send(tea.WindowSizeMsg{Width: 120, Height: 40})
 	return a
 }
