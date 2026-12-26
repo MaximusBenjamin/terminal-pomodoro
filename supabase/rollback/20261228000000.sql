@@ -2,6 +2,9 @@
 -- replaced (as 20261226000000_account_limits.sql made them) and drop the two it
 -- added. Deploy the previous `board` function first: the new one reads
 -- public_board_page(). No data is touched.
+-- Afterwards also run, or the migration stays recorded as applied and cannot be
+-- applied again:
+--   supabase migration repair --status reverted 20261228000000
 create or replace function public.board_page(period text)
 returns jsonb
 language plpgsql stable security definer set search_path = '' set work_mem = '32MB'
