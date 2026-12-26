@@ -531,7 +531,12 @@ func (c *Client) sendQueued(res *PendingResult, wait bool) {
 	}) != nil {
 		return
 	}
+	held := c.unmoved() // read after the queue: what is in it was noted before
 	for _, row := range rows {
+		if isHeld(row, held) {
+			c.queue.failed(errors.New("your offline hours have not finished moving"))
+			continue
+		}
 		c.send(row, func(row map[string]interface{}, err error) {
 			switch {
 			case err == nil:
@@ -546,6 +551,19 @@ func (c *Client) sendQueued(res *PendingResult, wait bool) {
 			}
 		})
 	}
+}
+
+// isHeld reports whether row is one of the held sessions, as keepAgain queued
+// it: at its start, or a few seconds later where that was taken.
+func isHeld(row map[string]interface{}, held map[int]NewSession) bool {
+	n := sessionOf(row)
+	for _, h := range held {
+		later := n.Start.Sub(h.Start)
+		if h.HabitID == n.HabitID && h.ActualSeconds == n.ActualSeconds && later >= 0 && later < time.Minute {
+			return true
+		}
+	}
+	return false
 }
 
 // send tries one queued row. It reads the sessions on the server around it: a

@@ -35,6 +35,11 @@ type offlineData struct {
 	Sessions []apiSession `json:"sessions"`
 	Todos    []apiTodo    `json:"todos"`
 	Sent     []sentCut    `json:"sent,omitempty"`
+	// Handed holds, per account, the sessions of this file that a move gave
+	// the send queue, by their ids here and as queued. It is written before
+	// the queue: a move tried again queues them as they were and never posts
+	// them, and the queue sends none of them while this file is there.
+	Handed map[string]map[int]NewSession `json:"handed,omitempty"`
 }
 
 // sentCut is a session of the file that was sent to an account not as it is.
@@ -720,18 +725,21 @@ func (c *Client) UploadOffline() (OfflineSummary, error) {
 	}
 
 	var sessions, refused []NewSession
+	handed := map[int]NewSession{} // the refused, by their ids in the file
 	// By the server's clock, as a wrong one here is how a session comes to end
 	// in the future. One set aside too early is sent a moment later.
 	latest := time.Now().Add(-c.clockAhead() + time.Minute)
 	for _, se := range d.Sessions {
-		if id, ok := idMap[se.HabitID]; ok {
+		if n, ok := d.Handed[c.userID][se.ID]; ok { // by a try that was stopped
+			refused, handed[se.ID] = append(refused, n), n
+		} else if id, ok := idMap[se.HabitID]; ok {
 			n := NewSession{
 				HabitID: id, PlannedMinutes: se.PlannedMinutes, ActualSeconds: se.ActualSeconds,
 				OvertimeSeconds: se.OvertimeSeconds, Completed: se.Completed,
 				Start: se.StartTime.Truncate(time.Second), // as it is sent
 			}
 			if checkLimits(n.Start, n.ActualSeconds, n.OvertimeSeconds, n.PlannedMinutes, latest) != nil {
-				refused = append(refused, n)
+				refused, handed[se.ID] = append(refused, n), n
 			} else {
 				sessions = append(sessions, n)
 			}
@@ -769,8 +777,19 @@ func (c *Client) UploadOffline() (OfflineSummary, error) {
 	}
 
 	// Last, so that a move that fails sets nothing aside; before the file goes.
-	if err := c.keepAgain(refused); err != nil {
-		return sum, fmt.Errorf("keeping the sessions that cannot be moved: %w", err)
+	// Noted in the file first (see offlineData.Handed).
+	if len(refused) > 0 {
+		if d.Handed == nil {
+			d.Handed = map[string]map[int]NewSession{}
+		}
+		d.Handed[c.userID] = handed
+		err := store.write(d)
+		if err == nil {
+			err = c.keepAgain(refused)
+		}
+		if err != nil {
+			return sum, fmt.Errorf("keeping the sessions that cannot be moved: %w", err)
+		}
 	}
 
 	backup := strings.TrimSuffix(p, ".json") + "-uploaded-" + time.Now().Format("20060102-150405") + ".json"
@@ -867,6 +886,18 @@ func (c *Client) moveSessions(sessions []NewSession, names map[int]string, sum *
 		count(seconds)
 	}
 	return nil
+}
+
+// unmoved are the sessions that a move of the offline file, not yet over, has
+// given the queue. Sent now, one could be stored at an earlier start, as with a
+// fast clock, and a later try of the move would not know it there.
+func (c *Client) unmoved() map[int]NewSession {
+	p, err := offlinePath()
+	if err != nil {
+		return nil
+	}
+	d, _ := (&offlineStore{path: p}).read() // a damaged file holds nothing back
+	return d.Handed[c.userID]
 }
 
 // sameSession reports whether two have the subject, start second and length in

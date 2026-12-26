@@ -1461,11 +1461,74 @@ func blockBackup(t *testing.T) (unblock func()) {
 	}
 }
 
+// blockQueue keeps the queue from being written, as when tpom is stopped just
+// before that. It cannot while there is a queue file.
+func blockQueue(t *testing.T, account *Client) (unblock func()) {
+	t.Helper()
+	path, err := outboxPath(account.userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.Mkdir(path, 0700) != nil {
+		return func() {}
+	}
+	return func() {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// With a fast clock a session that has just ended is set aside, and the queue
+// sends it at an earlier start. A move stopped on the way, at whatever step,
+// with starts of the app before it is tried again, stores it once.
+func TestStoppedMoveWithAFastClockStoresOnce(t *testing.T) {
+	for _, fast := range []time.Duration{2 * time.Minute, 10 * time.Minute, time.Hour} {
+		for _, stop := range []string{"before the queue", "before the file is set aside"} {
+			for _, later := range []bool{false, true} { // by the retry the time has passed
+				name := fmt.Sprint(fast, " fast, stopped ", stop, ", later ", later)
+				s, account, off, maths, _ := moving(t)
+				s.ahead = -fast
+				stored(t, off, maths, time.Now().Add(-30*time.Minute).Truncate(time.Second), 1800)
+				var unblock func()
+				if stop == "before the queue" {
+					unblock = blockQueue(t, account)
+				} else {
+					unblock = blockBackup(t)
+				}
+				if _, err := account.UploadOffline(); err == nil || !HasOfflineData() {
+					t.Fatalf("%s: the move was not stopped: %v", name, err)
+				}
+				unblock()
+				res := atStart(t, account)
+				if len(s.held()) != 0 {
+					t.Errorf("%s: sent before the move was over: %v", name, s.held())
+				}
+				if res.Left > 0 && res.Reason != "your offline hours have not finished moving" {
+					t.Errorf("%s: waits for %q", name, res.Reason)
+				}
+				if later {
+					s.locked(func() { s.ahead = 0 })
+				}
+				move(t, account)
+				atStart(t, account)
+				if got := s.held(); len(got) != 1 || !strings.HasSuffix(got[0], " 1800") {
+					t.Errorf("%s: the account holds %v", name, got)
+				}
+				if q, r := queued(t, account), refusedRows(t, account); len(q)+len(r) != 0 {
+					t.Errorf("%s: queued %v, refused %v", name, q, r)
+				}
+			}
+		}
+	}
+}
+
 // Random offline files with sessions that move and sessions the database
 // refuses, moved over tries with requests that fail or lose their reply, and
-// tries stopped just before the file is set aside, with starts of the app in
-// between. In the end each good session is in the account once, and each
-// refused one is once in the queue or the refused file.
+// tries stopped just before the queue or just before the file is set aside,
+// with starts of the app in between, on a computer whose clock may be fast and
+// sessions that have just ended by it. In the end each good session is in the
+// account once, and each refused one is once in the queue or the refused file.
 func TestRefusedOfflineSessionsGenerated(t *testing.T) {
 	seed := uint64(time.Now().UnixNano())
 	if n, err := strconv.ParseUint(os.Getenv("TPOM_TEST_SEED"), 10, 64); err == nil {
@@ -1494,6 +1557,22 @@ func TestRefusedOfflineSessionsGenerated(t *testing.T) {
 			}
 		}
 		var good, bad []string // "start length"
+		// A fast clock, and sessions that ended by it in that margin: more
+		// than the margin apart, as the queue moves one back by it. Each has a
+		// length of its own, over those of the others.
+		recent := map[int]bool{}
+		if r.IntN(2) == 0 {
+			fast := time.Duration(2+r.IntN(60)) * time.Minute
+			s.ahead = -fast
+			end := time.Now().Add(-time.Duration(r.Int64N(int64(fast / 2)))).Truncate(time.Second)
+			for i := range 1 + r.IntN(3) {
+				length := 4000 + i
+				start := end.Add(-time.Duration(length) * time.Second)
+				stored(t, off, maths, start, length)
+				recent[length] = true
+				end = start.Add(-fast - 10*time.Minute)
+			}
+		}
 		for i := range 1 + r.IntN(8) {
 			start := onDay(24*i, r.IntN(600))
 			se := apiSession{HabitID: maths, ActualSeconds: 1 + r.IntN(3600), PlannedMinutes: 25, StartTime: start}
@@ -1542,15 +1621,23 @@ func TestRefusedOfflineSessionsGenerated(t *testing.T) {
 			unblock := func() {}
 			if stops > 0 && r.IntN(2) == 0 {
 				stops--
-				unblock = blockBackup(t)
+				if r.IntN(2) == 0 {
+					unblock = blockQueue(t, account)
+				} else {
+					unblock = blockBackup(t)
+				}
 			}
 			account.UploadOffline()
 			unblock()
 			if r.IntN(2) == 0 {
 				atStart(t, account)
 			}
+			if r.IntN(3) == 0 { // the time has passed, or the clock is right again
+				s.locked(func() { s.ahead = 0 })
+			}
 		}
 		s.failing(nil)
+		s.locked(func() { s.ahead = 0 })
 		atStart(t, account)
 
 		var there, here []string
@@ -1571,7 +1658,15 @@ func TestRefusedOfflineSessionsGenerated(t *testing.T) {
 				if se.HabitID != on {
 					t.Errorf("seed %d round %d: a session on subject %d, want %d", seed, round, se.HabitID, on)
 				}
-				there = append(there, fmt.Sprint(se.StartTime.Unix(), " ", se.ActualSeconds))
+				// A recent one may be at an earlier start: by its length.
+				if recent[se.ActualSeconds] {
+					delete(recent, se.ActualSeconds)
+				} else {
+					there = append(there, fmt.Sprint(se.StartTime.Unix(), " ", se.ActualSeconds))
+				}
+			}
+			if len(recent) != 0 {
+				t.Errorf("seed %d round %d: recent sessions not in the account: %v", seed, round, recent)
 			}
 		})
 		rows := queued(t, account)
