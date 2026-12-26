@@ -1,7 +1,8 @@
--- Tests for board_page() and board_people() (20261224000000_board_page.sql):
--- every reply is compared with a plain full count made here from the raw
--- tables, on boards of 1 to 3,000 people and on a few hundred random ones,
--- followed by the named situations. Run by run-sql-tests.sh in a throwaway
+-- Tests for the board of the app, board_page(), and of the website,
+-- public_board_page() (20261228000000_board_everyone.sql): every reply of both
+-- is compared with one plain full count made here from the raw tables, on
+-- boards of 1 to 3,000 people and on a few hundred random ones, followed by the
+-- named situations. Run by run-sql-tests.sh in a throwaway
 -- container; everything happens in one transaction that is rolled back.
 
 begin;
@@ -14,6 +15,22 @@ create function pg_temp.monday4(tz text) returns timestamptz language sql stable
   select (d - (extract(isodow from d)::int - 1) + time '04:00') at time zone tz
   from (select ((now() at time zone tz) - interval '4 hours')::date as d) x
 $$;
+
+-- A time zone in which it is now the local time target.
+create function pg_temp.zone_at(target timestamp) returns text language plpgsql as $$
+declare
+  off interval := date_trunc('second', target - (now() at time zone 'UTC'));
+  secs int := abs(extract(epoch from off))::int;
+  zone text;
+begin
+  -- POSIX offsets count westwards, hence the flipped sign.
+  zone := format('TST%s%s:%s:%s', case when off >= interval '0' then '-' else '+' end, secs / 3600,
+                 lpad((secs / 60 % 60)::text, 2, '0'), lpad((secs % 60)::text, 2, '0'));
+  if abs(extract(epoch from (now() at time zone zone) - target)) > 2 then
+    raise exception 'zone % is not at %', zone, target;
+  end if;
+  return zone;
+end $$;
 
 -- One made-up person: week_secs logged on Monday of this week, old_secs before
 -- it. Returns their id.
@@ -46,12 +63,12 @@ create function pg_temp.empty() returns void language sql as $$
 $$;
 
 -- The plain count -------------------------------------------------------------
--- Everyone, with their minutes in both periods, worked out from the raw rows:
+-- Everyone, with their minutes in each period, worked out from the raw rows:
 -- the seconds of each 4:00 day, a running timer on today, at most 16 hours a
 -- day.
 create temp table t_plain (
   id uuid primary key, name text, handle text, listed boolean,
-  since timestamptz, week_min bigint, all_min bigint
+  since timestamptz, today_min bigint, week_min bigint, all_min bigint, seat bigint
 ) on commit drop;
 
 create function pg_temp.recount() returns void language plpgsql as $$
@@ -61,8 +78,11 @@ begin
   select u.id, coalesce(nullif(btrim(s.display_name), ''), 'Someone'), s.public_handle,
          s.setup_done,
          ls.studying_since,
+         floor((coalesce(d.today, 0) + 30) / 60),
          floor((coalesce(d.week, 0) + 30) / 60),
-         floor((coalesce(d.ever, 0) + 30) / 60)
+         floor((coalesce(d.ever, 0) + 30) / 60),
+         case when s.setup_done then
+           count(*) filter (where s.setup_done) over (order by u.created_at, u.id) - 1 end
   from auth.users u
   join public.user_settings s on s.user_id = u.id
   left join (select user_id, studying_since from public.live_status
@@ -70,6 +90,7 @@ begin
   cross join lateral (select ((now() at time zone s.timezone) - interval '4 hours')::date as today) t
   left join lateral (
     select sum(least(q.secs, 57600)) as ever,
+           sum(least(q.secs, 57600)) filter (where q.day = t.today) as today,
            sum(least(q.secs, 57600))
              filter (where q.day between t.today - (extract(isodow from t.today)::int - 1) and t.today) as week
     from (select x.day, sum(x.secs) as secs
@@ -83,51 +104,82 @@ begin
   ) d on true;
 end $$;
 
+-- The website's page of `show` rows against the plain count.
+create function pg_temp.check_site(period text, show int, find text default '') returns jsonb language plpgsql as $$
+declare got jsonb; want jsonb;
+begin
+  -- The board function calls as nobody.
+  perform set_config('request.jwt.claim.sub', '', true);
+  got := public.public_board_page(period, show, find);
+  with q as (
+    select p.*, case period when 'today' then today_min when 'week' then week_min else all_min end as m
+    from t_plain p where p.listed
+  ), placed as (
+    select q.*, row_number() over (order by m desc, (m > 0 and since is not null) desc, lower(name), id) as i,
+           case when m > 0 then 1 + (select count(*) from q o where o.m > q.m) end as rk
+    from q
+  ), matching as (
+    select *, row_number() over (order by i) as nr from placed where lower(name) like '%' || lower(find) || '%'
+  )
+  select jsonb_build_object(
+    'period', period,
+    'listed', count(*),
+    'ranked', count(rk),
+    'top', coalesce(max(m), 0),
+    'matches', (select count(*) from matching),
+    'rows', coalesce((select jsonb_agg(jsonb_build_object('rank', rk, 'id', seat, 'name', name, 'handle', handle,
+                        'minutes', m, 'studying', since is not null) order by nr) from matching where nr <= show), '[]'),
+    'studying', count(since))
+  into want from placed;
+  if (got - 'rows' - 'studyingNow' - 'generatedAt')
+       || jsonb_build_object('rows', (select coalesce(jsonb_agg(x - 'streak' order by nr), '[]')
+                                      from jsonb_array_elements(got -> 'rows') with ordinality y(x, nr)))
+     is distinct from want then
+    raise exception E'website, %, % rows: differs from the plain count\n got  %\n want %',
+      period, show, left(got::text, 1500), left(want::text, 1500);
+  end if;
+  return got;
+end $$;
+
 -- Calls board_page as me and compares the whole reply with the plain count.
 create function pg_temp.check_board(me uuid, period text) returns jsonb language plpgsql as $$
 declare
   got jsonb; want jsonb;
-  ids uuid[]; mins bigint[]; n int; at_ int; mine bigint; pct int; rows_ jsonb;
+  ids uuid[]; mins bigint[]; listed_ int; n int; at_ int; mine bigint; pct int; rows_ jsonb;
 begin
   perform set_config('request.jwt.claim.sub', me::text, true);
   got := public.board_page(period);
 
-  select coalesce(array_agg(id order by m desc, (since is not null) desc, lower(name), id), '{}'),
-         coalesce(array_agg(m order by m desc, (since is not null) desc, lower(name), id), '{}')
+  select array_agg(id order by m desc, (m > 0 and since is not null) desc, lower(name), id),
+         array_agg(m order by m desc, (m > 0 and since is not null) desc, lower(name), id)
     into ids, mins
   from (select p.*, case period when 'week' then week_min else all_min end as m
-        from t_plain p where p.listed or p.id = me) q
-  where m > 0;
-  n := cardinality(ids);
+        from t_plain p where p.listed or p.id = me) q;
+  listed_ := cardinality(ids);
+  n := (select count(*) from unnest(mins) x where x > 0);
   at_ := array_position(ids, me);
   mine := mins[at_];
 
-  if at_ is not null and n >= 50 then
-    pct := (100 * (select count(*) from unnest(mins) x where x < mine)) / (n - 1);
+  if mine > 0 and n >= 50 then
+    pct := (100 * (select count(*) from unnest(mins) x where x > 0 and x < mine)) / (n - 1);
     if pct < 50 then pct := null; end if;
   end if;
 
   select coalesce(jsonb_agg(jsonb_build_object(
            'user_id', p.id, 'display_name', p.name, 'handle', p.handle,
            'minutes', mins[i], 'studying_since', p.since, 'is_me', p.id = me,
-           'rank', 1 + (select count(*) from unnest(mins) x where x > mins[i]),
+           'rank', case when mins[i] > 0 then 1 + (select count(*) from unnest(mins) x where x > mins[i]) end,
            'position', i) order by i), '[]'::jsonb)
     into rows_
-  from generate_series(1, n) i
+  from generate_series(1, listed_) i
   join t_plain p on p.id = ids[i]
-  where n <= 30 or i <= 10 or i between at_ - 3 and at_ + 3;
-
-  if at_ is null then
-    rows_ := rows_ || (select jsonb_build_object(
-      'user_id', p.id, 'display_name', p.name, 'handle', p.handle,
-      'minutes', 0, 'studying_since', p.since, 'is_me', true,
-      'rank', null, 'position', null) from t_plain p where p.id = me);
-  end if;
+  where listed_ <= 30 or i <= 10 or i between at_ - 3 and at_ + 3;
 
   want := jsonb_build_object(
+    'listed', listed_,
     'people', n,
-    'rank', case when at_ is not null then 1 + (select count(*) from unnest(mins) x where x > mine) end,
-    'to_next_minutes', (select min(x) from unnest(mins) x where x > mine) - mine,
+    'rank', case when mine > 0 then 1 + (select count(*) from unnest(mins) x where x > mine) end,
+    'to_next_minutes', case when mine > 0 then (select min(x) from unnest(mins) x where x > mine) - mine end,
     'ahead_percent', pct,
     'rows', rows_);
 
@@ -138,9 +190,9 @@ begin
   return got;
 end $$;
 
--- The positions of the returned rows, "-" for the unranked one.
+-- The positions of the returned rows, "-" for people without a rank.
 create function pg_temp.positions(reply jsonb) returns text language sql as $$
-  select string_agg(coalesce(r ->> 'position', '-'), ',' order by ord)
+  select string_agg(case when r ->> 'rank' is null then '-' else r ->> 'position' end, ',' order by ord)
   from jsonb_array_elements(reply -> 'rows') with ordinality x(r, ord)
 $$;
 create function pg_temp.series(a int, b int) returns text language sql as $$
@@ -171,7 +223,9 @@ begin
     halfway := pg_temp.person('Halfway', 3600 * 5, 0, 'Europe/Amsterdam', false);
     analyze;
     perform pg_temp.recount();
+    perform pg_temp.check_site('today', 50);
     foreach period in array array['week', 'all'] loop
+      perform pg_temp.check_site(period, case when size > 300 then 50 else 1000 end);
       for me in
         select id from (
           select id, row_number() over (order by case period when 'week' then week_min else all_min end desc,
@@ -221,7 +275,10 @@ begin
       end if;
     end loop;
     perform pg_temp.recount();
+    perform pg_temp.check_site('today', 1 + floor(random() * 90)::int);
     foreach period in array array['week', 'all'] loop
+      perform pg_temp.check_site(period, 1000);
+      perform pg_temp.check_site(period, 1 + floor(random() * 10)::int, 'sAm');
       for me in select id from t_plain order by random() limit 6 loop
         perform pg_temp.check_board(me, period);
         checked := checked + 1;
@@ -255,9 +312,10 @@ begin
   end if;
 end $$;
 
--- 4. No hours this week: not ranked, not counted, own row still there.
+-- 4. No hours this week: listed for everyone, last, without a rank, by name.
+--    Above 30 listed the gap and the neighbours count them too.
 do $$
-declare idle uuid; other uuid; r jsonb;
+declare idle uuid; other uuid; i int; r jsonb;
 begin
   perform pg_temp.empty();
   other := pg_temp.person('Ann', 3600);
@@ -269,9 +327,30 @@ begin
     raise exception 'idle: %', r;
   end if;
   r := pg_temp.check_board(other, 'week');
-  if jsonb_array_length(r -> 'rows') <> 1 then raise exception 'idle shown to another: %', r; end if;
+  if pg_temp.positions(r) <> '1,-' or r #>> '{rows,1,display_name}' <> 'Idle' then
+    raise exception 'idle for another: %', r;
+  end if;
   r := pg_temp.check_board(idle, 'all');
   if (r ->> 'rank')::int <> 1 then raise exception 'idle all time: %', r; end if;
+  -- A timer that has just started is still 0 minutes: by name like the rest.
+  perform pg_temp.person('Zoe', 0);
+  perform pg_temp.person('ben', 0);
+  perform pg_temp.studying((select user_id from public.user_settings where display_name = 'Zoe'), '5 seconds');
+  perform pg_temp.recount();
+  r := pg_temp.check_site('week', 50);
+  if (select string_agg(x ->> 'name', ',' order by nr) from jsonb_array_elements(r -> 'rows') with ordinality y(x, nr))
+     is distinct from 'Ann,ben,Idle,Zoe' then
+    raise exception 'by name: %', r;
+  end if;
+  for i in 1..26 loop perform pg_temp.person('M ' || lpad(i::text, 2, '0'), 0); end loop;
+  perform pg_temp.recount();
+  if jsonb_array_length(pg_temp.check_board(idle, 'week') -> 'rows') <> 30 then raise exception '30 listed: not all shown'; end if;
+  perform pg_temp.person('Yann', 0);
+  perform pg_temp.recount();
+  r := pg_temp.check_board((select user_id from public.user_settings where display_name = 'M 20'), 'week');
+  if (r ->> 'listed')::int <> 31 or jsonb_array_length(r -> 'rows') <> 17 or r #>> '{rows,10,display_name}' <> 'M 17' then
+    raise exception '31 listed: %', r;
+  end if;
 end $$;
 
 -- 5. A percentage only from 50 ranked people.
@@ -328,21 +407,13 @@ end $$;
 do $$
 declare
   utc timestamp := now() at time zone 'UTC';
-  zone text[] := '{}'; who uuid[] := '{}'; target timestamp; off interval; hid bigint; t text; r jsonb;
+  zone text[] := '{}'; who uuid[] := '{}'; target timestamp; hid bigint; t text; r jsonb;
 begin
   perform pg_temp.empty();
   foreach t in array array['04:01', '03:59'] loop
     target := date_trunc('week', utc)::date + t::time;
     if target - utc < interval '-84 hours' then target := target + interval '7 days'; end if;
-    off := date_trunc('second', target - utc);
-    -- POSIX offsets count westwards, hence the flipped sign.
-    zone := zone || ('TST' || case when off >= interval '0' then '-' else '+' end
-      || floor(abs(extract(epoch from off)) / 3600)::int
-      || ':' || lpad((floor(abs(extract(epoch from off)) / 60)::int % 60)::text, 2, '0')
-      || ':' || lpad((abs(extract(epoch from off))::int % 60)::text, 2, '0'));
-    if abs(extract(epoch from (now() at time zone zone[cardinality(zone)]) - target)) > 2 then
-      raise exception 'zone % is not at %', zone[cardinality(zone)], target;
-    end if;
+    zone := zone || pg_temp.zone_at(target);
   end loop;
   who := array[pg_temp.person('Just started', 0, 0, zone[1]), pg_temp.person('Not yet', 0, 0, zone[2])];
   foreach hid in array (select array_agg(id) from public.habits) loop
@@ -431,7 +502,40 @@ begin
   end loop;
 end $$;
 
--- 12. Who may call what.
+-- 12. Seconds over several days: 4 x 3617 s is more than 14419 s. Rounded per
+--     day it was less, and the website turned the two around.
+do $$
+declare
+  zone text; friday timestamp := date_trunc('week', now() at time zone 'UTC') + interval '4 days 12 hours';
+  who uuid; x record; r jsonb; days_ numeric;
+begin
+  perform pg_temp.empty();
+  if friday - (now() at time zone 'UTC') > interval '84 hours' then friday := friday - interval '7 days'; end if;
+  zone := pg_temp.zone_at(friday);
+  for x in select * from (values ('Ann', 3617, 4), ('Bob', 14419, 1), ('Cas', 3629, 1), ('Dee', 3600, 1), ('Eve', 18, 1)) v(name, secs, n) loop
+    who := pg_temp.person(x.name, 0, 0, zone);
+    insert into public.sessions (user_id, habit_id, planned_minutes, actual_seconds, start_time)
+    select h.user_id, h.id, 25, x.secs, (date_trunc('week', friday) + d * interval '1 day' + interval '10 hours') at time zone zone
+    from public.habits h, generate_series(0, x.n - 1) d
+    where h.user_id = who;
+  end loop;
+  perform pg_temp.recount();
+  foreach zone in array array['week', 'all'] loop
+    r := pg_temp.check_site(zone, 50);
+    if (select string_agg(concat_ws(' ', y ->> 'rank', y ->> 'name', y ->> 'minutes'), ', ' order by nr)
+        from jsonb_array_elements(r -> 'rows') with ordinality z(y, nr))
+       is distinct from '1 Ann 241, 2 Bob 240, 3 Cas 60, 3 Dee 60, Eve 0' then
+      raise exception 'website, %: %', zone, r;
+    end if;
+    for x in select id from t_plain loop perform pg_temp.check_board(x.id, zone); end loop;
+  end loop;
+  -- What widgets rank by: the days add up to the seconds.
+  select sum(value::numeric) into days_
+  from public.public_leaderboard() l, jsonb_each_text(l.days) where l.display_name = 'Ann';
+  if round(days_ * 3600) is distinct from 4 * 3617 then raise exception 'days of Ann add up to % h', days_; end if;
+end $$;
+
+-- 13. Who may call what.
 do $$
 declare f record;
 begin
@@ -445,11 +549,18 @@ begin
      or has_function_privilege('authenticated', 'public.board_people()', 'execute') then
     raise exception 'an app can call board_people';
   end if;
+  if has_function_privilege('anon', 'public.public_board_page(text, integer, text)', 'execute')
+     or has_function_privilege('authenticated', 'public.public_board_page(text, integer, text)', 'execute')
+     or not has_function_privilege('service_role', 'public.public_board_page(text, integer, text)', 'execute')
+     or has_function_privilege('authenticated', 'public.board_ranked(text)', 'execute')
+     or has_function_privilege('anon', 'public.board_ranked(text)', 'execute') then
+    raise exception 'public_board_page is for the board function only, board_ranked for nobody';
+  end if;
   for f in select proname, prosecdef, proconfig from pg_proc
-           where proname in ('board_page', 'board_people') loop
-    -- board_page also has room in memory for a large board's days.
+           where proname in ('board_page', 'board_people', 'board_ranked', 'public_board_page') loop
+    -- board_ranked also has room in memory for a large board's days.
     if not f.prosecdef or f.proconfig is distinct from
-       (case f.proname when 'board_page' then array['search_path=""', 'work_mem=32MB']
+       (case f.proname when 'board_ranked' then array['search_path=""', 'work_mem=32MB']
                        else array['search_path=""'] end) then
       raise exception '%: definer % config %', f.proname, f.prosecdef, f.proconfig;
     end if;

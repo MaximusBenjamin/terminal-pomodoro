@@ -282,8 +282,8 @@ begin
   reset role;
   set local role service_role;
   select * into l from public.public_leaderboard() where display_name = 'Stack';
-  perform pg_temp.want('public total', l.total_hours::text, '16.00');
-  perform pg_temp.want('public day', l.days ->> day::text, '16.00');
+  perform pg_temp.want('public total', l.total_hours::text, '16.000000');
+  perform pg_temp.want('public day', l.days ->> day::text, '16.000000');
   reset role;
   -- Their own rows, which their Stats add up, are complete.
   perform pg_temp.as_user(me);
@@ -346,8 +346,9 @@ begin
 
       perform pg_temp.want('everyone_board total', b.total_hours::text, round(w.total / 3600.0, 2)::text);
       perform pg_temp.want('everyone_board days', b.days::text, w.days::text);
-      perform pg_temp.want('public total', l.total_hours::text, round(w.total / 3600.0, 2)::text);
-      perform pg_temp.want('public days', l.days::text,
+      perform pg_temp.want('public total', l.total_hours::text, round(w.total / 3600.0, 6)::text);
+      perform pg_temp.want('public days',
+        (select coalesce(jsonb_object_agg(k, round(v::numeric, 2)), '{}') from jsonb_each_text(l.days) e(k, v))::text,
         (select coalesce(jsonb_object_agg(k, v), '{}') from jsonb_each(w.days) e(k, v)
          where k::date > w.today - 7 and k::date <= w.today)::text);
       perform pg_temp.want('profile days', (p -> 'days')::text, w.days::text);
