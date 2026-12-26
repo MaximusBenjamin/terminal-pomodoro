@@ -208,4 +208,124 @@ describe.each(copies)('%s', (_name, b) => {
 			expect(board.studyingNow).toEqual([{ id: 1, name: 'Bo', handle: null, since: '2026-12-17T11:00:00.000Z' }]);
 		});
 	});
+
+	// 2026-12-17 is a Thursday. The /board page's ranking, by board_page()'s rules.
+	describe('pageOf', () => {
+		const now = new Date('2026-12-17T12:00:00Z');
+		const people = (...rows: Partial<BoardRow>[]) => rows.map((r, i) => b.personFromRow(row({ total_hours: 0, ...r }), i));
+		const worked = (name: string, hours: number) => ({
+			display_name: name,
+			total_hours: hours,
+			days: { '2026-12-17': hours }
+		});
+		const week = { period: 'week' as const, show: 50, find: '' };
+		const shown = (rows: import('./board').PageRow[]) => rows.map((r) => [r.rank, r.name, r.minutes]);
+
+		it('ranks whole minutes: equal minutes share a rank and people without time are not ranked', () => {
+			const page = b.pageOf(people(worked('Dan', 0), worked('bea', 2), worked('Cleo', 1.999), worked('Abe', 1)), now, week);
+			expect(shown(page.rows)).toEqual([
+				[1, 'bea', 120],
+				[1, 'Cleo', 120],
+				[3, 'Abe', 60]
+			]);
+			expect(page).toMatchObject({ listed: 4, ranked: 3, matches: 3, top: 120 });
+		});
+
+		it('ranks each period on its own', () => {
+			const ps = people(
+				{ display_name: 'Old', total_hours: 90, days: {} },
+				{ display_name: 'Mon', total_hours: 5, days: { '2026-12-14': 5 } },
+				worked('Now', 1)
+			);
+			const names = (period: import('./board').Period) => b.pageOf(ps, now, { ...week, period }).rows.map((r) => r.name);
+			expect(names('today')).toEqual(['Now']);
+			expect(names('week')).toEqual(['Mon', 'Now']);
+			expect(names('all')).toEqual(['Old', 'Mon', 'Now']);
+		});
+
+		it('counts a running timer, and it goes first among equals', () => {
+			const page = b.pageOf(
+				people(worked('Ann', 1), { display_name: 'Zed', studying_since: '2026-12-17T11:00:00Z' }),
+				now,
+				week
+			);
+			expect(shown(page.rows)).toEqual([
+				[1, 'Zed', 60],
+				[1, 'Ann', 60]
+			]);
+			expect(page.rows[0].studying).toBe(true);
+		});
+
+		it('a running timer cannot take today past 16 hours', () => {
+			const [p] = people({
+				total_hours: 40,
+				days: { '2026-12-15': 16, '2026-12-17': 15.5 },
+				studying_since: '2026-12-17T10:00:00Z'
+			});
+			const minutes = (period: import('./board').Period) => b.pageOf([p], now, { ...week, period }).rows[0].minutes;
+			expect(minutes('today')).toBe(16 * 60);
+			expect(minutes('week')).toBe(32 * 60);
+			expect(minutes('all')).toBe(40.5 * 60);
+		});
+
+		it('sends the first rows; find looks through everyone, also people without time', () => {
+			const ps = people(worked('Sam one', 3), worked('Ann', 2), worked('Bo', 1), worked('Sam two', 0));
+			const first = b.pageOf(ps, now, { ...week, show: 2 });
+			expect(first.rows.map((r) => r.name)).toEqual(['Sam one', 'Ann']);
+			expect(first).toMatchObject({ listed: 4, ranked: 3, matches: 3 });
+			const found = b.pageOf(ps, now, { ...week, find: ' SAM ' });
+			expect(shown(found.rows)).toEqual([
+				[1, 'Sam one', 180],
+				[null, 'Sam two', 0]
+			]);
+			expect(found).toMatchObject({ matches: 2, ranked: 3, top: 180 });
+			expect(b.pageOf(ps, now, { ...week, find: 'nobody' }).rows).toEqual([]);
+		});
+
+		it('names the 5 longest-running timers and counts them all', () => {
+			const ps = people(
+				...Array.from({ length: 7 }, (_, i) => ({ studying_since: new Date(now.getTime() - i * 60000).toISOString() }))
+			);
+			const page = b.pageOf(ps, now, week);
+			expect(page.studying).toBe(7);
+			expect(page.studyingNow.map((e) => e.id)).toEqual([6, 5, 4, 3, 2]);
+		});
+
+		it('agrees with a plain full count on many made-up boards', () => {
+			let seed = 1;
+			const below = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+			for (let round = 0; round < 300; round++) {
+				const n = 1 + below(round % 10 === 0 ? 400 : 40);
+				// Few different values, so that ties happen.
+				const hours = Array.from({ length: n }, () => below(12) / 4);
+				const ps = people(...hours.map((h, i) => worked(`P${below(50)} ${i}`, h)));
+				const want = hours.map((h) => Math.round(h * 60)).filter((m) => m > 0);
+				const show = 1 + below(n + 5);
+				const page = b.pageOf(ps, now, { ...week, show });
+				const all = b.pageOf(ps, now, { ...week, show: n });
+				expect(page.rows).toEqual(all.rows.slice(0, show));
+				expect([all.listed, all.ranked, all.matches, all.rows.length]).toEqual([n, want.length, want.length, want.length]);
+				expect(new Set(all.rows.map((r) => r.id)).size).toBe(want.length);
+				all.rows.forEach((r, i) => {
+					expect(r.minutes).toBe(Math.round(hours[r.id] * 60));
+					expect(r.rank).toBe(1 + want.filter((m) => m > r.minutes).length);
+					if (i > 0) expect(r.minutes).toBeLessThanOrEqual(all.rows[i - 1].minutes);
+				});
+			}
+		});
+	});
+
+	describe('readAll', () => {
+		// A server that never answers with more than `cap` rows.
+		const server = (n: number, cap: number) => async (from: number, to: number) =>
+			Array.from({ length: n }, (_, i) => i).slice(from, Math.min(to + 1, from + cap));
+
+		it('gets every row past the row cap, once and in order', async () => {
+			for (const n of [0, 1, 999, 1000, 1001, 3000, 3001]) {
+				for (const cap of [1000, 10000]) {
+					expect(await b.readAll(server(n, cap))).toEqual(Array.from({ length: n }, (_, i) => i));
+				}
+			}
+		});
+	});
 });

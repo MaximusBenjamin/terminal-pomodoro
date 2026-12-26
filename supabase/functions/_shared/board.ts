@@ -5,8 +5,8 @@
 // import from web/). KEEP IN SYNC: web/src/lib/board.test.ts runs every test
 // against both copies.
 //
-// Framework-free: the endpoint uses it to build its reply, the /board page to
-// re-rank with running timers between polls, and widgets may copy it.
+// Framework-free: the endpoint uses it to build its replies, the /board page
+// takes its types from it, and widgets may copy it.
 
 /** One row as public_leaderboard() returns it (everyone who finished setup). */
 export interface BoardRow {
@@ -169,4 +169,108 @@ export function withLive(p: BoardPerson, now: Date): BoardPerson {
 	const h = liveSeconds(p, now) / 3600;
 	if (h === 0) return p;
 	return { ...p, today: p.today + h, week: p.week + h, allTime: p.allTime + h };
+}
+
+// The /board page's view: one period, ranked by the rules of board_page()
+// (migration 20261224000000_board_page.sql, as limited by 20261226000000):
+// only people with time are ranked, a running timer counts, at most 16 hours
+// count for today, and equal whole minutes share a rank.
+
+export type Period = 'today' | 'week' | 'all';
+
+export interface PageQuery {
+	period: Period;
+	/** How many rows to send. */
+	show: number;
+	/** Part of a name, or '' for the ranked board. */
+	find: string;
+}
+
+export interface PageRow {
+	/** 1-based; null without time in the period (only `find` returns those). */
+	rank: number | null;
+	id: number;
+	name: string;
+	handle: string | null;
+	minutes: number;
+	streak: number;
+	studying: boolean;
+}
+
+export interface BoardPage {
+	generatedAt: string;
+	period: Period;
+	/** Everyone who finished setup. */
+	listed: number;
+	/** Those with time in the period. */
+	ranked: number;
+	/** The leader's minutes, for the bars. */
+	top: number;
+	/** Rows there are to show: the ranked people, or everyone `find` matches. */
+	matches: number;
+	/** The first `show` of them. */
+	rows: PageRow[];
+	/** How many have a timer running. */
+	studying: number;
+	/** The longest running of them, at most STUDYING_SHOWN. */
+	studyingNow: StudyingEntry[];
+}
+
+const STUDYING_SHOWN = 5;
+
+export function pageOf(people: BoardPerson[], now: Date, { period, show, find }: PageQuery): BoardPage {
+	const metric: Metric = period === 'all' ? 'allTime' : period;
+	const scored = people
+		.map((p) => {
+			const today = Math.min(p.today + liveSeconds(p, now) / 3600, 16);
+			return { p, minutes: Math.round((p[metric] - p.today + today) * 60) };
+		})
+		.sort(
+			(a, b) =>
+				b.minutes - a.minutes ||
+				Number(!!b.p.studyingSince) - Number(!!a.p.studyingSince) ||
+				a.p.name.toLowerCase().localeCompare(b.p.name.toLowerCase()) ||
+				a.p.id - b.p.id
+		);
+	let rank = 0;
+	const all: PageRow[] = scored.map(({ p, minutes }, i) => {
+		if (minutes !== scored[i - 1]?.minutes) rank = i + 1;
+		return {
+			rank: minutes > 0 ? rank : null,
+			id: p.id,
+			name: p.name,
+			handle: p.handle,
+			minutes,
+			streak: p.streak,
+			studying: !!p.studyingSince
+		};
+	});
+	const ranked = all.filter((r) => r.rank !== null);
+	const want = find.trim().toLowerCase();
+	const matching = want ? all.filter((r) => r.name.toLowerCase().includes(want)) : ranked;
+	const studying = studyingNow(people);
+	return {
+		generatedAt: now.toISOString(),
+		period,
+		listed: all.length,
+		ranked: ranked.length,
+		top: ranked[0]?.minutes ?? 0,
+		matches: matching.length,
+		rows: matching.slice(0, show),
+		studying: studying.length,
+		studyingNow: studying.slice(0, STUDYING_SHOWN)
+	};
+}
+
+/**
+ * Every row of a read the server cuts at its row cap (supabase/config.toml
+ * max_rows, 1000 or more): without this, person 1001 is not on the board.
+ */
+export async function readAll<T>(read: (from: number, to: number) => Promise<T[]>): Promise<T[]> {
+	const all: T[] = [];
+	for (;;) {
+		const rows = await read(all.length, all.length + 999);
+		all.push(...rows);
+		if (rows.length < 1000) return all;
+	}
 }
