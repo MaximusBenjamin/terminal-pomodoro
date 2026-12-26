@@ -448,3 +448,31 @@ func TestInterruptIsNoError(t *testing.T) {
 		}
 	}
 }
+
+// A move of the offline hours that fails at start says so, with the reason.
+func TestStartSaysThatTheOfflineMoveFailed(t *testing.T) {
+	client, _ := quitting(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" {
+			w.Write([]byte("[]"))
+			return
+		}
+		w.WriteHeader(500)
+		w.Write([]byte(`{"message":"made up"}`))
+	})
+	offline, err := api.NewOfflineClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := offline.AddHabit("maths", "#fff"); err != nil {
+		t.Fatal(err)
+	}
+	notice, warning := moveAtStart(client)
+	want := "Your offline hours are still on this computer, not in your account (adding subject \"maths\": " +
+		"API error 500: {\"message\":\"made up\"}). tpom tries again when it starts."
+	if notice != "" || warning != want {
+		t.Errorf("notice %q, warning %q", notice, warning)
+	}
+	if !api.HasOfflineData() {
+		t.Error("the offline file is gone")
+	}
+}

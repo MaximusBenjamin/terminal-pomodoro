@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -206,7 +207,8 @@ type movedTo struct {
 	sessions []apiSession
 	todos    []apiTodo
 	nextID   int
-	posts    int // requests that added sessions
+	posts    int           // requests that added sessions
+	ahead    time.Duration // the server's clock, against this computer's
 	// fault says what happens to a request: "" (nothing), "500", "429" (no
 	// hint), or "lost" (done, and the reply never comes).
 	fault func(request string) string
@@ -228,6 +230,8 @@ func (s *movedTo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	request := r.Method + " " + strings.TrimPrefix(r.URL.Path, "/rest/v1/")
+	now := time.Now().Add(s.ahead)
+	w.Header().Set("Date", now.UTC().Format(http.TimeFormat))
 	fault := ""
 	if s.fault != nil {
 		fault = s.fault(request)
@@ -312,6 +316,21 @@ func (s *movedTo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, row := range rows {
 			var se apiSession
 			decode(row, &se)
+			// What the table and its trigger refuse.
+			refused := ""
+			switch {
+			case se.ActualSeconds < 1 || se.ActualSeconds > 57600 || se.OvertimeSeconds < 0 ||
+				se.OvertimeSeconds > se.ActualSeconds || se.PlannedMinutes < 0 || se.PlannedMinutes > 1440:
+				refused = "violates check constraint"
+			case se.StartTime.Add(time.Duration(se.ActualSeconds) * time.Second).After(now.Add(5 * time.Minute)):
+				refused = "session ends in the future"
+			case se.StartTime.Before(time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)):
+				refused = "session starts before 2020"
+			}
+			if refused != "" {
+				reply(400, map[string]string{"message": refused})
+				return
+			}
 			if s.everyone || r.Header.Get("X-Tpom-Rules") != "" {
 				hint := ""
 				if se.ActualSeconds > longestSpan {
@@ -1223,6 +1242,308 @@ func TestB55Generated(t *testing.T) {
 					free = o.End()
 				}
 			}
+		}
+	}
+}
+
+// --- sessions the database would refuse ---
+
+// atStart is what the app does with the queue at each start.
+func atStart(t *testing.T, account *Client) PendingResult {
+	t.Helper()
+	if err := account.RequeueRefused(); err != nil {
+		t.Fatal(err)
+	}
+	return account.SendPending()
+}
+
+func TestOneRefusedOfflineSessionDoesNotBlockTheRest(t *testing.T) {
+	s, account, off, maths, art := moving(t)
+	stored(t, off, maths, onDay(1, 0), 1800)
+	later := time.Now().Add(48 * time.Hour).Truncate(time.Second)
+	stored(t, off, art, later, 1500)
+	stored(t, off, maths, onDay(3, 0), 600)
+
+	if sum := move(t, account); sum.Sessions != 2 || sum.Hours != float64(2400)/3600 {
+		t.Errorf("summary %+v", sum)
+	}
+	wantHeld(t, s, "maths 01:00:00 1800", "maths 03:00:00 600")
+	if n := len(queued(t, account)); n != 1 {
+		t.Fatalf("%d sessions queued, want 1", n)
+	}
+	for start := range 3 {
+		res := atStart(t, account)
+		if len(res.Refused) != 1 || res.Refused[0].Reason != "session ends in the future" {
+			t.Fatalf("start %d: %+v", start, res)
+		}
+		if q, r := queued(t, account), refusedRows(t, account); len(q) != 0 || len(r) != 1 {
+			t.Fatalf("start %d: queued %v, refused %v", start, q, r)
+		}
+	}
+	// The server's clock is past its end by then.
+	s.locked(func() { s.ahead = 72 * time.Hour })
+	for range 2 {
+		atStart(t, account)
+	}
+	if got := len(s.held()); got != 3 {
+		t.Errorf("the account holds %d sessions, want 3: %v", got, s.held())
+	}
+	if q, r := queued(t, account), refusedRows(t, account); len(q)+len(r) != 0 {
+		t.Errorf("still here: %v %v", q, r)
+	}
+}
+
+// Each limit of the database: what is over it stays, what is on it moves.
+func TestOfflineSessionsAtTheLimits(t *testing.T) {
+	first := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	rows := []struct {
+		name                      string
+		start                     time.Time
+		actual, overtime, planned int
+		moves                     bool
+	}{
+		{"1 s", onDay(0, 0), 1, 0, 25, true},
+		{"57,600 s", onDay(24, 0), 57600, 0, 25, true},
+		{"all overtime", onDay(48, 0), 600, 600, 25, true},
+		{"planned 0", onDay(72, 0), 600, 0, 0, true},
+		{"planned 1,440", onDay(96, 0), 600, 0, 1440, true},
+		{"2020", first, 600, 0, 25, true},
+		{"0 s", onDay(120, 0), 0, 0, 25, false},
+		{"57,601 s", onDay(144, 0), 57601, 0, 25, false},
+		{"overtime above the length", onDay(168, 0), 600, 601, 25, false},
+		{"overtime below 0", onDay(192, 0), 600, -1, 25, false},
+		{"planned 1,441", onDay(216, 0), 600, 0, 1441, false},
+		{"planned below 0", onDay(240, 0), 600, 0, -1, false},
+		{"2019", first.Add(-time.Second), 600, 0, 25, false},
+	}
+	s, account, off, maths, _ := moving(t)
+	moves := 0
+	for _, row := range rows {
+		err := off.local.update(func(d *offlineData) error {
+			d.Sessions = append(d.Sessions, apiSession{ID: d.newID(), HabitID: maths, ActualSeconds: row.actual,
+				OvertimeSeconds: row.overtime, PlannedMinutes: row.planned, StartTime: row.start})
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row.moves {
+			moves++
+		}
+	}
+	if sum := move(t, account); sum.Sessions != moves {
+		t.Errorf("summary %+v, want %d sessions", sum, moves)
+	}
+	kept := map[int64]bool{}
+	for _, row := range queued(t, account) {
+		kept[sessionOf(row).Start.Unix()] = true
+	}
+	for _, row := range rows {
+		if kept[row.start.Unix()] == row.moves {
+			t.Errorf("%s: set aside %v", row.name, kept[row.start.Unix()])
+		}
+	}
+	if got := len(s.held()); got != moves {
+		t.Errorf("the account holds %d, want %d: %v", got, moves, s.held())
+	}
+}
+
+// What ends in the future is judged by the server's clock, with a minute to
+// spare.
+func TestOfflineSessionInTheFutureByTheServersClock(t *testing.T) {
+	for _, c := range []struct {
+		name         string
+		server, ends time.Duration // the server's clock, and the end, from this computer's now
+		moves        bool
+	}{
+		{"30 s ahead", 0, 30 * time.Second, true},
+		{"2 min ahead", 0, 2 * time.Minute, false},
+		{"computer fast, 30 s ahead of the server", -10 * time.Minute, -10*time.Minute + 30*time.Second, true},
+		{"computer fast, 2 min ahead of the server", -10 * time.Minute, -8 * time.Minute, false},
+		{"computer slow", 10 * time.Minute, 9 * time.Minute, true},
+	} {
+		s, account, off, maths, _ := moving(t)
+		s.ahead = c.server
+		stored(t, off, maths, time.Now().Add(c.ends-time.Hour), 3600)
+		sum := move(t, account)
+		if (sum.Sessions == 1) != c.moves || (len(queued(t, account)) == 0) != c.moves {
+			t.Errorf("%s: summary %+v, queued %v", c.name, sum, queued(t, account))
+		}
+	}
+}
+
+// A refusal of the whole request leaves everything where it is.
+func TestFailedMoveSetsNothingAside(t *testing.T) {
+	for _, fault := range []string{"429", "500", "no connection"} {
+		s, account, off, maths, _ := moving(t)
+		stored(t, off, maths, onDay(1, 0), 1800)
+		stored(t, off, maths, time.Now().Add(48*time.Hour), 1500)
+		url := account.baseURL
+		if fault == "no connection" {
+			account.baseURL = deadURL
+		}
+		s.failing(func(request string) string {
+			if request == "POST sessions" {
+				return fault
+			}
+			return ""
+		})
+		if _, err := account.UploadOffline(); err == nil || !HasOfflineData() {
+			t.Errorf("%s: %v", fault, err)
+		}
+		if q, r := queued(t, account), refusedRows(t, account); len(q)+len(r)+len(s.held()) != 0 {
+			t.Errorf("%s: queued %v, refused %v, account %v", fault, q, r, s.held())
+		}
+		account.baseURL = url
+		s.failing(nil)
+		if sum := move(t, account); sum.Sessions != 1 || len(queued(t, account)) != 1 {
+			t.Errorf("%s: then %+v, queued %v", fault, sum, queued(t, account))
+		}
+	}
+}
+
+// A queue that cannot be written keeps the offline file.
+func TestOfflineFileStaysWhenTheQueueCannotBeWritten(t *testing.T) {
+	_, account, off, maths, _ := moving(t)
+	stored(t, off, maths, time.Now().Add(48*time.Hour), 1500)
+	path, err := outboxPath(account.userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := account.UploadOffline(); err == nil || !HasOfflineData() {
+		t.Fatalf("err %v, offline file there: %v", err, HasOfflineData())
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	move(t, account)
+	if n := len(queued(t, account)); n != 1 {
+		t.Errorf("%d sessions queued, want 1", n)
+	}
+}
+
+// blockBackup keeps the offline file from being set aside for the next seconds,
+// as when tpom is stopped just before that.
+func blockBackup(t *testing.T) (unblock func()) {
+	t.Helper()
+	dir, err := DataDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var made []string
+	for i := range 30 {
+		name := filepath.Join(dir, "offline-uploaded-"+time.Now().Add(time.Duration(i)*time.Second).Format("20060102-150405")+".json")
+		if os.MkdirAll(filepath.Join(name, "x"), 0700) == nil {
+			made = append(made, name)
+		}
+	}
+	return func() {
+		for _, name := range made {
+			os.RemoveAll(name)
+		}
+	}
+}
+
+// Random offline files with sessions that move and sessions the database
+// refuses, moved over tries with requests that fail or lose their reply, and
+// tries stopped just before the file is set aside, with starts of the app in
+// between. In the end each good session is in the account once, and each
+// refused one is once in the queue or the refused file.
+func TestRefusedOfflineSessionsGenerated(t *testing.T) {
+	seed := uint64(time.Now().UnixNano())
+	if n, err := strconv.ParseUint(os.Getenv("TPOM_TEST_SEED"), 10, 64); err == nil {
+		seed = n
+	}
+	t.Log("seed", seed)
+	r := rand.New(rand.NewPCG(seed, 0))
+	rounds := 150
+	if n, err := strconv.Atoi(os.Getenv("TPOM_TEST_ROUNDS")); err == nil {
+		rounds = n
+	}
+	for round := range rounds {
+		s, account, off, maths, _ := moving(t)
+		var good, bad []string // "start length"
+		for i := range 1 + r.IntN(8) {
+			start := onDay(24*i, r.IntN(600))
+			se := apiSession{HabitID: maths, ActualSeconds: 1 + r.IntN(3600), PlannedMinutes: 25, StartTime: start}
+			refused := true
+			switch r.IntN(8) {
+			case 0:
+				se.StartTime = time.Now().Add(time.Duration(48+24*i) * time.Hour).Truncate(time.Second).UTC()
+			case 1:
+				se.StartTime = start.AddDate(-10, 0, 0)
+			case 2:
+				se.PlannedMinutes = 1441
+			case 3:
+				se.OvertimeSeconds = se.ActualSeconds + 1
+			default:
+				refused = false
+			}
+			err := off.local.update(func(d *offlineData) error {
+				se.ID = d.newID()
+				d.Sessions = append(d.Sessions, se)
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := fmt.Sprint(se.StartTime.Unix(), " ", se.ActualSeconds)
+			if refused {
+				bad = append(bad, key)
+			} else {
+				good = append(good, key)
+			}
+		}
+		faults := r.IntN(8)
+		server := rand.New(rand.NewPCG(seed, uint64(round)+1))
+		s.failing(func(string) string {
+			if faults > 0 && server.IntN(3) == 0 {
+				faults--
+				return []string{"500", "lost", "lost"}[server.IntN(3)]
+			}
+			return ""
+		})
+		stops := r.IntN(3)
+		for tries := 0; HasOfflineData(); tries++ {
+			if tries > 40 {
+				t.Fatalf("seed %d round %d: never moved", seed, round)
+			}
+			unblock := func() {}
+			if stops > 0 && r.IntN(2) == 0 {
+				stops--
+				unblock = blockBackup(t)
+			}
+			account.UploadOffline()
+			unblock()
+			if r.IntN(2) == 0 {
+				atStart(t, account)
+			}
+		}
+		s.failing(nil)
+		atStart(t, account)
+
+		var account_, here []string
+		s.locked(func() {
+			for _, se := range s.sessions {
+				account_ = append(account_, fmt.Sprint(se.StartTime.Unix(), " ", se.ActualSeconds))
+			}
+		})
+		rows := queued(t, account)
+		for _, e := range refusedRows(t, account) {
+			rows = append(rows, e.Row)
+		}
+		for _, row := range rows {
+			n := sessionOf(row)
+			here = append(here, fmt.Sprint(n.Start.Unix(), " ", n.ActualSeconds))
+		}
+		for _, l := range [][]string{good, bad, account_, here} {
+			slices.Sort(l)
+		}
+		if !slices.Equal(account_, good) || !slices.Equal(here, bad) {
+			t.Fatalf("seed %d round %d:\naccount %v\nwant    %v\nhere    %v\nwant    %v", seed, round, account_, good, here, bad)
 		}
 	}
 }

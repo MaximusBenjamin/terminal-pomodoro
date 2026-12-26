@@ -65,10 +65,10 @@ func runApp() error {
 			if api.HasOfflineData() {
 				fmt.Println("Moving your offline hours to your account…")
 			}
-			if n, err := moveOfflineData(c); err == nil && n != "" {
+			if n, w := moveAtStart(c); w != "" {
+				warning = w
+			} else if n != "" {
 				notice = n
-			} else if text, ok := offlineUnread(err); ok {
-				warning = text
 			}
 			// Signed up with `tpom register`, or set up nowhere yet: the
 			// setup questions first. Skipped when the settings cannot be
@@ -326,6 +326,20 @@ func offlineUnread(err error) (string, bool) {
 		return "", false
 	}
 	return fmt.Sprintf("Your offline hours could not be read: %s. The file was not changed.", damaged.Path), true
+}
+
+// moveAtStart is moveOfflineData at the start of the app: what moved, or the
+// warning to show when the move failed.
+func moveAtStart(c *api.Client) (notice, warning string) {
+	n, err := moveOfflineData(c)
+	if text, ok := offlineUnread(err); ok {
+		return "", text
+	}
+	if err != nil {
+		return "", fmt.Sprintf("Your offline hours are still on this computer, not in your account (%s). "+
+			"tpom tries again when it starts.", strings.TrimSuffix(api.Reason(err), "."))
+	}
+	return n, ""
 }
 
 // checkForUpdate looks for a newer release in the background (at most once

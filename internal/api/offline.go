@@ -305,10 +305,16 @@ func checkSession(d *offlineData, habitID int, start time.Time, actual, overtime
 	if d.habit(habitID) == nil {
 		return fmt.Errorf("unknown subject")
 	}
+	return checkLimits(start, actual, overtime, planned, time.Now().Add(5*time.Minute))
+}
+
+// checkLimits says why the database would refuse a session of these numbers,
+// where latest is the latest it may end.
+func checkLimits(start time.Time, actual, overtime, planned int, latest time.Time) error {
 	if actual < 1 || actual > 57600 || overtime < 0 || overtime > actual || planned < 0 || planned > 1440 {
 		return fmt.Errorf("a session lasts 1 second to 16 hours")
 	}
-	if start.Add(time.Duration(actual) * time.Second).After(time.Now().Add(5 * time.Minute)) {
+	if start.Add(time.Duration(actual) * time.Second).After(latest) {
 		return fmt.Errorf("session ends in the future")
 	}
 	if start.Before(time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)) {
@@ -641,7 +647,9 @@ func OfflineContents() (OfflineSummary, error) {
 // not been set up yet. Subjects with the same name are merged. On success
 // the file is renamed (kept as a backup). Until then it stays and can be moved
 // again: what a try that was cut off has added is not added twice.
-// Sessions go up in one request: all of them or none.
+// Sessions go up in one request: all of them or none. Those the database would
+// refuse are left out of it and go to the send queue, which keeps them on this
+// computer, says why and tries again.
 func (c *Client) UploadOffline() (OfflineSummary, error) {
 	if c.Offline() {
 		return OfflineSummary{}, fmt.Errorf("sign in first")
@@ -700,14 +708,22 @@ func (c *Client) UploadOffline() (OfflineSummary, error) {
 		}
 	}
 
-	var sessions []NewSession
+	var sessions, refused []NewSession
+	// By the server's clock, as a wrong one here is how a session comes to end
+	// in the future. One set aside too early is sent a moment later.
+	latest := time.Now().Add(-c.clockAhead() + time.Minute)
 	for _, se := range d.Sessions {
 		if id, ok := idMap[se.HabitID]; ok {
-			sessions = append(sessions, NewSession{
+			n := NewSession{
 				HabitID: id, PlannedMinutes: se.PlannedMinutes, ActualSeconds: se.ActualSeconds,
 				OvertimeSeconds: se.OvertimeSeconds, Completed: se.Completed,
 				Start: se.StartTime.Truncate(time.Second), // as it is sent
-			})
+			}
+			if checkLimits(n.Start, n.ActualSeconds, n.OvertimeSeconds, n.PlannedMinutes, latest) != nil {
+				refused = append(refused, n)
+			} else {
+				sessions = append(sessions, n)
+			}
 		}
 	}
 	if err := c.moveSessions(sessions, names, &sum, store, &d); err != nil {
@@ -739,6 +755,11 @@ func (c *Client) UploadOffline() (OfflineSummary, error) {
 		if err := writeNotes(store.notesPath(), nil); err != nil {
 			return sum, err
 		}
+	}
+
+	// Last, so that a move that fails sets nothing aside; before the file goes.
+	if err := c.keepAgain(refused); err != nil {
+		return sum, fmt.Errorf("keeping the sessions that cannot be moved: %w", err)
 	}
 
 	backup := strings.TrimSuffix(p, ".json") + "-uploaded-" + time.Now().Format("20060102-150405") + ".json"
