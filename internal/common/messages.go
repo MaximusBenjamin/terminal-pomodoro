@@ -141,6 +141,7 @@ type Habit struct {
 type HabitsLoadedMsg struct {
 	Habits []Habit
 	Err    error
+	Asked  time.Time // when the read began
 }
 
 // NoConnection is said when something could not be read from the server.

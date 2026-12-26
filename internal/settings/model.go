@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
@@ -12,10 +13,16 @@ import (
 )
 
 // LeewayLoadedMsg is sent after leeway is fetched from Supabase.
-type LeewayLoadedMsg struct{ Leeway int }
+type LeewayLoadedMsg struct {
+	Leeway int
+	Asked  time.Time // when the read began
+}
 
 // ProfileLoadedMsg carries the streak minimum and daily goal from Supabase.
-type ProfileLoadedMsg struct{ Profile api.Profile }
+type ProfileLoadedMsg struct {
+	Profile api.Profile
+	Asked   time.Time // when the read began
+}
 
 // setting is one value that is saved on its own.
 type setting struct {
@@ -61,6 +68,8 @@ type Model struct {
 	// saving holds the settings with a write under way, and for each the
 	// value the server last confirmed.
 	saving map[setting]int
+	// stored is when the server last took a write of each setting.
+	stored map[setting]time.Time
 }
 
 // exportedMsg is what an export came to.
@@ -78,25 +87,28 @@ func (m *Model) SetNotice(text string) { m.notice = text }
 // New creates a new settings model, loading from local cache first.
 func New(c *api.Client) Model {
 	s, _ := Load()
-	return Model{client: c, settings: s, habits: c.CachedHabits(), saving: map[setting]int{}}
+	return Model{client: c, settings: s, habits: c.CachedHabits(),
+		saving: map[setting]int{}, stored: map[setting]time.Time{}}
 }
 
 // Init loads the leeway and profile from Supabase on startup. The subject
 // list arrives from the Habits tab (common.HabitsLoadedMsg).
 func (m Model) Init() tea.Cmd {
 	loadLeeway := func() tea.Msg {
+		asked := time.Now()
 		leeway, err := m.client.GetLeeway()
 		if err != nil {
 			return nil // the value shown stays
 		}
-		return LeewayLoadedMsg{Leeway: leeway}
+		return LeewayLoadedMsg{Leeway: leeway, Asked: asked}
 	}
 	loadProfile := func() tea.Msg {
+		asked := time.Now()
 		p, err := m.client.GetProfile()
 		if err != nil {
 			return nil
 		}
-		return ProfileLoadedMsg{Profile: p}
+		return ProfileLoadedMsg{Profile: p, Asked: asked}
 	}
 	return tea.Batch(loadLeeway, loadProfile)
 }
@@ -109,16 +121,15 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		m.height = msg.Height
 
 	case LeewayLoadedMsg:
-		if _, busy := m.saving[setting{name: "leeway"}]; !busy {
-			m.settings.LeewayDaysPerWeek = msg.Leeway
-			_ = Save(m.settings)
+		if m.read(setting{name: "leeway"}, msg.Leeway, msg.Asked) {
+			confirmed := m.settings
+			confirmed.LeewayDaysPerWeek = msg.Leeway
+			_ = Save(confirmed)
 		}
 
 	case ProfileLoadedMsg:
 		m.profile = msg.Profile
-		if _, busy := m.saving[setting{name: "minimum"}]; !busy {
-			m.streakMin = msg.Profile.StreakMinMinutes
-		}
+		m.read(setting{name: "minimum"}, msg.Profile.StreakMinMinutes, msg.Asked)
 		m.profileOK = true
 
 	case common.HabitsLoadedMsg:
@@ -134,10 +145,12 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		// A copy: space changes it here before the server has it.
 		shown := m.habits
 		m.habits = slices.Clone(msg.Habits)
-		// A check mark being saved stays as it is on the screen.
+		// The check marks that were there are read like the other settings.
 		for _, old := range shown {
-			if _, busy := m.saving[setting{"counts", old.ID}]; busy {
-				m.set(setting{"counts", old.ID}, number(old.CountsForStreak))
+			k := setting{"counts", old.ID}
+			if v := m.value(k); v >= 0 {
+				m.set(k, number(old.CountsForStreak))
+				m.read(k, v, msg.Asked)
 			}
 		}
 		m.cursor = min(m.cursor, max(0, len(m.habits)-1))
@@ -258,6 +271,22 @@ func (m *Model) set(k setting, v int) {
 	}
 }
 
+// read takes a value of a setting read from the server, and reports whether it
+// says anything: a read begun before the server took the last write does not.
+// While a write is under way the screen keeps the new value, and the one read is
+// what to put back.
+func (m *Model) read(k setting, v int, asked time.Time) bool {
+	if asked.Before(m.stored[k]) {
+		return false
+	}
+	if _, busy := m.saving[k]; busy {
+		m.saving[k] = v
+	} else {
+		m.set(k, v)
+	}
+	return true
+}
+
 // change shows the new value and writes it. While a write of the setting is
 // under way nothing more is sent: two could arrive in either order.
 func (m *Model) change(k setting, v int) tea.Cmd {
@@ -297,6 +326,7 @@ func (m Model) saved(msg savedMsg) (Model, tea.Cmd) {
 		m.lastErr = "Not saved: " + api.Reason(msg.err)
 		return m, nil
 	}
+	m.stored[k] = time.Now()
 	if k.name == "leeway" {
 		confirmed := m.settings
 		confirmed.LeewayDaysPerWeek = msg.value

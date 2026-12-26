@@ -38,6 +38,7 @@ type retryMsg struct{}
 type retriedMsg struct {
 	habits []common.Habit
 	err    error
+	asked  time.Time
 }
 
 func retryCmd() tea.Cmd {
@@ -91,23 +92,26 @@ func New(c *api.Client) Model {
 func (m Model) Init() tea.Cmd { return m.loadHabits }
 
 func (m Model) loadHabits() tea.Msg {
+	asked := time.Now()
 	habits, err := m.client.ListHabits()
-	return common.HabitsLoadedMsg{Habits: habits, Err: err}
+	return common.HabitsLoadedMsg{Habits: habits, Err: err, Asked: asked}
 }
 
 // tryAgain is loadHabits after a failure.
 func (m Model) tryAgain() tea.Msg {
+	asked := time.Now()
 	habits, err := m.client.ListHabits()
-	return retriedMsg{habits, err}
+	return retriedMsg{habits, err, asked}
 }
 
 // refresh is loadHabits in the background: a failure changes nothing.
 func (m Model) refresh() tea.Msg {
+	asked := time.Now()
 	habits, err := m.client.ListHabits()
 	if err != nil {
 		return unreadMsg{}
 	}
-	return common.HabitsLoadedMsg{Habits: habits}
+	return common.HabitsLoadedMsg{Habits: habits, Asked: asked}
 }
 
 // reload reads the list, after the read under way if there is one.
@@ -195,7 +199,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		if m.problem == "" || api.LoadProblem(msg.err) == m.problem {
 			return m, nil
 		}
-		return m, func() tea.Msg { return common.HabitsLoadedMsg{Habits: msg.habits, Err: msg.err} }
+		return m, func() tea.Msg { return common.HabitsLoadedMsg{Habits: msg.habits, Err: msg.err, Asked: msg.asked} }
 
 	case savedMsg:
 		m.saving--

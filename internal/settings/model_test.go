@@ -19,6 +19,7 @@ import (
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/habits"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/testhome"
 )
 
@@ -81,8 +82,9 @@ func reload(t *testing.T, m Model) Model {
 			m, _ = m.Update(msg)
 		}
 	}
+	asked := time.Now()
 	habits, err := m.client.ListHabits()
-	m, _ = m.Update(common.HabitsLoadedMsg{Habits: habits, Err: err})
+	m, _ = m.Update(common.HabitsLoadedMsg{Habits: habits, Err: err, Asked: asked})
 	return m
 }
 
@@ -307,6 +309,61 @@ func TestSettingsGenerated(t *testing.T) {
 		if !ok {
 			t.Fatalf("seed %d round %d: screen %d %d %+v, server %d %d %v, under way %v\n%s", seed, round,
 				m.Leeway(), m.streakMin, m.habits, s.leeway, s.min, s.counts, m.saving, strings.Join(trace, "\n"))
+		}
+	}
+}
+
+// asked is a reading of everything Settings shows that it has not had yet.
+func asked(m Model) []tea.Msg {
+	msgs := []tea.Msg{habits.New(m.client).Init()()}
+	for _, cmd := range m.Init()().(tea.BatchMsg) {
+		msgs = append(msgs, cmd())
+	}
+	return msgs
+}
+
+func answer(m Model, msgs []tea.Msg) Model {
+	for _, msg := range msgs {
+		m, _ = m.Update(msg)
+	}
+	return m
+}
+
+// A read of the settings that is answered late never leaves an older value than
+// the server's: not after a write that is then refused, nor after one that was
+// stored since the read began.
+func TestLateReadOfSettings(t *testing.T) {
+	for _, key := range []string{"+", "]", " "} {
+		for _, when := range []string{"another device's, write refused", "older than a write, next one refused", "older than a write"} {
+			m, s := signedInSettings(t)
+			if when == "another device's, write refused" {
+				s.leeway, s.min, s.counts[1] = 4, 90, false
+			}
+			late := asked(m)
+			m, cmd := press(m, key)
+			switch when {
+			case "another device's, write refused":
+				m = answer(m, late)
+				s.set("503")
+				m = drain(m, cmd)
+			case "older than a write, next one refused":
+				m = drain(m, cmd)
+				m, cmd = press(m, key)
+				m = answer(m, late)
+				s.set("503")
+				m = drain(m, cmd)
+			default:
+				m = answer(drain(m, cmd), late)
+			}
+			file, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m.Leeway() != s.leeway || file.LeewayDaysPerWeek != s.leeway || m.streakMin != s.min ||
+				m.habits[0].CountsForStreak != s.counts[1] {
+				t.Errorf("%q, %s: shows leeway %d (file %d), minimum %d, check %v; the server has %d, %d, %v", key, when,
+					m.Leeway(), file.LeewayDaysPerWeek, m.streakMin, m.habits[0].CountsForStreak, s.leeway, s.min, s.counts[1])
+			}
 		}
 	}
 }
