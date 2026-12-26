@@ -35,3 +35,22 @@ func TestOverlapDayOnClockChangeNights(t *testing.T) {
 		}
 	}
 }
+
+// A refused session is named with its study day when that is not today.
+func TestRefusedNamesTheDay(t *testing.T) {
+	today := StudyDay(time.Now())
+	for _, ago := range []struct{ years, days int }{{0, 0}, {0, 1}, {0, 9}, {1, 0}} {
+		day := today.AddDate(-ago.years, 0, -ago.days)
+		start := time.Date(day.Year(), day.Month(), day.Day(), 10, 18, 0, 0, time.Local)
+		said := "10:18"
+		if day.Year() != today.Year() {
+			said = day.Format("2 January 2006 ") + said
+		} else if !day.Equal(today) {
+			said = day.Format("2 January ") + said
+		}
+		want := "The server refused a session (" + said + ", 25m): no. "
+		if got := (Refused{Start: start, Seconds: 1500, Reason: "no"}).Text(); !strings.HasPrefix(got, want) {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
+}

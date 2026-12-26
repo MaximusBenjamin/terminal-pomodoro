@@ -12,3 +12,16 @@ func StudyDay(t time.Time) time.Time {
 	}
 	return time.Date(year, month, day, 0, 0, 0, 0, t.Location())
 }
+
+// OtherDay is the study day of t as written beside its clock time, with the
+// year when that is another one, and "" when it is today's.
+func OtherDay(t, now time.Time) string {
+	day, today := StudyDay(t.Local()), StudyDay(now.Local())
+	switch {
+	case day.Equal(today):
+		return ""
+	case day.Year() == today.Year():
+		return day.Format("2 January")
+	}
+	return day.Format("2 January 2006")
+}

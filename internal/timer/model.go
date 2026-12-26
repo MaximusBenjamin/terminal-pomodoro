@@ -626,15 +626,23 @@ type face struct {
 // until it does: the blank lines, the progress bar, then the big digits, for
 // one line with the time, subject and state.
 func (m Model) layout(f face) string {
-	sections := append([]string{f.big, "", f.bar, "", f.habit, f.status}, f.more...)
+	// The panel is 2 columns wider and 2 lines higher than the size given.
+	width, room := m.width+2, m.height+2
+	wrapped := lipgloss.NewStyle().Width(width)
+
+	sections := []string{f.big, "", f.bar, "", f.habit, f.status}
+	for _, block := range f.more {
+		// Wrapped before the join, which pads every line to the widest one.
+		if m.width > 0 && lipgloss.Width(block) > width {
+			block = wrapped.Align(lipgloss.Center).Render(block)
+		}
+		sections = append(sections, block)
+	}
 	if f.keys != "" {
 		sections = append(sections, "", f.keys)
 	}
 	content := lipgloss.JoinVertical(lipgloss.Center, sections...)
 
-	// The panel is 2 columns wider and 2 lines higher than the size given.
-	width, room := m.width+2, m.height+2
-	wrapped := lipgloss.NewStyle().Width(width)
 	fits := func(s string) bool { return lipgloss.Height(wrapped.Render(s)) <= room }
 	if m.width > 0 && (lipgloss.Width(f.big) > width || !fits(content)) {
 		const noBlanks, noBar, oneLine, cut = 0, 1, 2, 3

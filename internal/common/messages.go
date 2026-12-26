@@ -57,8 +57,12 @@ type Refused struct {
 
 // Text says so to the person.
 func (r Refused) Text() string {
+	at := r.Start.Local().Format("15:04")
+	if day := OtherDay(r.Start, time.Now()); day != "" {
+		at = day + " " + at
+	}
 	return fmt.Sprintf("The server refused a session (%s, %s): %s. It is kept on this computer and tried again at the next start.",
-		r.Start.Local().Format("15:04"), length(r.Seconds), r.Reason)
+		at, length(r.Seconds), r.Reason)
 }
 
 // length writes seconds as 45s, 59m or 1h 5m.
