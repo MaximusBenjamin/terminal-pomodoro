@@ -43,6 +43,10 @@ type fakeAccount struct {
 	mode string
 	hold chan struct{}
 	held int // writes that have waited
+	// failOlder fails the reading of every session, which pages by id; the
+	// newest 100 still load. recents and pages count the two kinds of reading.
+	failOlder      bool
+	recents, pages int
 }
 
 type fakeHabit struct {
@@ -129,6 +133,23 @@ func (a *fakeAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		w.Header().Set("Content-Range", fmt.Sprintf("*/%d", len(out)))
+		q := r.URL.Query()
+		if q.Get("order") == "id" { // a page of all of them
+			if a.failOlder {
+				fail()
+				return
+			}
+			a.pages++
+			slices.SortFunc(out, func(x, y fakeSession) int { return x.ID - y.ID })
+			after, _ := strconv.Atoi(strings.TrimPrefix(q.Get("id"), "gt."))
+			out = slices.DeleteFunc(out, func(s fakeSession) bool { return s.ID <= after })
+		}
+		if limit, err := strconv.Atoi(q.Get("limit")); err == nil {
+			if limit == 100 {
+				a.recents++
+			}
+			out = out[:min(limit, len(out))]
+		}
 		_ = json.NewEncoder(w).Encode(out)
 	case r.URL.Path == "/rest/v1/sessions" && r.Method == "DELETE" && id != 0:
 		if a.failDelete {
@@ -1126,5 +1147,316 @@ func TestResizeWhileTyping(t *testing.T) {
 	}
 	if w := lipgloss.Width(m.input.View()); w > 32 || !strings.Contains(ansi.Strip(m.input.View()), "xZ") {
 		t.Errorf("the field is %d wide: %q", w, ansi.Strip(m.input.View()))
+	}
+}
+
+// --- T6: the Log reaches the oldest session ---
+
+// longLog is an account with n sessions, an hour apart, and their ids, newest
+// first.
+func longLog(t *testing.T, n int) (*fakeAccount, *api.Client, []int) {
+	t.Helper()
+	a, c := newFakeAccount(t)
+	habit := a.habit("math", false)
+	newest := time.Now().Truncate(time.Minute).Add(-time.Hour)
+	ids := make([]int, n)
+	for i := n - 1; i >= 0; i-- {
+		ids[i] = a.session(habit, 600, newest.Add(-time.Duration(i)*time.Hour))
+	}
+	return a, c, ids
+}
+
+// times presses a key n times.
+func times(m Model, key string, n int) Model {
+	for range n {
+		m = press(m, key)
+	}
+	return m
+}
+
+// on is the id of the selected session.
+func on(m Model) int { return m.sessions[m.cursor].ID }
+
+const loadingLine = "loading older sessions…"
+
+func TestEverySessionIsReached(t *testing.T) {
+	for _, n := range []int{1, 99, 100, 101, 130, 2500} {
+		a, c, ids := longLog(t, n)
+		m := open(c)
+		for i := 1; i < n; i++ {
+			if m = press(m, "j"); on(m) != ids[i] {
+				t.Fatalf("%d sessions, %d times j: on %d, want %d", n, i, on(m), ids[i])
+			}
+		}
+		if m = press(m, "j"); on(m) != ids[0] {
+			t.Errorf("%d sessions: j at the end does not go to the first", n)
+		}
+		if m = press(m, "k"); on(m) != ids[n-1] {
+			t.Errorf("%d sessions: k on the first row does not go to the oldest", n)
+		}
+		want := 0 // one reading of all of them, a page per 1,000
+		if n >= 100 {
+			want = n/1000 + 1
+		}
+		if a.pages != want {
+			t.Errorf("%d sessions: %d pages read, want %d", n, a.pages, want)
+		}
+
+		// From a fresh start, k alone.
+		a.pages = 0
+		m = open(c)
+		if m = press(m, "k"); on(m) != ids[n-1] {
+			t.Errorf("%d sessions: k at once is on %d, want the oldest", n, on(m))
+		}
+		if strings.Contains(screen(m), loadingLine) {
+			t.Errorf("%d sessions: still says it is loading", n)
+		}
+	}
+}
+
+func TestLoadingOlderIsSaid(t *testing.T) {
+	_, c, ids := longLog(t, 130)
+	m := open(c)
+	m, load := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("k")})
+	lines := strings.Split(screen(m), "\n")
+	if !strings.Contains(lines[len(lines)-1], loadingLine) || on(m) != ids[0] {
+		t.Fatalf("while loading:\n%s", screen(m))
+	}
+	// Moving on meanwhile takes back the wish for the oldest.
+	m = press(m, "j")
+	m = drive(m, load)
+	if on(m) != ids[1] || len(m.sessions) != 130 || strings.Contains(screen(m), loadingLine) {
+		t.Errorf("on %d of %d:\n%s", on(m), len(m.sessions), screen(m))
+	}
+}
+
+func TestLoadingOlderFails(t *testing.T) {
+	for _, key := range []string{"j", "k"} {
+		a, c, ids := longLog(t, 130)
+		m := open(c)
+		a.set(func() { a.failOlder = true })
+		if key == "j" {
+			m = times(m, "j", 99)
+		} else {
+			m = press(m, "k")
+		}
+		for try := range 2 {
+			if len(m.sessions) != 100 || !strings.Contains(screen(m), "Could not load: made-up failure") ||
+				strings.Contains(screen(m), loadingLine) || try > 0 && on(m) != ids[map[string]int{"j": 99, "k": 0}[key]] {
+				t.Fatalf("%s: %d sessions, on %d:\n%s", key, len(m.sessions), m.cursor, screen(m))
+			}
+			m = press(m, key) // the next press there tries again
+		}
+		a.set(func() { a.failOlder = false })
+		m = press(m, key)
+		want := map[string]int{"j": 99, "k": 129}[key]
+		if len(m.sessions) != 130 || on(m) != ids[want] || strings.Contains(screen(m), "Could not load") {
+			t.Errorf("%s: %d sessions, row %d:\n%s", key, len(m.sessions), m.cursor, screen(m))
+		}
+	}
+}
+
+func TestReloadKeepsTheOlderSessions(t *testing.T) {
+	a, c, ids := longLog(t, 130)
+	m := times(open(c), "j", 120)
+	other := func() { a.session(a.habits[0].ID, 600, time.Now().Add(-10*time.Minute)) }
+	other()
+	if m = reload(m); on(m) != ids[120] || len(m.sessions) != 131 {
+		t.Errorf("row %d of %d is on %d, want %d", m.cursor, len(m.sessions), on(m), ids[120])
+	}
+	a.remove(ids[120])
+	row := m.cursor
+	if m = reload(m); m.cursor != row || on(m) != ids[121] {
+		t.Errorf("selected one gone: row %d is on %d, want row %d on %d", m.cursor, on(m), row, ids[121])
+	}
+
+	// Near the top only the newest 100 are asked for.
+	m = times(m, "k", m.cursor-5)
+	a.pages, a.recents = 0, 0
+	if m = reload(m); a.pages != 0 || a.recents != 1 || len(m.sessions) != 100 {
+		t.Errorf("row 5: %d pages, %d readings of the newest, %d sessions", a.pages, a.recents, len(m.sessions))
+	}
+}
+
+// Replies can arrive in any order; none may cut the list under the cursor.
+func TestLateReloadKeepsTheOlderSessions(t *testing.T) {
+	_, c, ids := longLog(t, 130)
+	// One asked for before the older ones were, answering after them.
+	m := open(c)
+	early := m.loadData()
+	m = times(m, "j", 120)
+	if m, _ = m.Update(early); len(m.sessions) != 130 || on(m) != ids[120] {
+		t.Errorf("early: %d sessions, on %d", len(m.sessions), on(m))
+	}
+	// One asked for near the top, answering when the cursor is far down.
+	m = times(m, "k", 115)
+	short := m.loadData()
+	m = times(m, "j", 115)
+	if m, _ = m.Update(short); len(m.sessions) != 130 || on(m) != ids[120] {
+		t.Errorf("short: %d sessions, on %d", len(m.sessions), on(m))
+	}
+	// A reload while the older ones are on the way asks for all as well.
+	m = open(c)
+	m = times(m, "j", 98)
+	m, older := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
+	m = reload(m)
+	m = drive(m, older)
+	if len(m.sessions) != 130 || on(m) != ids[99] {
+		t.Errorf("meanwhile: %d sessions, on %d", len(m.sessions), on(m))
+	}
+}
+
+func TestEditAndDeleteAnOldSession(t *testing.T) {
+	a, c, ids := longLog(t, 130)
+	m := press(times(open(c), "j", 120), "e")
+	m.input.SetValue("25m math " + a.row(ids[120]).Start.Local().Format("15:04 2006-01-02"))
+	if m = press(m, "enter"); m.IsEditing() || a.row(ids[120]).Actual != 1500 || on(m) != ids[120] || len(m.sessions) != 130 {
+		t.Fatalf("edit: %d seconds, row %d of %d:\n%s", a.row(ids[120]).Actual, m.cursor, len(m.sessions), screen(m))
+	}
+	m = press(m, "d", "y")
+	if len(m.sessions) != 129 || m.cursor != 120 || on(m) != ids[121] {
+		t.Errorf("delete: row %d of %d is on %d:\n%s", m.cursor, len(m.sessions), on(m), screen(m))
+	}
+}
+
+func TestEverySessionIsReachedOffline(t *testing.T) {
+	emptyHome(t)
+	c, err := api.NewOfflineClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := c.AddHabit("math", "#ff9e64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sessions []api.NewSession
+	for i := range 130 {
+		sessions = append(sessions, api.NewSession{HabitID: id, ActualSeconds: 600,
+			Start: time.Now().Add(-time.Duration(i+1) * time.Hour)})
+	}
+	if err := c.KeepSessions(sessions); err != nil {
+		t.Fatal(err)
+	}
+	m := open(c)
+	m = press(m, "k")
+	if len(m.sessions) != 130 || m.cursor != 129 {
+		t.Errorf("row %d of %d", m.cursor, len(m.sessions))
+	}
+}
+
+func TestDateHeadingOfAnotherYear(t *testing.T) {
+	a, c := newFakeAccount(t)
+	old := daysAgo(400, 10, 0)
+	a.session(a.habit("math", false), 600, old)
+	if m := open(c); !strings.Contains(screen(m), old.Format("Mon, Jan 2, 2006")) {
+		t.Errorf("\n%s", screen(m))
+	}
+}
+
+// Moving among 5,000 sessions, key and screen, takes under 50 ms.
+func TestKeysStayQuickInALongLog(t *testing.T) {
+	_, c, ids := longLog(t, 5000)
+	m := press(open(c), "k")
+	if on(m) != ids[4999] {
+		t.Fatalf("%d sessions, row %d", len(m.sessions), m.cursor)
+	}
+	began := time.Now()
+	for range 40 {
+		m = press(m, "k")
+		_ = m.View()
+	}
+	each := time.Since(began) / 40
+	t.Logf("%v a key", each)
+	if each > 50*time.Millisecond {
+		t.Errorf("%v a key", each)
+	}
+}
+
+// Whatever keys, reloads, failures, other devices and late replies come in
+// what order: a reply does not move the selection off a session that is still
+// there, and afterwards every session is reached.
+func TestLongLogGenerated(t *testing.T) {
+	seed := rand.Int63()
+	if s := os.Getenv("TPOM_SEED"); s != "" {
+		seed, _ = strconv.ParseInt(s, 10, 64)
+	}
+	cases := 60
+	if s := os.Getenv("TPOM_CASES"); s != "" {
+		cases, _ = strconv.Atoi(s)
+	}
+	t.Logf("seed %d", seed)
+	r := rand.New(rand.NewSource(seed))
+	for n := range cases {
+		a, c, ids := longLog(t, r.Intn(260))
+		habit := a.habits[0].ID
+		m := open(c)
+		var waiting []tea.Msg // answered by the account, not yet by the Log
+		var said []string
+		ask := func(cmd tea.Cmd) {
+			if cmd != nil {
+				waiting = append(waiting, cmd())
+			}
+		}
+		deliver := func(i int) {
+			msg := waiting[i]
+			waiting = slices.Delete(waiting, i, i+1)
+			before, row, wish := 0, m.cursor, m.toOldest
+			if len(m.sessions) > 0 {
+				before = on(m)
+			}
+			m, _ = m.Update(msg)
+			// A reply from before a change may lack the session; near the top
+			// that moves the selection, further down nothing may.
+			there := slices.ContainsFunc(msg.(sessionsLoadedMsg).sessions, func(s api.SessionWithHabit) bool { return s.ID == before })
+			if before != 0 && !wish && a.row(before).ID != 0 && (row >= recent || there) &&
+				(len(m.sessions) == 0 || on(m) != before) {
+				t.Fatalf("seed %d, case %d: a reply moved the selection from %d (row %d) to row %d: %v", seed, n, before, row, m.cursor, said)
+			}
+		}
+		for range 60 {
+			do := r.Intn(10)
+			said = append(said, strconv.Itoa(do))
+			switch do {
+			case 0, 1, 2:
+				key := []string{"j", "k"}[r.Intn(2)]
+				for range 1 + r.Intn(40)*r.Intn(4) {
+					var cmd tea.Cmd
+					m, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)})
+					ask(cmd)
+				}
+			case 3:
+				ask(m.loadData)
+			case 4, 5:
+				if len(waiting) > 0 {
+					deliver(r.Intn(len(waiting)))
+				}
+			case 6: // another device logs one, now or back in time
+				ids = append(ids, a.session(habit, 600, time.Now().Add(-time.Duration(r.Intn(400))*time.Hour-time.Duration(r.Intn(3600))*time.Second)))
+			case 7:
+				if len(ids) > 0 {
+					a.remove(ids[r.Intn(len(ids))])
+				}
+			case 8:
+				a.set(func() { a.failOlder = !a.failOlder })
+			case 9:
+				a.set(func() { a.failSessions = !a.failSessions })
+			}
+		}
+		a.set(func() { a.failOlder, a.failSessions = false, false })
+		for len(waiting) > 0 {
+			deliver(r.Intn(len(waiting)))
+		}
+		m = reload(m)
+		seen := map[int]bool{}
+		for range len(a.ids()) + recent + 2 {
+			if m = press(m, "j"); len(m.sessions) > 0 {
+				seen[on(m)] = true
+			}
+		}
+		for _, id := range a.ids() {
+			if id != habit && !seen[id] {
+				t.Fatalf("seed %d, case %d: session %d of %d was not reached: %v", seed, n, id, len(a.ids()), said)
+			}
+		}
 	}
 }

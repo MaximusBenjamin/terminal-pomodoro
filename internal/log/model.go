@@ -28,6 +28,10 @@ const (
 // offlineText says that a saved session is still waiting for the server.
 const offlineText = "Offline: session kept on this computer, will save when back online"
 
+// recent is how many of the newest sessions are read, until the cursor goes
+// further.
+const recent = 100
+
 // timeNow is when something is typed; tests set it.
 var timeNow = time.Now
 
@@ -41,6 +45,7 @@ type doneMsg struct {
 
 type sessionsLoadedMsg struct {
 	sessions []api.SessionWithHabit
+	all      bool // every session was asked for, not only the recent ones
 	habits   []common.Habit
 	err      string    // why something could not be loaded
 	at       time.Time // when the load began
@@ -74,6 +79,10 @@ type Model struct {
 	readAt   time.Time // when the load now on screen began
 	width    int
 	height   int
+
+	complete     bool // sessions holds every session, so the ends wrap
+	loadingOlder bool // the cursor asked for the rest, which has not come
+	toOldest     bool // k on the first row: go to the last one when they are here
 }
 
 // New creates a new log model.
@@ -95,17 +104,36 @@ func (m Model) Init() tea.Cmd {
 	return m.loadData
 }
 
+// loadData reads the recent sessions, or all of them while the cursor is past
+// those or waits for the rest.
 func (m Model) loadData() tea.Msg {
 	at := time.Now()
-	sessions, err := m.client.ListSessionsWithHabits(100)
+	all := m.loadingOlder || m.cursor >= recent
+	var sessions []api.SessionWithHabit
+	var err error
+	if all {
+		sessions, err = m.client.AllSessionsWithHabits()
+	} else {
+		sessions, err = m.client.ListSessionsWithHabits(recent)
+	}
 	if err != nil {
-		return sessionsLoadedMsg{err: api.LoadProblem(err), at: at, sessionsFailed: true, habitsFailed: true}
+		return sessionsLoadedMsg{all: all, err: api.LoadProblem(err), at: at, sessionsFailed: true, habitsFailed: true}
 	}
 	habits, err := m.client.ListHabits()
 	if err != nil {
-		return sessionsLoadedMsg{sessions: sessions, err: api.LoadProblem(err), at: at, habitsFailed: true}
+		return sessionsLoadedMsg{sessions: sessions, all: all, err: api.LoadProblem(err), at: at, habitsFailed: true}
 	}
-	return sessionsLoadedMsg{sessions: sessions, habits: habits, at: at}
+	return sessionsLoadedMsg{sessions: sessions, all: all, habits: habits, at: at}
+}
+
+// loadOlder reads the sessions beyond the recent ones, if that is not already
+// under way.
+func (m *Model) loadOlder() tea.Cmd {
+	if m.loadingOlder {
+		return nil
+	}
+	m.loadingOlder = true
+	return m.loadData
 }
 
 // IsEditing returns true if the log is in add or edit mode.
@@ -120,16 +148,26 @@ func (m Model) IsConfirming() bool { return m.mode == modeConfirmDelete }
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case sessionsLoadedMsg:
-		if msg.err != "" && msg.at.Before(m.readAt) {
-			return m, nil // a late failure of a load older than the one on screen
+		if msg.at.Before(m.readAt) {
+			return m, nil // a late reply to a load older than the one on screen
 		}
 		m.loadErr = msg.err
 		if msg.err == "" && msg.at.After(m.readAt) {
 			m.readAt = msg.at
 		}
-		if !msg.sessionsFailed {
+		// A list of the recent ones, asked for before the cursor went past
+		// them, would take the older ones away from under it.
+		short := !msg.all && len(msg.sessions) == recent && m.cursor >= recent
+		if !msg.sessionsFailed && !short {
 			m.loaded = true
 			m.setSessions(msg.sessions)
+			m.complete = msg.all || len(msg.sessions) < recent
+			if m.toOldest && m.complete {
+				m.cursor = max(0, len(m.sessions)-1)
+			}
+		}
+		if msg.all {
+			m.loadingOlder, m.toOldest = false, false
 		}
 		if !msg.habitsFailed {
 			m.habits = msg.habits
@@ -184,14 +222,25 @@ func (m *Model) setSessions(sessions []api.SessionWithHabit) {
 
 func (m Model) updateNormal(msg tea.KeyMsg) (Model, tea.Cmd) {
 	m.parseErr, m.report = "", "" // a failed delete is shown until the next key
+	m.toOldest = false
 	switch msg.String() {
 	case "j", "down":
-		if len(m.sessions) > 0 {
-			m.cursor = (m.cursor + 1) % len(m.sessions)
+		// At the end of the recent ones the cursor stays and asks for more.
+		if n := len(m.sessions); n > 0 {
+			if m.complete || m.cursor < n-1 {
+				m.cursor = (m.cursor + 1) % n
+			}
+			if !m.complete && m.cursor == n-1 {
+				return m, m.loadOlder()
+			}
 		}
 	case "k", "up":
-		if len(m.sessions) > 0 {
-			m.cursor = (m.cursor - 1 + len(m.sessions)) % len(m.sessions)
+		if n := len(m.sessions); n > 0 {
+			if !m.complete && m.cursor == 0 {
+				m.toOldest = true
+				return m, m.loadOlder()
+			}
+			m.cursor = (m.cursor - 1 + n) % n
 		}
 	case "a":
 		m.mode = modeAdd
@@ -437,6 +486,10 @@ func (m Model) View() string {
 		footer.WriteString(warning)
 		footer.WriteString(m.renderHelp())
 	}
+	if m.loadingOlder {
+		footer.WriteString("\n" + common.MutedStyle.Render("  loading older sessions…"))
+	}
+
 	// One item is a session's row, under its date when it is the first of
 	// that day.
 	items := make([]string, len(m.sessions))
@@ -507,6 +560,9 @@ func formatDateGroup(t time.Time) string {
 	}
 	if d.Equal(today.AddDate(0, 0, -1)) {
 		return "Yesterday"
+	}
+	if d.Year() != today.Year() {
+		return d.Format("Mon, Jan 2, 2006")
 	}
 	return d.Format("Mon, Jan 2")
 }
