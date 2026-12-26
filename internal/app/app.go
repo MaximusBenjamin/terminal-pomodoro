@@ -689,7 +689,7 @@ placed:
 		Render(inner)
 
 	// A window too small even for that loses the bottom and the right side.
-	return lipgloss.NewStyle().MaxWidth(m.width).MaxHeight(m.height).Render(panel)
+	return holdColumns(lipgloss.NewStyle().MaxWidth(m.width).MaxHeight(m.height).Render(panel))
 }
 
 // messages is what stands under the tab: always in view, the tab is made lower
