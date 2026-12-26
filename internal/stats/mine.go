@@ -123,7 +123,8 @@ func buildMine(ss []api.SessionWithHabit, habits []common.Habit, name string, mi
 
 // longestStreak is the longest run under the streak rule (see streak.go)
 // between first and today, walking forward: a day that does not count
-// uses a leeway day of its ISO week, or ends the run.
+// uses a leeway day of its ISO week, or ends the run. Before the first day
+// that counts there is no run to keep alive, so none is used, as on the board.
 func longestStreak(daily map[string]int, minMinutes, leeway int, first, today time.Time) int {
 	need := max(1, minMinutes*60)
 	best, run := 0, 0
@@ -136,6 +137,9 @@ func longestStreak(daily map[string]int, minMinutes, leeway int, first, today ti
 		}
 		if d.Equal(today) {
 			break // today can still count
+		}
+		if best == 0 {
+			continue
 		}
 		y, w := d.ISOWeek()
 		wk := fmt.Sprintf("%d-W%02d", y, w)
