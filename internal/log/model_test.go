@@ -94,6 +94,10 @@ func (a *fakeAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer a.mu.Unlock()
 	fail := func() { http.Error(w, `{"message":"made-up failure"}`, 500) }
 	id, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Query().Get("id"), "eq."))
+	if status, err := strconv.Atoi(a.mode); err == nil && r.URL.Path == "/rest/v1/sessions" {
+		http.Error(w, `{"message":"made-up failure"}`, status)
+		return
+	}
 	if a.mode == "down" && r.URL.Path == "/rest/v1/sessions" {
 		http.Error(w, `{"message":"made-up failure"}`, 502)
 		return
@@ -1457,6 +1461,40 @@ func TestLongLogGenerated(t *testing.T) {
 			if id != habit && !seen[id] {
 				t.Fatalf("seed %d, case %d: session %d of %d was not reached: %v", seed, n, id, len(a.ids()), said)
 			}
+		}
+	}
+}
+
+// The Log's line about a waiting session gives the reason, changes with it and
+// goes once it is sent.
+func TestLogSaysWhyASessionWaits(t *testing.T) {
+	for _, c := range []struct{ mode, want string }{
+		{"429", "Not sent yet (made-up failure)."},
+		{"500", "Not sent yet (made-up failure)."},
+		{"502", keptLine},
+		{"503", keptLine},
+		{"504", keptLine},
+	} {
+		a, client := newFakeAccount(t)
+		a.habit("math", false)
+		m := open(client)
+		a.set(func() { a.mode = c.mode })
+		m = enter(m, "30m math")
+		if !strings.Contains(screen(m), c.want) {
+			t.Errorf("%s: want %q:\n%s", c.mode, c.want, screen(m))
+		}
+		a.set(func() { a.mode = "down" })
+		m, _ = m.Update(client.SendPending().Msg())
+		if !strings.Contains(screen(m), keptLine) {
+			t.Errorf("%s, then no connection:\n%s", c.mode, screen(m))
+		}
+		a.set(func() { a.mode = "" })
+		m, _ = m.Update(client.SendPending().Msg())
+		if s := screen(m); strings.Contains(s, "Offline:") || strings.Contains(s, "Not sent") {
+			t.Errorf("%s, then sent:\n%s", c.mode, s)
+		}
+		if n := len(a.ids()); n != 1 {
+			t.Errorf("%s: %d sessions in the account, want 1", c.mode, n)
 		}
 	}
 }

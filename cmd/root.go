@@ -259,6 +259,7 @@ func finishRun(c quitClient, m *app.Model, unsaved []api.NewSession, clearLive b
 		}
 	}
 	done := make(chan struct{})
+	why := "" // why what was kept is not sent; read once done
 	go func() {
 		defer close(done)
 		var wg sync.WaitGroup
@@ -270,15 +271,17 @@ func finishRun(c quitClient, m *app.Model, unsaved []api.NewSession, clearLive b
 			}()
 		}
 		if kept != nil {
-			c.SendPending()
+			why = c.SendPending().Reason
 		}
 		wg.Wait()
 	}()
 	if kept == nil && !clearLive {
 		return
 	}
+	reason := "" // as for no connection, when the server takes too long
 	select {
 	case <-done:
+		reason = why
 	case <-time.After(quitWait):
 	}
 	if kept == nil {
@@ -290,12 +293,14 @@ func finishRun(c quitClient, m *app.Model, unsaved []api.NewSession, clearLive b
 	}
 	// One run can be several sessions: any of them refused, cut or still
 	// waiting is what gets said.
-	var waiting bool
+	var waiting int
 	var refused *api.Refused
 	var cut []string
 	for _, s := range kept {
 		w, r := c.Waiting(s)
-		waiting = waiting || w
+		if w {
+			waiting++
+		}
 		if refused == nil {
 			refused = r
 		}
@@ -311,7 +316,9 @@ func finishRun(c quitClient, m *app.Model, unsaved []api.NewSession, clearLive b
 		fmt.Fprintln(out, text)
 	}
 	switch {
-	case waiting:
+	case waiting > 0 && reason != "":
+		fmt.Fprintln(out, common.WaitingText(waiting, reason))
+	case waiting > 0:
 		fmt.Fprintf(out, "Your session (%s) is kept on this computer. It goes to your account when tpom next has internet.\n", length)
 	case cut == nil:
 		fmt.Fprintf(out, "Saved your session (%s).\n", length)

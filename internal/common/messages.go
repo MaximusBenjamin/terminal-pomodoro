@@ -25,6 +25,26 @@ type PendingMsg struct {
 	SetAside []string  // damaged files set aside since the last report
 	Saved    bool      // the answer to a session just saved on the timer
 	Overlaps []Overlap // sessions cut, and not yet seen to be
+	Reason   string    // why the last try failed; "" for no connection
+}
+
+// WaitingText says that n sessions kept on this computer are not sent yet, and
+// why: reason is "" for no connection.
+func WaitingText(n int, reason string) string {
+	session, are := "session", "is"
+	if n > 1 {
+		session, are = fmt.Sprintf("%d sessions", n), "are"
+	}
+	if reason == "" {
+		return "Offline: " + session + " kept on this computer, will save when back online"
+	}
+	if n <= 1 {
+		session = "The session"
+	}
+	if !strings.HasSuffix(reason, ".") {
+		return fmt.Sprintf("Not sent yet (%s). %s %s kept on this computer.", reason, session, are)
+	}
+	return fmt.Sprintf("Not sent yet (%s) %s %s kept on this computer.", reason, session, are)
 }
 
 // Refused is a session the server would not take. It stays on this computer

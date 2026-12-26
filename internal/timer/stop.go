@@ -7,6 +7,8 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 )
 
 // stoppedLate reports whether to offer the planned or a hand-entered time.
@@ -77,16 +79,8 @@ func clampPlan(minutes int) int {
 	return min(max(minutes, 5), int(maxSession/time.Minute))
 }
 
-// offlineText says that a saved session is still waiting for the server.
-const offlineText = "Offline: session kept on this computer, will save when back online"
-
-// offline is offlineText for n waiting sessions.
-func offline(n int) string {
-	if n > 1 {
-		return fmt.Sprintf("Offline: %d sessions kept on this computer, will save when back online", n)
-	}
-	return offlineText
-}
+// offlineText says that a saved session is still waiting for a connection.
+var offlineText = common.WaitingText(1, "")
 
 // parseStudyTime accepts minutes ("90"), a duration ("1h30m") or h:mm ("1:30")
 // and returns seconds. Anything under a minute or over the longest session is

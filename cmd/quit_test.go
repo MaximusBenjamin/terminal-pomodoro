@@ -476,3 +476,19 @@ func TestStartSaysThatTheOfflineMoveFailed(t *testing.T) {
 		t.Error("the offline file is gone")
 	}
 }
+
+// The line after quitting gives the reason too, but for want of a connection.
+func TestQuitSaysWhyTheSessionWaits(t *testing.T) {
+	const offline = "Your session (1.2h) is kept on this computer. It goes to your account when tpom next has internet.\n"
+	const refused = "Not sent yet (made up). The session is kept on this computer.\n"
+	for status, want := range map[int]string{429: refused, 500: refused, 502: offline, 503: offline, 504: offline} {
+		client, out := quitting(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			w.Write([]byte(`{"message":"made up"}`))
+		})
+		finishRun(client, &app.Model{}, anHour(), false, out, out)
+		if got := out.String(); got != "Saving your session…\n"+want || client.PendingSessions() != 1 {
+			t.Errorf("%d: printed %q, %d queued", status, got, client.PendingSessions())
+		}
+	}
+}

@@ -79,6 +79,8 @@ type Model struct {
 	entering bool // typing the real study time
 	entry    string
 	lastErr  string
+	// waitText is the text last put there about sessions not sent yet.
+	waitText string
 
 	// live_state anchor for cross-device sync (see internal/api live_state methods).
 	// segmentStart / segmentBaseElapsed describe the current running segment so a
@@ -292,14 +294,15 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 		m.progress.Width = min(msg.Width-10, 40)
 
 	case common.PendingMsg:
-		shown := strings.HasPrefix(m.lastErr, "Offline: ")
+		shown := m.lastErr != "" && (m.lastErr == offlineText || m.lastErr == m.waitText)
 		switch {
 		case msg.Left == 0:
 			if shown {
 				m.lastErr = ""
 			}
 		case shown || (msg.Saved && m.state == Idle && m.lastErr == ""):
-			m.lastErr = offline(msg.Left)
+			m.waitText = common.WaitingText(msg.Left, msg.Reason)
+			m.lastErr = m.waitText
 		}
 
 	case common.HabitSelectedMsg:

@@ -25,9 +25,6 @@ const (
 	modeConfirmDelete
 )
 
-// offlineText says that a saved session is still waiting for the server.
-const offlineText = "Offline: session kept on this computer, will save when back online"
-
 // recent is how many of the newest sessions are read, until the cursor goes
 // further.
 const recent = 100
@@ -39,7 +36,8 @@ var timeNow = time.Now
 type doneMsg struct {
 	op     int // its number (see Model.busy)
 	remove bool
-	kept   bool // still waiting for the server
+	kept   bool   // still waiting for the server
+	why    string // and why (see api.Client.WhyWaiting)
 	err    error
 }
 
@@ -70,6 +68,8 @@ type Model struct {
 	// busy is the number of the save or delete that the open field or question
 	// is waiting for, 0 when none. ops counts them.
 	busy, ops int
+	// waitText is the line last shown about a session not sent yet.
+	waitText string
 	// report is how a save or delete ended when that is not shown in a field:
 	// kept for later, or failed after the field was closed.
 	report string
@@ -177,8 +177,12 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	case common.LogRefreshMsg:
 		return m, m.loadData
 	case common.PendingMsg:
-		if msg.Left == 0 && m.report == offlineText {
-			m.report = ""
+		if m.report != "" && m.report == m.waitText {
+			m.waitText = ""
+			if msg.Left > 0 {
+				m.waitText = common.WaitingText(msg.Left, msg.Reason)
+			}
+			m.report = m.waitText
 		}
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
@@ -321,7 +325,7 @@ func (m Model) add(parsed ParsedSession) (Model, tea.Cmd) {
 	op, client, known := m.begin(), m.client, spans(m.sessions)
 	return m, func() tea.Msg {
 		kept, err := client.LogSession(session, parsed.Placed, known, timeNow())
-		return doneMsg{op: op, kept: kept, err: explain(err, parsed)}
+		return doneMsg{op: op, kept: kept, why: client.WhyWaiting(), err: explain(err, parsed)}
 	}
 }
 
@@ -382,12 +386,14 @@ func (m Model) done(msg doneMsg) (Model, tea.Cmd) {
 	case waiting:
 		m = m.closeInput()
 		if msg.kept {
-			m.report = offlineText
+			m.waitText = common.WaitingText(1, msg.why)
+			m.report = m.waitText
 		}
 	case failed != "":
 		m.report = failed
 	case msg.kept:
-		m.report = offlineText
+		m.waitText = common.WaitingText(1, msg.why)
+		m.report = m.waitText
 	}
 	return m, func() tea.Msg { return common.StatsRefreshMsg{} }
 }

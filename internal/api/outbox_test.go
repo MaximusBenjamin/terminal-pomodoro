@@ -166,7 +166,7 @@ func (p *pretend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "down":
 		drop(w)
 		return
-	case "401", "408", "429", "500":
+	case "401", "408", "429", "500", "502", "503", "504":
 		status, _ := strconv.Atoi(p.mode)
 		reply(status, "made up")
 		return
@@ -967,4 +967,59 @@ func TestG4ExactlyOnce(t *testing.T) {
 		}
 	}
 	t.Logf("%d runs, %d windows told to die, %d sessions said to be kept, %d arrived", runs, killed, totalKept, totalArrived)
+}
+
+// A session that waits says why, unless it is for want of a connection, which
+// a gateway's 502, 503 and 504 are too. It stays queued, is sent once when the
+// server takes it, and the reason is not written to disk.
+func TestWaitingSessionSaysWhy(t *testing.T) {
+	testhome.New(t) // no auth.json: a refused token means signed out
+	p := &pretend{}
+	c := testClient(t, p.ServeHTTP)
+	s := session(1, 60)
+	keep(t, c, s)
+	try := func(mode, reason string) {
+		t.Helper()
+		p.set(mode)
+		if res := c.SendPending(); res.Left != 1 || res.Reason != reason || res.Msg().Reason != reason {
+			t.Errorf("%s: %+v, want the reason %q", mode, res, reason)
+		}
+		rows := queued(t, c)
+		if len(rows) != 1 || len(rows[0]) != len(s.row()) {
+			t.Fatalf("%s: queued %v", mode, rows)
+		}
+	}
+	try("down", "")
+	try("429", "made up")
+	try("down", "") // the reason changes with the failure
+	try("500", "made up")
+	for _, gateway := range []string{"502", "503", "504"} {
+		try("500", "made up")
+		try(gateway, "")
+	}
+	try("500", "made up")
+	served := c.httpClient
+	c.httpClient = &http.Client{Timeout: time.Nanosecond}
+	try("ok", "") // a timeout
+	c.httpClient = served
+	c.refreshToken = "r"
+	try("401", "You signed out in another window.")
+	c.refreshToken = ""
+
+	p.set("ok")
+	for range 2 {
+		if res := c.SendPending(); res.Left != 0 || res.Reason != "" {
+			t.Errorf("after: %+v", res)
+		}
+	}
+	if n := len(p.sessions()); n != 1 {
+		t.Errorf("%d sessions on the server, want 1", n)
+	}
+}
+
+// A reply without a message gives its status.
+func TestWaitReasonWithoutAMessage(t *testing.T) {
+	if got := waitReason(&APIError{Status: 429, Body: "<html>"}); got != "server error 429" {
+		t.Errorf("%q", got)
+	}
 }

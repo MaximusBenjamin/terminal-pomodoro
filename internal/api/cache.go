@@ -108,10 +108,14 @@ func LoadProblem(err error) string {
 		}
 		return "Could not load: " + reason
 	}
-	// Nothing came back, or a reply was cut off.
-	var netErr net.Error
-	if errors.Is(err, errNoConnection) || errors.As(err, &netErr) || errors.Is(err, io.ErrUnexpectedEOF) {
+	if unreachable(err) {
 		return common.NoConnection
 	}
 	return "Could not load: " + err.Error()
+}
+
+// unreachable reports whether nothing came back, or a reply was cut off.
+func unreachable(err error) bool {
+	var netErr net.Error
+	return errors.Is(err, errNoConnection) || errors.As(err, &netErr) || errors.Is(err, io.ErrUnexpectedEOF)
 }

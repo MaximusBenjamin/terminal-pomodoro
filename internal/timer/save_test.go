@@ -68,3 +68,21 @@ func TestB24OfflineText(t *testing.T) {
 		t.Errorf("in the next run: %q", m.lastErr)
 	}
 }
+
+// The line about waiting sessions gives the reason and changes with it.
+func TestWaitingTextFollowsTheReason(t *testing.T) {
+	m := Model{client: &fakeClient{}}
+	say := func(msg common.PendingMsg, want string) {
+		t.Helper()
+		if m, _ = m.Update(msg); m.lastErr != want {
+			t.Errorf("%+v: %q, want %q", msg, m.lastErr, want)
+		}
+	}
+	say(common.PendingMsg{Left: 1, Saved: true, Reason: "made up"},
+		"Not sent yet (made up). The session is kept on this computer.")
+	say(common.PendingMsg{Left: 3, Reason: "You signed out in another window."},
+		"Not sent yet (You signed out in another window.) 3 sessions are kept on this computer.")
+	say(common.PendingMsg{Left: 1}, offlineText)
+	say(common.PendingMsg{Left: 1, Reason: "made up"}, "Not sent yet (made up). The session is kept on this computer.")
+	say(common.PendingMsg{Sent: 1}, "")
+}

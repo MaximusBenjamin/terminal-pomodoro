@@ -188,11 +188,12 @@ type PendingResult struct {
 	Refused  []Refused        // moved to the refused file just now
 	SetAside []string         // damaged files set aside since the last report
 	Overlaps []common.Overlap // messages about cut sessions not yet seen
+	Reason   string           // why the last try failed; "" for no connection
 }
 
 // Msg is the result as the app's tabs get it.
 func (r PendingResult) Msg() common.PendingMsg {
-	return common.PendingMsg{Sent: r.Sent, Left: r.Left, Refused: r.Refused, SetAside: r.SetAside, Overlaps: r.Overlaps}
+	return common.PendingMsg{Sent: r.Sent, Left: r.Left, Refused: r.Refused, SetAside: r.SetAside, Overlaps: r.Overlaps, Reason: r.Reason}
 }
 
 // slot is what keeps two rows of the queue apart: the subject and the second of
@@ -292,6 +293,8 @@ type queueState struct {
 	// direct counts the sessions saved without the queue (offline use, or
 	// straight to the server), for the next SendPending to report.
 	direct int
+	// why is what WhyWaiting says.
+	why string
 }
 
 func (q *queueState) addFresh(rows []map[string]interface{}) {
@@ -352,6 +355,37 @@ func (q *queueState) takeDirect() int {
 	n := q.direct
 	q.direct = 0
 	return n
+}
+
+// failed remembers why the server did not take or show sessions just now.
+func (q *queueState) failed(err error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.why = waitReason(err)
+}
+
+// waitReason is why a session waits after a try failed with err: what the server
+// answered, or "" when there was no connection.
+func waitReason(err error) string {
+	if err == nil || unreachable(err) {
+		return ""
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.Status >= 502 && apiErr.Status <= 504 {
+		return "" // a gateway: the server itself did not answer
+	}
+	if errors.As(err, &apiErr) && Reason(apiErr) == apiErr.Error() { // no message in the reply
+		return fmt.Sprintf("server error %d", apiErr.Status)
+	}
+	return Reason(err)
+}
+
+// WhyWaiting is why the last try to send a session failed, "" for no
+// connection. It is not kept on disk.
+func (c *Client) WhyWaiting() string {
+	c.queue.mu.Lock()
+	defer c.queue.mu.Unlock()
+	return c.queue.why
 }
 
 // KeepSessions makes the sessions safe on this computer, all in one write,
@@ -476,7 +510,9 @@ func (c *Client) sendPending(wait bool) PendingResult {
 	if c.PendingSessions() > 0 {
 		c.sendQueued(&res, wait)
 	}
-	res.Left = c.PendingSessions()
+	if res.Left = c.PendingSessions(); res.Left > 0 {
+		res.Reason = c.WhyWaiting()
+	}
 	res.SetAside = takeSetAside()
 	res.Overlaps = c.OverlapNotes()
 	return res
@@ -501,7 +537,9 @@ func (c *Client) sendQueued(res *PendingResult, wait bool) {
 			case err == nil:
 				res.Sent++
 				_ = removeFromOutbox(c.userID, row) // left behind, it is found on the server
-			case !isRetryable(err):
+			case isRetryable(err):
+				c.queue.failed(err)
+			default:
 				if r, err := c.refuse(row, Reason(err)); err == nil {
 					res.Refused = append(res.Refused, r)
 				}
@@ -573,7 +611,7 @@ func (c *Client) send(row map[string]interface{}, done func(map[string]interface
 			row, moved = next, true
 			continue
 		}
-		done(row, fmt.Errorf("kept until it fits: %v", err)) // %v: not a refusal
+		done(row, fmt.Errorf("kept until it fits: %v", Reason(err))) // %v: not a refusal
 		return
 	}
 }
@@ -659,6 +697,7 @@ func (c *Client) SaveNow(s NewSession) (kept bool, err error) {
 func (c *Client) sendKept(row map[string]interface{}) (kept bool, err error) {
 	c.send(row, func(row map[string]interface{}, failed error) {
 		if failed != nil && isRetryable(failed) {
+			c.queue.failed(failed)
 			kept = true
 			return
 		}

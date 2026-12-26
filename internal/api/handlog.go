@@ -64,12 +64,14 @@ func (c *Client) taken(from, to time.Time, known []Span, deadline time.Time) (ta
 		if err != nil {
 			stored = nil
 		}
+		c.queue.failed(err) // a session that waits for this look says why
 		reply <- stored
 	}()
 	select {
 	case taken = <-reply:
 		answered = taken != nil
 	case <-time.After(time.Until(deadline)):
+		c.queue.failed(nil) // no answer
 	}
 	if !answered {
 		taken = slices.Clone(known)
