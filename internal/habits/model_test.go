@@ -36,6 +36,7 @@ type server struct {
 	// delay slows every subject request; failWrite and failRead answer 500.
 	delay               time.Duration
 	failWrite, failRead bool
+	failReadOnceStored  bool // set failRead with the next subject added
 }
 
 type row struct {
@@ -78,6 +79,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		if r.Method == "POST" {
 			s.add(body.Name)
+			s.failRead = s.failRead || s.failReadOnceStored
 			_ = json.NewEncoder(w).Encode(s.habits[len(s.habits)-1:])
 			return
 		}
@@ -486,14 +488,14 @@ func TestB8ErrorsKeepTheirTextAndTheLists(t *testing.T) {
 	a.wantEverywhere(t, "Alpha", "Beta")
 
 	// The change is stored but the list cannot be read: every tab keeps its own.
-	s.set(func() { s.failWrite, s.failRead = false, true })
+	s.set(func() { s.failWrite, s.failReadOnceStored = false, true })
 	a.run(a.add("Gamma"))
 	a.wantEverywhere(t, "Alpha", "Beta")
 	a.run(a.add("gamma")) // stored already, though not listed yet
 	if v := a.show(common.HabitsTab); !strings.Contains(v, "You already have Gamma.") {
 		t.Errorf("a second Gamma was accepted:\n%s", v)
 	}
-	s.set(func() { s.failRead = false })
+	s.set(func() { s.failRead, s.failReadOnceStored = false, false })
 	a.run(a.add("Delta"))
 	a.wantEverywhere(t, "Alpha", "Beta", "Delta", "Gamma")
 }

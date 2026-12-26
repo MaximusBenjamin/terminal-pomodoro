@@ -1,6 +1,7 @@
 package habits
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,7 +16,18 @@ import (
 
 // savedMsg is the answer to an add or an archive. failed is the text to show
 // ("" when it worked); notAdded is the name of a subject that was not stored.
-type savedMsg struct{ failed, notAdded string }
+// unchecked is set when the account could not be asked for that name.
+type savedMsg struct {
+	failed, notAdded string
+	unchecked        bool
+}
+
+// RefreshMsg reads the list again, in the background: subjects are added and
+// archived in other windows and on other devices too.
+type RefreshMsg struct{}
+
+// unreadMsg is a background read that failed.
+type unreadMsg struct{}
 
 // retryEvery is how long after a failed read of the list the next one is tried.
 var retryEvery = 5 * time.Second
@@ -89,6 +101,15 @@ func (m Model) tryAgain() tea.Msg {
 	return retriedMsg{habits, err}
 }
 
+// refresh is loadHabits in the background: a failure changes nothing.
+func (m Model) refresh() tea.Msg {
+	habits, err := m.client.ListHabits()
+	if err != nil {
+		return unreadMsg{}
+	}
+	return common.HabitsLoadedMsg{Habits: habits}
+}
+
 // reload reads the list, after the read under way if there is one.
 func (m *Model) reload() tea.Cmd {
 	if m.reading {
@@ -144,6 +165,21 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		}
 		return m, tea.Batch(cmds...)
 
+	case RefreshMsg:
+		if m.reading {
+			return m, nil
+		}
+		m.reading = true
+		return m, m.refresh
+
+	case unreadMsg:
+		m.reading = false
+		if m.readAgain {
+			m.readAgain = false
+			return m, m.reload()
+		}
+		return m, nil
+
 	// Tried every few seconds until the list is there, also while an earlier try
 	// still waits for its answer.
 	case retryMsg:
@@ -167,7 +203,14 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			m.lastErr = msg.failed
 		}
 		m.unlisted = slices.DeleteFunc(m.unlisted, func(u common.Habit) bool { return u.Name == msg.notAdded })
-		return m, m.reload()
+		cmd := m.reload()
+		// The typed name is not lost, unless something else is being asked.
+		if msg.unchecked && !m.adding && !m.confirming {
+			m.adding = true
+			m.input.SetValue(msg.notAdded)
+			return m, tea.Batch(cmd, m.input.Focus())
+		}
+		return m, cmd
 
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
@@ -214,7 +257,21 @@ func (m Model) updateAdding(msg tea.KeyMsg) (Model, tea.Cmd) {
 		m.saving++
 		client := m.client
 		return m, func() tea.Msg {
+			// Another window or device may have added it meanwhile.
+			habits, err := client.ListHabits()
+			if err != nil {
+				return savedMsg{failed: "Failed to add habit: " + api.Reason(err), notAdded: name, unchecked: true}
+			}
+			for _, h := range habits {
+				if strings.EqualFold(h.Name, name) {
+					return savedMsg{failed: "You already have " + h.Name + ".", notAdded: name}
+				}
+			}
 			if _, err := client.AddHabit(name, color); err != nil {
+				var taken api.TakenError
+				if errors.As(err, &taken) {
+					return savedMsg{failed: taken.Error(), notAdded: name}
+				}
 				return savedMsg{failed: "Failed to add habit", notAdded: name}
 			}
 			return savedMsg{}

@@ -423,6 +423,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.stats, cmd = m.stats.Update(common.StatsRefreshMsg{})
 		cmds = append(cmds, cmd)
+		m.habits, cmd = m.habits.Update(habits.RefreshMsg{})
+		cmds = append(cmds, cmd)
 		if !(m.activeTab == common.LogTab && m.log.IsEditing()) {
 			m.log, cmd = m.log.Update(common.LogRefreshMsg{})
 			cmds = append(cmds, cmd)
@@ -459,6 +461,8 @@ func (m Model) refreshTab() tea.Cmd {
 		return func() tea.Msg { return common.StatsRefreshMsg{} }
 	case common.TodoTab:
 		return func() tea.Msg { return common.TodoRefreshMsg{} }
+	case common.HabitsTab:
+		return func() tea.Msg { return habits.RefreshMsg{} }
 	case common.BoardTab:
 		return m.board.Refresh()
 	}

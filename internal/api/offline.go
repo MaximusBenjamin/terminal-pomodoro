@@ -245,6 +245,11 @@ func (s *offlineStore) listHabits() ([]common.Habit, error) {
 	return out, err
 }
 
+// TakenError says that there is a subject of this name already.
+type TakenError string
+
+func (e TakenError) Error() string { return "You already have " + string(e) + "." }
+
 func (s *offlineStore) addHabit(name, color string) (int, error) {
 	name = strings.TrimSpace(name)
 	if n := len([]rune(name)); n < 1 || n > 40 {
@@ -252,6 +257,12 @@ func (s *offlineStore) addHabit(name, color string) (int, error) {
 	}
 	var id int
 	err := s.update(func(d *offlineData) error {
+		// Looked at under the file lock: two windows cannot both add it.
+		for _, h := range d.Habits {
+			if !h.Archived && strings.EqualFold(h.Name, name) {
+				return TakenError(h.Name)
+			}
+		}
 		for was := range s.seen { // never the number of a remembered subject
 			d.NextID = max(d.NextID, was+1)
 		}
