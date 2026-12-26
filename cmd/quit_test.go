@@ -435,3 +435,16 @@ func TestSecondCtrlC(t *testing.T) {
 		am.Close()
 	}
 }
+
+// Ending with SIGINT is no error to report; a real one and a panic still are.
+func TestInterruptIsNoError(t *testing.T) {
+	// As Bubble Tea wraps them.
+	if err := endError(fmt.Errorf("%w: %w", tea.ErrProgramKilled, tea.ErrInterrupted)); err != nil {
+		t.Errorf("SIGINT: %v", err)
+	}
+	for _, real := range []error{fmt.Errorf("%w: %w", tea.ErrProgramKilled, tea.ErrProgramPanic), errors.New("no terminal")} {
+		if err := endError(real); err != real {
+			t.Errorf("%v became %v", real, err)
+		}
+	}
+}

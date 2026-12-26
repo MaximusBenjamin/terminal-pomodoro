@@ -317,7 +317,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.activeTab == common.HabitsTab {
 				break
 			}
-			if m.activeTab == common.LogTab && m.log.IsEditing() {
+			if m.activeTab == common.LogTab && (m.log.IsEditing() || m.log.IsConfirming()) {
 				break
 			}
 			if m.activeTab == common.TodoTab && (m.todo.IsEditing() || m.todo.IsConfirming()) {
@@ -333,7 +333,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 
 		case "h", "l":
-			if m.activeTab == common.LogTab && m.log.IsEditing() {
+			if m.activeTab == common.LogTab && (m.log.IsEditing() || m.log.IsConfirming()) {
 				break
 			}
 			if m.activeTab == common.TodoTab && (m.todo.IsEditing() || m.todo.IsConfirming()) {

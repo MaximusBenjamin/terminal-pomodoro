@@ -36,6 +36,7 @@ var rootCmd = &cobra.Command{
 	Use:   "tpom",
 	Short: "A minimalist pomodoro timer for the terminal",
 	RunE: func(cmd *cobra.Command, args []string) error {
+		cmd.SilenceUsage = true // what fails from here on is not the way it was typed
 		return runApp()
 	},
 }
@@ -143,7 +144,7 @@ func runApp() error {
 		leave := am.LeaveLive()
 		finishRun(leaving{c, leave}, &am, unsaved, leave != nil, os.Stdout, os.Stderr)
 		if runErr != nil {
-			return runErr
+			return endError(runErr)
 		}
 		if am.EditProfileRequested() {
 			p := tea.NewProgram(welcome.NewEdit(welcomeDeps(), c), tea.WithAltScreen())
@@ -165,6 +166,15 @@ func runApp() error {
 		}
 		wantSignIn, tab = true, am.Tab()
 	}
+}
+
+// endError is what to report of the way Bubble Tea ended: nothing for SIGINT,
+// which the person sent. Not ErrProgramKilled, which wraps panics too.
+func endError(err error) error {
+	if errors.Is(err, tea.ErrInterrupted) {
+		return nil
+	}
+	return err
 }
 
 // setupWait is how long the start waits to learn whether setup is needed.

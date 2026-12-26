@@ -324,6 +324,9 @@ func partsAt(words []string, now time.Time) []part {
 		if m := rangeRe.FindStringSubmatch(text); m != nil && (n > 1 || !dateTokenRe.MatchString(text)) {
 			from, errFrom := parseTimeOfDay(m[1])
 			to, errTo := parseTimeOfDay(m[2])
+			if m[2] == "24:00" { // midnight, at the end of the day only
+				to, errTo = parsedTime{24, 0}, nil
+			}
 			if errFrom == nil && errTo == nil {
 				from, to, unclear := settleRange(m[1], m[2], from, to)
 				add(part{kind: rangePart, from: from, to: to, unclear: unclear})

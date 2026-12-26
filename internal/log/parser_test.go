@@ -846,3 +846,33 @@ func TestB4Generated(t *testing.T) {
 		}
 	}
 }
+
+// 24:00 ends a range at midnight, and is nothing anywhere else.
+func TestMidnightEndsARange(t *testing.T) {
+	now := time.Date(2026, 12, 26, 23, 0, 0, 0, time.Local)
+	next := time.Date(2026, 12, 26, 1, 0, 0, 0, time.Local)
+	for _, c := range []struct {
+		input string
+		now   time.Time
+		secs  int // 0: refused
+	}{
+		{"math 22:00-24:00", next, 7200},
+		{"math 10pm-24:00", next, 7200},
+		{"math 10pm - 24:00", next, 7200},
+		{"math 24:00", next, 0},
+		{"math 1h 24:00", next, 0},
+		{"math 24:00-01:00", next, 0},
+		{"math 22:00-24:30", next, 0},
+		{"math 22:00-24:00 today", now, 0}, // still to come
+	} {
+		got, err := parseSession(c.input, testHabits, c.now)
+		switch {
+		case c.secs == 0 && err == nil:
+			t.Errorf("%q: accepted as %v to %v", c.input, got.StartTime, got.EndTime)
+		case c.secs > 0 && err != nil:
+			t.Errorf("%q: %v", c.input, err)
+		case c.secs > 0 && (got.DurationSecs != c.secs || !got.EndTime.Equal(time.Date(2026, 12, 26, 0, 0, 0, 0, time.Local))):
+			t.Errorf("%q: %d s ending %v", c.input, got.DurationSecs, got.EndTime)
+		}
+	}
+}
