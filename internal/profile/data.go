@@ -259,15 +259,16 @@ func TopSubject(p api.UserProfile) (api.ProfileSubject, bool) {
 // there, "0m" for none.
 func FormatHours(h float64) string {
 	min := int(math.Round(h * 60))
+	tenths := (min + 3) / 6
 	switch {
 	case min <= 0:
 		return "0m"
 	case min < 60:
 		return fmt.Sprintf("%dm", min)
-	case h < 99.95:
-		return fmt.Sprintf("%.1fh", h)
+	case tenths < 1000:
+		return fmt.Sprintf("%d.%dh", tenths/10, tenths%10)
 	}
-	return fmt.Sprintf("%dh", int(math.Round(h)))
+	return fmt.Sprintf("%dh", (min+30)/60)
 }
 
 // FormatLength shows a session's length: "1h 30m", "25m".

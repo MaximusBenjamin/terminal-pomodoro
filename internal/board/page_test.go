@@ -1,11 +1,13 @@
 package board
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -275,6 +277,62 @@ func TestHeadlinesAndNotes(t *testing.T) {
 	}
 }
 
+// Everyone is on the board: who has no hours stands below the ranked ones, by
+// name and without a rank. Above 30 people a line counts those without a row.
+func TestEveryoneIsListed(t *testing.T) {
+	with := func(ranked, idle int) []api.BoardMember {
+		ms := crowd(ranked, 1)
+		for i := idle; i > 0; i-- { // the last name first
+			m := member(fmt.Sprintf("Idle%02d", i), "2026-12-16", nil)
+			ms = append(ms, m)
+		}
+		return ms
+	}
+	v := screen(t, board(t, &fakeClient{members: with(2, 28)}, 100, 60))
+	last := -1
+	for i := 1; i <= 28; i++ {
+		at := strings.Index(v, fmt.Sprintf("–    Idle%02d", i))
+		if at <= last {
+			t.Fatalf("30 people: Idle%02d is not there, or not in order:\n%s", i, v)
+		}
+		last = at
+	}
+	if strings.Contains(v, "other") || strings.Contains(v, "┄") {
+		t.Errorf("30 people: somebody is left out:\n%s", v)
+	}
+
+	v = screen(t, board(t, &fakeClient{members: with(2, 29)}, 100, 60))
+	if !strings.Contains(v, "Idle08") || strings.Contains(v, "Idle09") || !strings.Contains(v, "and 21 others") {
+		t.Errorf("31 people: want 10 of them and the other 21 counted:\n%s", v)
+	}
+	// Rows left out for want of room are counted too.
+	v = screen(t, board(t, &fakeClient{members: crowd(300, 41)}, 80, 24))
+	shown := 0
+	for _, l := range strings.Split(v, "\n") {
+		if rankCell.MatchString(l) {
+			shown++
+		}
+	}
+	if want := fmt.Sprintf("and %d others", 300-shown); shown >= 17 || !strings.Contains(v, want) {
+		t.Errorf("%d rows, want fewer than 17 and %q:\n%s", shown, want, v)
+	}
+}
+
+// A server that hangs is said in plain words, on a first load and on a refresh.
+func TestHangingServerInPlainWords(t *testing.T) {
+	c := &fakeClient{err: fmt.Errorf("executing request: %w", &url.Error{Op: "Post", URL: "http://made-up/rpc/board_page", Err: context.DeadlineExceeded})}
+	v := screen(t, board(t, c, 80, 24))
+	if !strings.Contains(v, "Could not load the board: the server does not answer") || strings.Contains(v, "http") {
+		t.Errorf("first load:\n%s", v)
+	}
+	m := board(t, &fakeClient{members: crowd(5, 3)}, 80, 24)
+	m.client = c
+	m, _ = m.Update(m.load()())
+	if v := screen(t, m); !strings.Contains(v, "Could not refresh: the server does not answer") || !strings.Contains(v, "P0001") {
+		t.Errorf("refresh:\n%s", v)
+	}
+}
+
 func TestEqualNamesShowTheWebAddress(t *testing.T) {
 	page := api.BoardPage{People: 3, Rows: []api.BoardRow{
 		{UserID: "a", DisplayName: "Ann", Handle: "ann", Minutes: 30, Rank: 1, Position: 1},
@@ -366,24 +424,24 @@ func TestPageOfAgreesWithAPlainCount(t *testing.T) {
 			if r.Minutes != minutes[r.UserID] {
 				t.Fatalf("%s: %s has %d minutes", at, r.UserID, r.Minutes)
 			}
-			if r.Position == 0 {
-				if !r.IsMe || r.Minutes != 0 || r.Rank != 0 {
-					t.Fatalf("%s: unranked row %+v", at, r)
+			positions = append(positions, r.Position)
+			if r.Minutes == 0 {
+				if r.Rank != 0 || r.Position <= len(all) {
+					t.Fatalf("%s: without hours, but %+v", at, r)
 				}
 				continue
 			}
 			if higher, _, _ := above(r.Minutes); r.Rank != higher+1 {
 				t.Fatalf("%s: %s is rank %d, want %d", at, r.UserID, r.Rank, higher+1)
 			}
-			positions = append(positions, r.Position)
 		}
 		var want []int
-		for p := 1; p <= len(all); p++ {
-			if len(all) <= 30 || p <= 10 || (mine > 0 && p >= minePos-3 && p <= minePos+3) {
+		for p := 1; p <= n; p++ {
+			if n <= 30 || p <= 10 || (p >= minePos-3 && p <= minePos+3) {
 				want = append(want, p)
 			}
 		}
-		if page.People != len(all) || meSeen != 1 || (mine > 0) != (minePos > 0) || !slices.Equal(positions, want) {
+		if page.Listed != n || page.People != len(all) || meSeen != 1 || !slices.Equal(positions, want) {
 			t.Fatalf("%s: people %d, you %d times at %d, positions %v, want %v", at, page.People, meSeen, minePos, positions, want)
 		}
 		toNext, ahead := 0, 0

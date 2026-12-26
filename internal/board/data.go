@@ -91,9 +91,9 @@ func weekHours(m api.BoardMember, today time.Time) float64 {
 }
 
 // BuildRows turns board members into rows ranked by p: most hours first; on
-// equal hours, whoever is studying now, then more hours in the other
-// leaderboard, then by name. Equal hours share a rank. A running timer
-// counts in both.
+// equal hours, whoever is studying now, then by name; people without hours
+// only by name. Equal hours share a rank. A running timer counts in both
+// leaderboards.
 func BuildRows(members []api.BoardMember, p Period, now time.Time) []Row {
 	rows := make([]Row, 0, len(members))
 	for _, m := range members {
@@ -116,16 +116,17 @@ func BuildRows(members []api.BoardMember, p Period, now time.Time) []Row {
 	}
 	sort.SliceStable(rows, func(i, j int) bool {
 		a, b := rows[i], rows[j]
-		if ha, hb := roundH(a.Hours(p)), roundH(b.Hours(p)); ha != hb {
+		ha, hb := roundH(a.Hours(p)), roundH(b.Hours(p))
+		if ha != hb {
 			return ha > hb
 		}
-		if a.Studying != b.Studying {
+		if ha > 0 && a.Studying != b.Studying {
 			return a.Studying
 		}
-		if oa, ob := roundH(a.Hours(p.Other())), roundH(b.Hours(p.Other())); oa != ob {
-			return oa > ob
+		if na, nb := strings.ToLower(a.Name), strings.ToLower(b.Name); na != nb {
+			return na < nb
 		}
-		return strings.ToLower(a.Name) < strings.ToLower(b.Name)
+		return a.UserID < b.UserID
 	})
 	for i := range rows {
 		if i > 0 && roundH(rows[i].Hours(p)) == roundH(rows[i-1].Hours(p)) {
@@ -137,8 +138,8 @@ func BuildRows(members []api.BoardMember, p Period, now time.Time) []Row {
 	return rows
 }
 
-// The rows of a leaderboard: everyone up to fullList ranked people; above
-// that the top topRows and neighbours on each side of you.
+// The rows of a leaderboard: everyone up to fullList people; above that the
+// top topRows and neighbours on each side of you.
 const (
 	fullList   = 30
 	topRows    = 10
@@ -152,47 +153,43 @@ func near(p, mine int) bool {
 
 // pageOf is board_page() worked out here from everyone_board(), for a server
 // that has no board_page yet. The rules are the database's (see
-// supabase/migrations/20261224000000_board_page.sql); it gives no web
+// supabase/migrations/20261228000000_board_everyone.sql); it gives no web
 // addresses.
 func pageOf(members []api.BoardMember, p Period, now time.Time) api.BoardPage {
-	var page api.BoardPage
-	var ranked []api.BoardRow
-	var unranked []api.BoardRow // you, without hours
-	mine := 0                   // your position
-	for _, r := range BuildRows(members, p, now) {
-		row := api.BoardRow{UserID: r.UserID, DisplayName: r.Name, IsMe: r.IsMe, Minutes: roundH(r.Hours(p))}
+	rows := BuildRows(members, p, now)
+	page := api.BoardPage{Listed: len(rows)}
+	all := make([]api.BoardRow, len(rows))
+	mine := 0 // your position
+	for i, r := range rows {
+		row := api.BoardRow{UserID: r.UserID, DisplayName: r.Name, IsMe: r.IsMe, Minutes: roundH(r.Hours(p)), Position: i + 1}
 		if r.Studying {
 			since := now.Add(-r.For)
 			row.StudyingSince = &since
 		}
-		switch {
-		case row.Minutes > 0:
-			row.Rank, row.Position = r.Rank, len(ranked)+1
-			ranked = append(ranked, row)
-			if r.IsMe {
-				mine = row.Position
-			}
-		case r.IsMe:
-			unranked = append(unranked, row)
+		if row.Minutes > 0 {
+			row.Rank = r.Rank
+			page.People++
 		}
+		if r.IsMe {
+			mine = row.Position
+		}
+		all[i] = row
 	}
-	page.People = len(ranked)
-	for _, r := range ranked {
-		if page.People <= fullList || r.Position <= topRows || near(r.Position, mine) {
+	for _, r := range all {
+		if page.Listed <= fullList || r.Position <= topRows || near(r.Position, mine) {
 			page.Rows = append(page.Rows, r)
 		}
 	}
-	page.Rows = append(page.Rows, unranked...)
-	if mine == 0 {
+	if mine == 0 || all[mine-1].Rank == 0 {
 		return page
 	}
-	me := ranked[mine-1]
+	me := all[mine-1]
 	if me.Rank > 1 {
-		page.ToNextMinutes = ranked[me.Rank-2].Minutes - me.Minutes
+		page.ToNextMinutes = all[me.Rank-2].Minutes - me.Minutes
 	}
 	if page.People >= 50 {
 		below := 0
-		for _, r := range ranked {
+		for _, r := range all[:page.People] {
 			if r.Minutes < me.Minutes {
 				below++
 			}

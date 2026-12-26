@@ -1,6 +1,7 @@
 package board
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -104,12 +105,32 @@ func TestAllTimeRanksByTotal(t *testing.T) {
 	}
 }
 
-func TestTiesGoByTheOtherBoard(t *testing.T) {
-	a, b := member("Lea", "2026-12-16", nil), member("Robin", "2026-12-16", nil)
-	b.TotalHours = 3
-	rows := BuildRows([]api.BoardMember{a, b}, Week, now)
-	if rows[0].Name != "Robin" || rows[0].Rank != 1 || rows[1].Rank != 1 {
-		t.Errorf("got %s %d, %s %d; want Robin first, both rank 1", rows[0].Name, rows[0].Rank, rows[1].Name, rows[1].Rank)
+// The order of the database (board_ranked()): on equal minutes who studies now,
+// then by name, then by user id. Without minutes only by name.
+func TestTiesGoAsInTheDatabase(t *testing.T) {
+	hour := map[string]float64{"2026-12-16": 1}
+	var ms []api.BoardMember
+	for _, x := range []struct {
+		id, name string
+		days     map[string]float64
+		since    time.Duration
+	}{
+		{"7", "Zoe", nil, 5 * time.Second}, {"6", "ben", nil, 0}, {"5", "Abe", nil, 0},
+		{"4", "Sam", hour, 0}, {"3", "sam", hour, 0}, {"2", "Kim", hour, 0}, {"1", "Tom", nil, time.Hour},
+	} {
+		m := member(x.name, "2026-12-16", x.days)
+		m.UserID, m.TotalHours = x.id, 50
+		if x.since > 0 {
+			m.StudyingSince = tp(now.Add(-x.since))
+		}
+		ms = append(ms, m)
+	}
+	got := ""
+	for _, r := range pageOf(ms, Week, now).Rows {
+		got += fmt.Sprintf("%d%s ", r.Rank, r.UserID)
+	}
+	if want := "11 12 13 14 05 06 07 "; got != want {
+		t.Errorf("rank and user id in order: %s, want %s", got, want)
 	}
 }
 
@@ -150,6 +171,14 @@ func TestFormat(t *testing.T) {
 	for h, want := range map[float64]string{0: "0m", 0.004: "0m", 0.25: "15m", 0.99: "59m", 1: "1.0h", 2.54: "2.5h", 99.9: "99.9h", 417.95: "418h"} {
 		if got := FormatHours(h); got != want {
 			t.Errorf("FormatHours(%v) = %q, want %q", h, got, want)
+		}
+	}
+	// The same table is in web/src/lib/board.test.ts: app and website write
+	// hours the same way.
+	for min, want := range map[int]string{0: "0m", 45: "45m", 59: "59m", 60: "1.0h", 62: "1.0h", 63: "1.1h", 65: "1.1h", 75: "1.3h",
+		747: "12.5h", 5996: "99.9h", 5997: "100h", 6029: "100h", 6030: "101h", 6040: "101h"} {
+		if got := FormatHours(float64(min) / 60); got != want {
+			t.Errorf("%d minutes = %q, want %q", min, got, want)
 		}
 	}
 	for d, want := range map[time.Duration]string{30 * time.Second: "<1m", 12 * time.Minute: "12m", 65 * time.Minute: "1h 5m", 10*time.Hour + 59*time.Minute: "10h 59m"} {

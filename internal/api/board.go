@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 )
@@ -16,10 +17,18 @@ func (c *Client) rpc(name string, args map[string]interface{}) ([]byte, error) {
 }
 
 // Reason returns the database's own message for a refused request (for
-// example "session ends in the future"), or err's text otherwise.
+// example "session ends in the future"), what is wrong with the connection when
+// no reply came, or err's text otherwise.
 func Reason(err error) string {
 	if err == nil {
 		return ""
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		if netErr.Timeout() {
+			return "the server does not answer"
+		}
+		return "no connection to the server"
 	}
 	return rpcError(err).Error()
 }
@@ -80,11 +89,13 @@ var ErrNoBoardPage = errors.New("the server has no board_page")
 
 // BoardPage is one leaderboard as the server ranked it (board_page()).
 type BoardPage struct {
+	Listed        int `json:"listed"`          // everyone, with hours in the period or without
 	People        int `json:"people"`          // ranked: with hours in the period
 	ToNextMinutes int `json:"to_next_minutes"` // to the next rank up; 0 when first or unranked
 	AheadPercent  int `json:"ahead_percent"`   // 0 when the server gives none
-	// Rows is everyone ranked, up to 30 people; above that the top 10 and
-	// the caller's neighbours. The caller is always there, last when unranked.
+	// Rows is everyone, up to 30 people; above that the top 10 and the
+	// caller's neighbours. The caller is always there. People without hours
+	// come after the ranked ones, by name.
 	Rows []BoardRow `json:"rows"`
 }
 
@@ -96,7 +107,7 @@ type BoardRow struct {
 	IsMe        bool   `json:"is_me"`
 	Minutes     int    `json:"minutes"`
 	Rank        int    `json:"rank"`     // equal minutes share one; 0 when unranked
-	Position    int    `json:"position"` // 1 to People without gaps; 0 when unranked
+	Position    int    `json:"position"` // 1 to Listed without gaps
 	// StudyingSince is set while their timer runs.
 	StudyingSince *time.Time `json:"studying_since"`
 }

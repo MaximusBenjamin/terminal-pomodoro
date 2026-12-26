@@ -175,7 +175,7 @@ func headline(pg api.BoardPage, p Period) []string {
 		}
 	}
 	switch {
-	case pg.People > fullList && mine > 0:
+	case pg.Listed > fullList && pg.People > 1 && mine > 0:
 		out := []string{fmt.Sprintf("you are %s of %s %s", ordinal(mine), count(pg.People), when)}
 		if pg.AheadPercent > 0 {
 			out = append(out, fmt.Sprintf("ahead of %d%%", pg.AheadPercent))
@@ -257,7 +257,7 @@ func (m Model) viewBoard(w int) string {
 		}
 		return n
 	}
-	for need := len(lay(pg.Rows, pg.People, nil)); m.height-used() < need; {
+	for need := len(lay(pg.Rows, pg.Listed, nil)); m.height-used() < need; {
 		var ok bool
 		if top, ok = dropBlank(top); ok {
 			continue
@@ -428,25 +428,31 @@ func planLayout(rows []api.BoardRow, w int, note string) layout {
 	return l
 }
 
-// gapLine stands in the table for the people who are left out.
-const gapLine = -1
+// Lines of the table that are not a person: gapLine stands where people are
+// left out, othersLine at the end says how many they are.
+const (
+	gapLine    = -1
+	othersLine = -2
+)
 
 // lay is the table's lines: indexes into rows, without the hidden ones, with
-// a gapLine wherever positions jump.
-func lay(rows []api.BoardRow, people int, hidden map[int]bool) []int {
+// a gapLine wherever positions jump, and an othersLine when not all of the
+// listed people are there.
+func lay(rows []api.BoardRow, listed int, hidden map[int]bool) []int {
 	var out []int
 	last := 0
 	for i, r := range rows {
 		if hidden[i] {
 			continue
 		}
-		// You, unranked, follow the last person when nobody is left out.
-		follows := r.Position == last+1 || (r.Position == 0 && last == people)
-		if len(out) > 0 && !follows {
+		if len(out) > 0 && r.Position != last+1 {
 			out = append(out, gapLine)
 		}
 		out = append(out, i)
 		last = r.Position
+	}
+	if len(rows)-len(hidden) < listed {
+		out = append(out, othersLine)
 	}
 	return out
 }
@@ -454,8 +460,8 @@ func lay(rows []api.BoardRow, people int, hidden map[int]bool) []int {
 // shorten leaves out the lowest of the top 10, as few as it takes to fit
 // maxLines, keeping the first, you, your neighbours and the selected person;
 // nil when that cannot be done.
-func shorten(rows []api.BoardRow, people, sel, maxLines int) []int {
-	if people <= fullList {
+func shorten(rows []api.BoardRow, listed, sel, maxLines int) []int {
+	if listed <= fullList {
 		return nil // the full list scrolls
 	}
 	mine := 0
@@ -470,7 +476,7 @@ func shorten(rows []api.BoardRow, people, sel, maxLines int) []int {
 			continue
 		}
 		hidden[i] = true
-		if lines := lay(rows, people, hidden); len(lines) <= maxLines {
+		if lines := lay(rows, listed, hidden); len(lines) <= maxLines {
 			if hidden[sel] {
 				return nil
 			}
@@ -547,11 +553,11 @@ func renderTable(pg api.BoardPage, l layout, selected string, maxLines int, besi
 	}
 	gap := trackStyle.Render("  " + strings.Repeat("┄", max(0, l.width()-2)))
 
-	all := lay(rows, pg.People, nil)
+	all := lay(rows, pg.Listed, nil)
 	start, end := 0, len(all)
 	var pinned bool // your row, on a line of its own at its side
 	if maxLines > 0 && len(all) > maxLines {
-		if short := shorten(rows, pg.People, sel, maxLines); short != nil {
+		if short := shorten(rows, pg.Listed, sel, maxLines); short != nil {
 			all, end = short, len(short)
 		} else {
 			selAt, meAt := slices.Index(all, sel), slices.Index(all, me)
@@ -563,11 +569,21 @@ func renderTable(pg api.BoardPage, l layout, selected string, maxLines int, besi
 			}
 		}
 	}
+	// The people without a row of their own.
+	others := pg.Listed
+	for _, i := range all {
+		if i >= 0 {
+			others--
+		}
+	}
 	// more says how many people are left out above or below.
 	more := func(arrow string, lines []int) []string {
 		n := 0
 		for _, i := range lines {
-			if i != gapLine && !(pinned && i == me) {
+			switch {
+			case i == othersLine:
+				n += others
+			case i != gapLine && !(pinned && i == me):
 				n++
 			}
 		}
@@ -582,9 +598,12 @@ func renderTable(pg api.BoardPage, l layout, selected string, maxLines int, besi
 	}
 	lines = append(lines, more("↑", all[:start])...)
 	for _, i := range all[start:end] {
-		if i == gapLine {
+		switch i {
+		case gapLine:
 			lines = append(lines, gap)
-		} else {
+		case othersLine:
+			lines = append(lines, muted.Render(fmt.Sprintf("%*sand %s %s", l.rankW+1+markW, "", count(others), plural(others, "other", "others"))))
+		default:
 			lines = append(lines, row(i))
 		}
 	}
