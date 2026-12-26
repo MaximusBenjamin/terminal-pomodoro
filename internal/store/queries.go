@@ -3,6 +3,8 @@ package store
 import (
 	"strconv"
 	"time"
+
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 )
 
 type DailyHours struct {
@@ -100,8 +102,7 @@ func (s *Store) DailyHoursRange(days int) ([]DailyHours, error) {
 // boundary is at 4 AM instead of midnight. A session at 2 AM on April 4 is
 // considered to belong to April 3.
 func EffectiveDate(t time.Time) time.Time {
-	shifted := t.Add(-4 * time.Hour)
-	return time.Date(shifted.Year(), shifted.Month(), shifted.Day(), 0, 0, 0, 0, shifted.Location())
+	return common.StudyDay(t)
 }
 
 // MondayOfWeek returns the Monday of the current ISO week offset by n weeks.

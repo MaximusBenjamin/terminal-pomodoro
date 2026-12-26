@@ -33,10 +33,21 @@ func noTime(seconds int, daysAgo int, now time.Time) NewSession {
 func TestB53Generated(t *testing.T) {
 	seed := time.Now().UnixNano()
 	t.Logf("seed %d", seed)
+	placeGenerated(t, seed, time.Local)
+
+	// One that failed on the night the clock went forward.
+	zone, err := time.LoadLocation("Europe/Amsterdam")
+	if err != nil {
+		t.Fatal(err)
+	}
+	placeGenerated(t, 2, zone)
+}
+
+func placeGenerated(t *testing.T, seed int64, zone *time.Location) {
 	r := rand.New(rand.NewSource(seed))
 	placed, refused := 0, 0
 	for day := range 5000 {
-		now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.Local).AddDate(0, 0, day%330).
+		now := time.Date(2026, 1, 1, 0, 0, 0, 0, zone).AddDate(0, 0, day%330).
 			Add(time.Duration(r.Intn(86400)) * time.Second)
 		ago := r.Intn(3)
 		guess := noTime(60, ago, now)

@@ -42,7 +42,10 @@ func editHabits(s api.SessionWithHabit, habits []common.Habit) []common.Habit {
 func applyEdit(orig api.SessionWithHabit, parsed ParsedSession) (start time.Time, actual, overtime int) {
 	start = parsed.StartTime
 	origStart := orig.StartTime.Local()
-	if start.Equal(origStart.Truncate(time.Minute)) {
+	// Compared as typed: the repeated autumn hour is on the clock twice, and
+	// the text cannot tell which one is meant.
+	const typed = "2006-01-02 15:04"
+	if start.Format(typed) == origStart.Format(typed) {
 		start = origStart
 	}
 

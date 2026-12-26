@@ -99,12 +99,11 @@ func (o Overlap) textAt(now time.Time) string {
 	times := func(start time.Time, seconds int) string {
 		return start.Local().Format("15:04") + "-" + start.Add(time.Duration(seconds)*time.Second).Local().Format("15:04")
 	}
-	// A day begins at 4 AM.
-	day := func(t time.Time) string { return t.Local().Add(-4 * time.Hour).Format("2 January 2006") }
+	day := func(t time.Time) string { return StudyDay(t.Local()).Format("2 January 2006") }
 
 	session := o.Name + " " + times(o.Start, o.Seconds)
 	if day(o.Start) != day(now) {
-		session += o.Start.Local().Add(-4 * time.Hour).Format(" (2 January)")
+		session += StudyDay(o.Start.Local()).Format(" (2 January)")
 	}
 	var names []string
 	for _, t := range o.Others[:min(2, len(o.Others))] {
