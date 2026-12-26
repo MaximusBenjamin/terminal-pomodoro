@@ -48,10 +48,29 @@ var migrateCmd = &cobra.Command{
 			remoteByName[h.Name] = h.ID
 		}
 
+		// What an earlier run has stored is not stored again.
+		remoteSessions, err := c.AllSessionsWithHabits()
+		if err != nil {
+			return fmt.Errorf("reading remote sessions: %w", err)
+		}
+		type slot struct {
+			habit string
+			start int64
+		}
+		there := make(map[slot]bool)
+		for _, sess := range remoteSessions {
+			there[slot{sess.HabitName, sess.StartTime.Unix()}] = true
+			if _, exists := remoteByName[sess.HabitName]; !exists {
+				remoteByName[sess.HabitName] = sess.HabitID // archived since
+			}
+		}
+
 		// Map local habit ID -> remote habit ID
 		habitIDMap := make(map[int]int)
+		localNames := make(map[int]string)
 
 		for _, h := range localHabits {
+			localNames[h.ID] = h.Name
 			if remoteID, exists := remoteByName[h.Name]; exists {
 				habitIDMap[h.ID] = remoteID
 				fmt.Printf("  habit %q already exists (remote id %d)\n", h.Name, remoteID)
@@ -79,11 +98,16 @@ var migrateCmd = &cobra.Command{
 		fmt.Printf("\nMigrating %d sessions...\n", len(localSessions))
 
 		migrated := 0
+		already := 0
 		skipped := 0
 		for _, sess := range localSessions {
 			remoteHabitID, ok := habitIDMap[sess.HabitID]
 			if !ok {
 				skipped++
+				continue
+			}
+			if there[slot{localNames[sess.HabitID], sess.StartTime.Unix()}] {
+				already++
 				continue
 			}
 
@@ -101,7 +125,7 @@ var migrateCmd = &cobra.Command{
 			migrated++
 		}
 
-		fmt.Printf("\nDone! %d sessions migrated, %d skipped.\n", migrated, skipped)
+		fmt.Printf("\nDone! %d sessions migrated, %d already in your account, %d skipped.\n", migrated, already, skipped)
 		return nil
 	},
 }
