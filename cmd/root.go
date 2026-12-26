@@ -136,13 +136,7 @@ func runApp() error {
 		signal.Stop(hup)
 		close(hup)
 		am, _ := finalModel.(app.Model)
-		// A session not saved is kept unless the person chose to lose it
-		// (the window was closed, or "save and quit"), up to now. Under a
-		// minute it is only kept when asked for.
-		unsaved := am.SessionToSave()
-		if seconds(unsaved) < 60 && !am.SaveRequested() {
-			unsaved = nil
-		}
+		unsaved := toSave(am)
 		// Bubble Tea does not flush pending commands after tea.Quit, so if the
 		// user quit mid-run, the published live_state is cleared here, after
 		// the writes of it that still wait.
@@ -211,6 +205,17 @@ type leaving struct {
 }
 
 func (l leaving) ClearLiveState() error { return l.leave() }
+
+// toSave is what quitting keeps: a session not saved, unless the person chose
+// to lose it (the window was closed, or "save and quit"). Under a minute it is
+// only kept when asked for.
+func toSave(am app.Model) []api.NewSession {
+	unsaved := am.SessionToSave()
+	if seconds(unsaved) < 60 && !am.SaveRequested() {
+		return nil
+	}
+	return unsaved
+}
 
 // seconds is the length of the sessions together.
 func seconds(sessions []api.NewSession) (total int) {

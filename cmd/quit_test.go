@@ -20,6 +20,7 @@ import (
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/app"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/testhome"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/timer"
 )
 
 // quitting is an account on a made-up server, and what tpom prints on the way
@@ -360,4 +361,77 @@ func TestB60QuitFreesTheTimerLast(t *testing.T) {
 		t.Fatal("the lock is still held after quitting")
 	}
 	unlock()
+}
+
+// A second ctrl+c at the quit question does what closing the window does: it
+// never throws away a session of a minute or more.
+func TestSecondCtrlC(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		seconds     int // studied; 0 starts no timer
+		keys        []string
+		quits       bool
+		keeps, save bool // SessionToSave has it; quitting stores it
+	}{
+		{"running", 300, []string{"ctrl+c", "ctrl+c"}, true, true, true},
+		{"at save this session?", 300, []string{"s", "ctrl+c", "ctrl+c"}, true, true, true},
+		{"30 seconds", 30, []string{"ctrl+c", "ctrl+c"}, true, true, false},
+		{"y drops", 300, []string{"ctrl+c", "y"}, true, false, false},
+		{"s saves a short one", 30, []string{"ctrl+c", "s"}, true, true, true},
+		{"another key stays", 300, []string{"ctrl+c", "x"}, false, true, true},
+		{"no timer", 0, []string{"ctrl+c"}, true, false, false},
+	} {
+		client, _ := quitting(t, func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "habits") {
+				w.Write([]byte(`[{"id":1,"name":"Maths"}]`))
+				return
+			}
+			w.Write([]byte("[]"))
+		})
+		if _, err := client.ListHabits(); err != nil { // used once: the subjects are known
+			t.Fatal(err)
+		}
+		var m tea.Model = app.New(client)
+		press := func(key string) tea.Cmd {
+			msg := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)}
+			if key == "ctrl+c" {
+				msg = tea.KeyMsg{Type: tea.KeyCtrlC}
+			}
+			next, cmd := m.Update(msg)
+			m = next
+			return cmd
+		}
+		if c.seconds > 0 {
+			var tick tea.Msg
+			for _, cmd := range press(" ")().(tea.BatchMsg) {
+				if cmd != nil {
+					if msg, ok := cmd().(timer.TickMsg); ok {
+						tick = msg
+					}
+				}
+			}
+			if tick == nil {
+				t.Fatal("no tick")
+			}
+			for range c.seconds {
+				m, _ = m.Update(tick)
+			}
+		}
+		var last tea.Cmd
+		for _, key := range c.keys {
+			last = press(key)
+		}
+		quits := false
+		if last != nil {
+			_, quits = last().(tea.QuitMsg)
+		}
+		am := m.(app.Model)
+		unsaved, stored := am.SessionToSave(), toSave(am)
+		if quits != c.quits || (len(unsaved) > 0) != c.keeps || (len(stored) > 0) != c.save {
+			t.Errorf("%s: quits=%v, to save %d s, stored %d s", c.name, quits, seconds(unsaved), seconds(stored))
+		} else if c.save && seconds(stored) != c.seconds {
+			t.Errorf("%s: %d s stored of %d", c.name, seconds(stored), c.seconds)
+		}
+		am.Close()
+	}
 }

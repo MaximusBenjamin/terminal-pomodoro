@@ -284,8 +284,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.quitConfirm {
 			m.quitConfirm = false
 			switch msg.String() {
-			case "y", "ctrl+c":
+			case "y":
 				m.dropSession = true
+				return m, tea.Quit
+			case "ctrl+c":
+				// Pressed again out of habit: as when the window is closed,
+				// the session is saved.
 				return m, tea.Quit
 			case "s":
 				m.saveOnQuit = true
