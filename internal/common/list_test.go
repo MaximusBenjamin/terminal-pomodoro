@@ -95,3 +95,40 @@ func TestB39FitListKeepsWhatMatters(t *testing.T) {
 		}
 	}
 }
+
+// T5: VisibleItems answers as it did when it tried every start and end.
+func TestVisibleItemsAsBefore(t *testing.T) {
+	before := func(heights []int, cursor, room int) (first, last int) {
+		first, last = cursor, cursor
+		offCentre := func(from, to int) int { return max(from+to-2*cursor, 2*cursor-from-to) }
+		for from := 0; from <= cursor; from++ {
+			used := min(from, 1)
+			for to := from; to < len(heights); to++ {
+				used += heights[to]
+				need := used
+				if to < len(heights)-1 {
+					need++
+				}
+				longer := to-from > last-first ||
+					to-from == last-first && offCentre(from, to) < offCentre(first, last)
+				if to >= cursor && need <= room && longer {
+					first, last = from, to
+				}
+			}
+		}
+		return first, last
+	}
+	seed := rand.Int63()
+	r := rand.New(rand.NewSource(seed))
+	for i := 0; i < 10000; i++ {
+		heights := make([]int, 1+r.Intn(200))
+		for j := range heights {
+			heights[j] = 1 + r.Intn(5)
+		}
+		cursor, room := r.Intn(len(heights)), r.Intn(60)-5
+		a, b := before(heights, cursor, room)
+		if first, last := VisibleItems(heights, cursor, room); first != a || last != b {
+			t.Fatalf("seed %d, case %d: cursor %d, room %d: %d to %d, was %d to %d", seed, i, cursor, room, first, last, a, b)
+		}
+	}
+}

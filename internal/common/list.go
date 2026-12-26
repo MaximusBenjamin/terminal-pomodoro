@@ -16,9 +16,10 @@ import (
 func VisibleItems(heights []int, cursor, room int) (first, last int) {
 	first, last = cursor, cursor
 	offCentre := func(from, to int) int { return max(from+to-2*cursor, 2*cursor-from-to) }
-	for from := 0; from <= cursor; from++ {
+	// Every item takes a line, so a run that starts further up cannot fit.
+	for from := max(0, cursor-room); from <= cursor; from++ {
 		used := min(from, 1) // the line for those above
-		for to := from; to < len(heights); to++ {
+		for to := from; to < len(heights) && used <= room; to++ {
 			used += heights[to]
 			need := used
 			if to < len(heights)-1 {

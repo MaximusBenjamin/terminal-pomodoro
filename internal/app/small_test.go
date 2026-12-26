@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -426,6 +427,98 @@ func TestB41LongTodosNeverMakeTheFrameTooTall(t *testing.T) {
 					if wrong := fits(below(shown).View(), 80, 24); wrong != "" {
 						t.Errorf("%d todos of %d, %s, %s: %s\n%s", n, length, c.name, message, wrong, ansi.Strip(below(shown).View()))
 						return
+					}
+				}
+			}
+		}
+	}
+}
+
+// logged is the Log of a made-up account with 30 sessions, over several days,
+// on a subject of this name.
+func logged(t *testing.T, name string) Model {
+	t.Helper()
+	var sessions []map[string]any
+	for i := 0; i < 30; i++ {
+		sessions = append(sessions, map[string]any{"id": i + 1, "habit_id": 1, "actual_seconds": 1500,
+			"start_time": time.Now().Add(-time.Duration(i+1) * 13 * time.Hour).Format(time.RFC3339),
+			"habits":     map[string]any{"name": name, "color": "#ff9e64"}})
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rows := []map[string]any{}
+		if r.URL.Path == "/rest/v1/sessions" {
+			rows = sessions
+		}
+		_ = json.NewEncoder(w).Encode(rows)
+	}))
+	t.Cleanup(ts.Close)
+	testhome.New(t)
+	t.Setenv(api.EnvSupabaseURL, ts.URL)
+	t.Setenv(api.EnvSupabaseAnonKey, "made-up-key")
+	m := New(api.NewClientWithToken("test"))
+	m.StartOn(common.LogTab)
+	next, cmd := sized(m, 80, 24).Update(common.LogRefreshMsg{})
+	next, _ = next.Update(cmd())
+	return next.(Model)
+}
+
+// T5: at any size from 40x14 the selected session is on screen, and so are the
+// field or question with its keys. From 12 lines it still draws.
+func TestLogFitsNarrowWindows(t *testing.T) {
+	step := 6
+	if os.Getenv("TPOM_ALL_SIZES") != "" {
+		step = 1
+	}
+	var widths []int
+	for w := 40; w <= 100; w += step {
+		widths = append(widths, w)
+	}
+	widths = append(widths, 49)
+	modes := []struct {
+		key  string
+		want []string
+	}{
+		{"", []string{"[a] add", "navigate"}},
+		{"a", []string{"Add: >", "[enter] save", "[esc] cancel"}},
+		{"e", []string{"Edit: >", "[enter] save", "[esc] cancel"}},
+		{"d", []string{`Delete "`, "[y] delete", "[x] cancel"}},
+	}
+	for _, name := range []string{"maths", strings.Repeat("n", 36), strings.Repeat("long ", 11) + "names", "数学と物理学の長い名前"} {
+		m := logged(t, name)
+		var at tea.Model = m
+		moved := 0
+		for _, cursor := range []int{0, 15, 29} {
+			for ; moved < cursor; moved++ {
+				at = keys(at, "j")
+			}
+			for _, mode := range modes {
+				shown := at
+				if mode.key != "" {
+					shown = keys(at, mode.key)
+				}
+				bad := 0
+				for _, width := range widths {
+					for height := 12; height <= 40; height++ {
+						now := sized(shown, width, height)
+						view := now.View()
+						screen := onScreen(now, height)
+						if wrong := fits(view, width, height); height >= 14 && wrong != "" {
+							t.Errorf("%q %dx%d, cursor %d, %q: %s\n%s", name, width, height, cursor, mode.key, wrong, screen)
+							bad++
+						}
+						for _, want := range append([]string{"▸ "}, mode.want...) {
+							if height >= 14 && !strings.Contains(words(screen)+" ", want) {
+								t.Errorf("%q %dx%d, cursor %d, %q: %q is not on screen:\n%s", name, width, height, cursor, mode.key, want, screen)
+								bad++
+								break
+							}
+						}
+						if bad > 0 {
+							break
+						}
+					}
+					if bad > 0 {
+						break
 					}
 				}
 			}

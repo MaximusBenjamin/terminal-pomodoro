@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 )
@@ -73,7 +74,6 @@ type Model struct {
 	readAt   time.Time // when the load now on screen began
 	width    int
 	height   int
-	scroll   int
 }
 
 // New creates a new log model.
@@ -145,6 +145,12 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		m.input.Width = max(1, min(50, msg.Width-10))
+		// Scroll the text to the new width. The field does that only when the
+		// cursor leaves what it shows, so it goes to the end and back.
+		at := m.input.Position()
+		m.input.CursorEnd()
+		m.input.SetCursor(at)
 	case tea.KeyMsg:
 		switch m.mode {
 		case modeNormal:
@@ -396,7 +402,7 @@ func (m Model) View() string {
 		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, content)
 	}
 
-	// Build footer first so we know how much space it takes
+	// Everything under the list: the field or question, warning, keys.
 	var footer strings.Builder
 	footer.WriteString("\n")
 	field := m.input.View()
@@ -431,45 +437,18 @@ func (m Model) View() string {
 		footer.WriteString(warning)
 		footer.WriteString(m.renderHelp())
 	}
-	footerStr := footer.String()
-	footerLines := strings.Count(footerStr, "\n") + 1
-
-	// Build scrollable session list
-	var b strings.Builder
-	b.WriteString(common.TitleStyle.Render("Log"))
-	b.WriteString("\n\n")
-
-	cursorLine := 0 // track which line the cursor is on
-	lineNum := 2    // already wrote title + blank line
-
+	// One item is a session's row, under its date when it is the first of
+	// that day.
+	items := make([]string, len(m.sessions))
 	var lastDate string
 	for i, s := range m.sessions {
-		dateLabel := formatDateGroup(s.StartTime)
-		if dateLabel != lastDate {
+		heading := ""
+		if date := formatDateGroup(s.StartTime); date != lastDate {
+			heading = common.MutedStyle.Render("  "+date) + "\n"
 			if lastDate != "" {
-				lineNum++
+				heading = "\n" + heading
 			}
-			lineNum++ // date header
-			lastDate = dateLabel
-		}
-
-		if i == m.cursor {
-			cursorLine = lineNum
-		}
-		lineNum++ // session line
-	}
-
-	// Re-render (now that we know cursorLine, build the actual content)
-	lastDate = ""
-	for i, s := range m.sessions {
-		dateLabel := formatDateGroup(s.StartTime)
-		if dateLabel != lastDate {
-			if lastDate != "" {
-				b.WriteString("\n")
-			}
-			b.WriteString(common.MutedStyle.Render("  " + dateLabel))
-			b.WriteString("\n")
-			lastDate = dateLabel
+			lastDate = date
 		}
 
 		cursor := "  "
@@ -481,53 +460,24 @@ func (m Model) View() string {
 		nameStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(s.HabitColor))
 		durStr := formatDuration(s.ActualSecs)
 
+		// A name too long for the panel, 2 columns wider than the tab, is cut
+		// short. The rest of the row takes 21 columns and the length.
+		name, column := s.HabitName, 14
+		if room := m.width + 2 - 21 - len(durStr); m.width > 0 {
+			name, column = ansi.Truncate(name, max(1, room), "…"), min(column, room)
+		}
+
 		// Pad before colouring: the colour codes would count as width.
-		line := fmt.Sprintf("%s%s  %s  %s",
+		items[i] = heading + fmt.Sprintf("  %s%s  %s  %s",
 			cursor,
 			common.MutedStyle.Render(pad(timeStr, 13)),
-			nameStyle.Render(pad(s.HabitName, 14)),
+			nameStyle.Render(pad(name, column)),
 			common.AccentStyle.Render(durStr),
 		)
-		b.WriteString("  " + line + "\n")
 	}
 
-	listContent := b.String()
-	listLines := strings.Split(listContent, "\n")
-	totalListLines := len(listLines)
-
-	// Available height for the session list (reserve space for footer)
-	listHeight := m.height - footerLines
-	if listHeight < 1 {
-		listHeight = 1
-	}
-
-	// If everything fits, no scrolling needed
-	if totalListLines <= listHeight {
-		return listContent + footerStr
-	}
-
-	// Auto-scroll to keep cursor visible
-	if cursorLine < m.scroll+2 {
-		m.scroll = cursorLine - 2
-	}
-	if cursorLine >= m.scroll+listHeight-2 {
-		m.scroll = cursorLine - listHeight + 3
-	}
-
-	maxScroll := totalListLines - listHeight
-	if m.scroll > maxScroll {
-		m.scroll = maxScroll
-	}
-	if m.scroll < 0 {
-		m.scroll = 0
-	}
-	end := m.scroll + listHeight
-	if end > totalListLines {
-		end = totalListLines
-	}
-
-	visible := strings.Join(listLines[m.scroll:end], "\n")
-	return visible + footerStr
+	head := []string{common.TitleStyle.Render("Log"), ""}
+	return common.FitList(head, items, m.cursor, strings.Split(footer.String(), "\n"), m.width, m.height)
 }
 
 // pad fills s with spaces to width columns on screen.

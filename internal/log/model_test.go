@@ -1111,3 +1111,20 @@ func TestF12HandLogInOfflineUse(t *testing.T) {
 		t.Errorf("\n%s", screen(m))
 	}
 }
+
+// T5: the field takes the width of the window, and a resize while typing
+// keeps the text and the cursor.
+func TestResizeWhileTyping(t *testing.T) {
+	_, c := newFakeAccount(t)
+	m := press(open(c), "a")
+	m.input.SetValue(strings.Repeat("x", 45) + "Z")
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	at := m.input.Position()
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 32, Height: 6})
+	if m.input.Value() != strings.Repeat("x", 45)+"Z" || m.input.Position() != at {
+		t.Errorf("text %q, cursor %d, was %d", m.input.Value(), m.input.Position(), at)
+	}
+	if w := lipgloss.Width(m.input.View()); w > 32 || !strings.Contains(ansi.Strip(m.input.View()), "xZ") {
+		t.Errorf("the field is %d wide: %q", w, ansi.Strip(m.input.View()))
+	}
+}
