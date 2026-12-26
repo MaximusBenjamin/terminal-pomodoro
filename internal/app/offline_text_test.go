@@ -40,6 +40,7 @@ func newTestApp(t *testing.T) *testApp {
 		case r.Method == "GET":
 			if r.URL.Path == "/rest/v1/sessions" {
 				a.reads.Add(1)
+				w.Header().Set("Content-Range", "*/0")
 			}
 			w.Write([]byte(`[]`))
 		case r.Method == "POST" && r.URL.Path == "/rest/v1/sessions":

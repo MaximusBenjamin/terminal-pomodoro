@@ -399,7 +399,7 @@ func (c *Client) readTable(table, owner, key, cols string) ([]json.RawMessage, e
 			return rows, nil
 		}
 	}
-	return nil, fmt.Errorf("the server counts %d %s but sent %d. Nothing was written; try again", count, table, len(rows))
+	return nil, fmt.Errorf("the server counts %d %s but sent %d; try again", count, table, len(rows))
 }
 
 func decodeRows[T any](rows []json.RawMessage) ([]T, error) {

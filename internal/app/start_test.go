@@ -100,6 +100,7 @@ func (s *account) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if empty || r.Method != "GET" {
+		w.Header().Set("Content-Range", "*/0")
 		w.Write([]byte(`[]`))
 		return
 	}
@@ -112,6 +113,7 @@ func (s *account) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		start := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+		w.Header().Set("Content-Range", "0-0/1")
 		w.Write([]byte(`[{"id":1,"habit_id":1,"planned_minutes":25,"actual_seconds":1500,"start_time":"` + start + `","habits":{"name":"Maths","color":"#ff0000"}}]`))
 	case "/rest/v1/todos":
 		day := api.EffectiveDate(time.Now()).Format("2006-01-02")

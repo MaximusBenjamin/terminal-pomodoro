@@ -128,6 +128,7 @@ func (a *fakeAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		w.Header().Set("Content-Range", fmt.Sprintf("*/%d", len(out)))
 		_ = json.NewEncoder(w).Encode(out)
 	case r.URL.Path == "/rest/v1/sessions" && r.Method == "DELETE" && id != 0:
 		if a.failDelete {

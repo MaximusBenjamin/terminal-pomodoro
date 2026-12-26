@@ -66,6 +66,7 @@ func (s *sessionServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer s.mu.Unlock()
 		asked := r.URL.Query()["start_time"] // gte.…, lte.…, when a session is to be saved
 		if len(asked) != 2 {
+			w.Header().Set("Content-Range", "*/0")
 			w.Write([]byte("[]"))
 			return
 		}

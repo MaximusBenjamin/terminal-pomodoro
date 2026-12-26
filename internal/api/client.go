@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -527,21 +528,18 @@ func MondayOfWeek(offset int) time.Time {
 	return today.AddDate(0, 0, -daysSinceMonday+(offset*7))
 }
 
-// fetchAllSessions retrieves all sessions from Supabase for aggregate queries.
+// fetchAllSessions retrieves all sessions, newest first, for aggregate queries.
 func (c *Client) fetchAllSessions() ([]apiSession, error) {
 	if c.local != nil {
 		return c.local.sessions()
 	}
-	data, err := c.doRequest("GET", "/rest/v1/sessions?select=*,habits(name,color)&order=start_time.desc", nil, nil)
+	rows, err := c.readTable("sessions", "user_id", "id", "*,habits(name,color)")
 	if err != nil {
 		return nil, err
 	}
-
-	var sessions []apiSession
-	if err := json.Unmarshal(data, &sessions); err != nil {
-		return nil, fmt.Errorf("decoding sessions: %w", err)
-	}
-	return sessions, nil
+	sessions, err := decodeRows[apiSession](rows)
+	slices.SortStableFunc(sessions, func(a, b apiSession) int { return b.StartTime.Compare(a.StartTime) })
+	return sessions, err
 }
 
 // TodayHours returns total hours studied today (day starts at 4 AM).
