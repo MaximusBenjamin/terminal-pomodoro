@@ -285,6 +285,20 @@ func (s *movedTo) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch request {
 	case "GET habits":
 		reply(200, s.habits)
+	case "PATCH habits":
+		// The server takes no change without a filter on the row.
+		id, ok := strings.CutPrefix(r.URL.Query().Get("id"), "eq.")
+		if !ok {
+			reply(400, map[string]string{"message": "UPDATE requires a WHERE clause"})
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		for i := range s.habits {
+			if strconv.Itoa(s.habits[i].ID) == id {
+				json.Unmarshal(body, &s.habits[i])
+			}
+		}
+		reply(204, nil)
 	case "POST habits":
 		var h apiHabit
 		decode(rows[0], &h)
@@ -1465,6 +1479,20 @@ func TestRefusedOfflineSessionsGenerated(t *testing.T) {
 	}
 	for round := range rounds {
 		s, account, off, maths, _ := moving(t)
+		// The account may have the subject archived, or twice.
+		archivedThere, twice, archivedHere := r.IntN(2) == 0, r.IntN(4) == 0, r.IntN(3) == 0
+		s.habits[0].Archived = archivedThere
+		if twice {
+			s.habits = append(s.habits, apiHabit{ID: 8, Name: "MATHS", Archived: !archivedThere})
+			if r.IntN(2) == 0 {
+				slices.Reverse(s.habits)
+			}
+		}
+		if archivedHere {
+			if err := off.ArchiveHabit(maths); err != nil {
+				t.Fatal(err)
+			}
+		}
 		var good, bad []string // "start length"
 		for i := range 1 + r.IntN(8) {
 			start := onDay(24*i, r.IntN(600))
@@ -1525,10 +1553,25 @@ func TestRefusedOfflineSessionsGenerated(t *testing.T) {
 		s.failing(nil)
 		atStart(t, account)
 
-		var account_, here []string
+		var there, here []string
 		s.locked(func() {
+			// The sessions are on the active one if there is one; an archived
+			// one is brought back only for a subject active offline.
+			on, back := 7, archivedThere && !archivedHere && !twice
+			if twice && archivedThere {
+				on = 8
+			}
+			for _, h := range s.habits {
+				archived := h.ID == 7 && archivedThere && !back || h.ID == 8 && twice && !archivedThere
+				if (h.ID == 7 || h.ID == 8) && h.Archived != archived {
+					t.Errorf("seed %d round %d: subject %d archived %v", seed, round, h.ID, h.Archived)
+				}
+			}
 			for _, se := range s.sessions {
-				account_ = append(account_, fmt.Sprint(se.StartTime.Unix(), " ", se.ActualSeconds))
+				if se.HabitID != on {
+					t.Errorf("seed %d round %d: a session on subject %d, want %d", seed, round, se.HabitID, on)
+				}
+				there = append(there, fmt.Sprint(se.StartTime.Unix(), " ", se.ActualSeconds))
 			}
 		})
 		rows := queued(t, account)
@@ -1539,11 +1582,88 @@ func TestRefusedOfflineSessionsGenerated(t *testing.T) {
 			n := sessionOf(row)
 			here = append(here, fmt.Sprint(n.Start.Unix(), " ", n.ActualSeconds))
 		}
-		for _, l := range [][]string{good, bad, account_, here} {
+		for _, l := range [][]string{good, bad, there, here} {
 			slices.Sort(l)
 		}
-		if !slices.Equal(account_, good) || !slices.Equal(here, bad) {
-			t.Fatalf("seed %d round %d:\naccount %v\nwant    %v\nhere    %v\nwant    %v", seed, round, account_, good, here, bad)
+		if !slices.Equal(there, good) || !slices.Equal(here, bad) {
+			t.Fatalf("seed %d round %d:\naccount %v\nwant    %v\nhere    %v\nwant    %v", seed, round, there, good, here, bad)
 		}
 	}
+}
+
+// A subject studied offline is one the person sees after the move.
+func TestSubjectStudiedOfflineIsActiveAfterTheMove(t *testing.T) {
+	active, archived := apiHabit{ID: 7, Name: "Math"}, apiHabit{ID: 8, Name: "MATH", Archived: true}
+	for _, c := range []struct {
+		name     string
+		account  []apiHabit
+		archived bool // offline
+		on       int  // the subject the session ends up on; 0 for a new one
+		want     bool // that one archived
+	}{
+		{"archived there", []apiHabit{archived}, false, 8, false},
+		{"active and archived", []apiHabit{active, archived}, false, 7, false},
+		{"archived and active", []apiHabit{archived, active}, false, 7, false},
+		{"archived on both", []apiHabit{archived}, true, 8, true},
+		{"none", nil, false, 0, false},
+	} {
+		s, account, off, _, _ := moving(t)
+		s.habits = slices.Clone(c.account)
+		math, err := off.AddHabit("math", "#fff")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.archived {
+			if err := off.ArchiveHabit(math); err != nil {
+				t.Fatal(err)
+			}
+		}
+		stored(t, off, math, onDay(1, 0), 1800)
+		move(t, account)
+		s.locked(func() {
+			on := s.sessions[0].HabitID
+			if c.on != 0 && on != c.on {
+				t.Errorf("%s: the session is on %d, want %d", c.name, on, c.on)
+			}
+			named := 0
+			for _, h := range s.habits {
+				if strings.EqualFold(h.Name, "math") {
+					named++
+				}
+				if h.ID == on && h.Archived != c.want {
+					t.Errorf("%s: archived %v", c.name, h.Archived)
+				}
+				if h.ID == 8 && on != 8 && !h.Archived {
+					t.Errorf("%s: the other one was brought back", c.name)
+				}
+			}
+			if named != max(1, len(c.account)) {
+				t.Errorf("%s: %d subjects named math", c.name, named)
+			}
+		})
+	}
+}
+
+// A subject that cannot be brought back keeps everything here for the next try.
+func TestMoveWaitsWhenASubjectCannotBeBroughtBack(t *testing.T) {
+	s, account, off, maths, _ := moving(t)
+	s.habits[0].Archived = true
+	stored(t, off, maths, onDay(1, 0), 1800)
+	s.failing(func(request string) string {
+		if request == "PATCH habits" {
+			return "500"
+		}
+		return ""
+	})
+	if _, err := account.UploadOffline(); err == nil || !HasOfflineData() || len(s.held()) != 0 {
+		t.Fatalf("err %v, account %v", err, s.held())
+	}
+	s.failing(nil)
+	move(t, account)
+	wantHeld(t, s, "maths 01:00:00 1800")
+	s.locked(func() {
+		if s.habits[0].Archived {
+			t.Error("still archived")
+		}
+	})
 }

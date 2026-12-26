@@ -673,8 +673,9 @@ func (c *Client) UploadOffline() (OfflineSummary, error) {
 	}
 	var sum OfflineSummary
 
-	// Subjects: reuse the account's subject of the same name (archived ones
-	// included), else add it.
+	// Subjects: reuse the account's subject of the same name, an active one
+	// before an archived one, else add it. An archived one comes back when the
+	// subject was active offline: it was used just now.
 	data, err := c.doRequest("GET", "/rest/v1/habits?select=id,name,color,archived,counts_for_streak", nil, nil)
 	if err != nil {
 		return sum, err
@@ -683,14 +684,24 @@ func (c *Client) UploadOffline() (OfflineSummary, error) {
 	if err := json.Unmarshal(data, &remote); err != nil {
 		return sum, fmt.Errorf("decoding habits: %w", err)
 	}
-	byName, names := map[string]int{}, map[int]string{} // names by the account's ids
+	byName, names := map[string]apiHabit{}, map[int]string{} // names by the account's ids
 	for _, h := range remote {
-		byName[strings.ToLower(h.Name)], names[h.ID] = h.ID, h.Name
+		if was, ok := byName[strings.ToLower(h.Name)]; !ok || was.Archived {
+			byName[strings.ToLower(h.Name)] = h
+		}
+		names[h.ID] = h.Name
 	}
 	idMap := map[int]int{}
 	for _, h := range d.Habits {
-		if id, ok := byName[strings.ToLower(h.Name)]; ok {
-			idMap[h.ID] = id
+		if was, ok := byName[strings.ToLower(h.Name)]; ok {
+			if was.Archived && !h.Archived {
+				if err := c.unarchiveHabit(was.ID); err != nil {
+					return sum, fmt.Errorf("bringing back subject %q: %w", h.Name, rpcError(err))
+				}
+				was.Archived = false
+				byName[strings.ToLower(h.Name)] = was
+			}
+			idMap[h.ID] = was.ID
 			continue
 		}
 		id, err := c.AddHabit(h.Name, h.Color)
@@ -698,7 +709,7 @@ func (c *Client) UploadOffline() (OfflineSummary, error) {
 			return sum, fmt.Errorf("adding subject %q: %w", h.Name, err)
 		}
 		idMap[h.ID] = id
-		byName[strings.ToLower(h.Name)], names[id] = id, h.Name
+		byName[strings.ToLower(h.Name)], names[id] = apiHabit{ID: id, Archived: h.Archived}, h.Name
 		sum.Habits++
 		if h.Archived {
 			_ = c.ArchiveHabit(id)

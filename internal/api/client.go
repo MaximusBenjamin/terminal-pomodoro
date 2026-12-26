@@ -315,6 +315,13 @@ func (c *Client) ArchiveHabit(id int) error {
 	return err
 }
 
+// unarchiveHabit brings an account's habit back into the lists and the timer.
+func (c *Client) unarchiveHabit(id int) error {
+	path := fmt.Sprintf("/rest/v1/habits?id=eq.%d", id)
+	_, err := c.doRequest("PATCH", path, map[string]interface{}{"archived": false}, nil)
+	return err
+}
+
 func (c *Client) GetHabit(id int) (common.Habit, error) {
 	if c.local != nil {
 		return c.local.getHabit(id)
