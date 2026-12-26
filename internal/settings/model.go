@@ -17,6 +17,20 @@ type LeewayLoadedMsg struct{ Leeway int }
 // ProfileLoadedMsg carries the streak minimum and daily goal from Supabase.
 type ProfileLoadedMsg struct{ Profile api.Profile }
 
+// setting is one value that is saved on its own.
+type setting struct {
+	name    string // "leeway", "minimum" or "counts"
+	subject int    // the subject's id, for "counts"
+}
+
+// savedMsg is the server's answer to the writing of a setting. A check mark
+// is 1 or 0.
+type savedMsg struct {
+	setting
+	value int
+	err   error
+}
+
 // Model is the Bubble Tea sub-model for the settings view.
 type Model struct {
 	client   *api.Client
@@ -44,6 +58,9 @@ type Model struct {
 	exporting bool
 	exported  api.Exported
 	exportErr error
+	// saving holds the settings with a write under way, and for each the
+	// value the server last confirmed.
+	saving map[setting]int
 }
 
 // exportedMsg is what an export came to.
@@ -61,7 +78,7 @@ func (m *Model) SetNotice(text string) { m.notice = text }
 // New creates a new settings model, loading from local cache first.
 func New(c *api.Client) Model {
 	s, _ := Load()
-	return Model{client: c, settings: s, habits: c.CachedHabits()}
+	return Model{client: c, settings: s, habits: c.CachedHabits(), saving: map[setting]int{}}
 }
 
 // Init loads the leeway and profile from Supabase on startup. The subject
@@ -70,7 +87,7 @@ func (m Model) Init() tea.Cmd {
 	loadLeeway := func() tea.Msg {
 		leeway, err := m.client.GetLeeway()
 		if err != nil {
-			return LeewayLoadedMsg{Leeway: m.settings.LeewayDaysPerWeek}
+			return nil // the value shown stays
 		}
 		return LeewayLoadedMsg{Leeway: leeway}
 	}
@@ -92,12 +109,16 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		m.height = msg.Height
 
 	case LeewayLoadedMsg:
-		m.settings.LeewayDaysPerWeek = msg.Leeway
-		_ = Save(m.settings)
+		if _, busy := m.saving[setting{name: "leeway"}]; !busy {
+			m.settings.LeewayDaysPerWeek = msg.Leeway
+			_ = Save(m.settings)
+		}
 
 	case ProfileLoadedMsg:
 		m.profile = msg.Profile
-		m.streakMin = msg.Profile.StreakMinMinutes
+		if _, busy := m.saving[setting{name: "minimum"}]; !busy {
+			m.streakMin = msg.Profile.StreakMinMinutes
+		}
 		m.profileOK = true
 
 	case common.HabitsLoadedMsg:
@@ -111,7 +132,14 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			id = m.habits[m.cursor].ID
 		}
 		// A copy: space changes it here before the server has it.
+		shown := m.habits
 		m.habits = slices.Clone(msg.Habits)
+		// A check mark being saved stays as it is on the screen.
+		for _, old := range shown {
+			if _, busy := m.saving[setting{"counts", old.ID}]; busy {
+				m.set(setting{"counts", old.ID}, number(old.CountsForStreak))
+			}
+		}
 		m.cursor = min(m.cursor, max(0, len(m.habits)-1))
 		for i, h := range m.habits {
 			if h.ID == id {
@@ -119,11 +147,14 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			}
 		}
 
+	case savedMsg:
+		return m.saved(msg)
+
 	case exportedMsg:
 		m.exporting, m.exported, m.exportErr = false, msg.made, msg.err
 
 	case tea.KeyMsg:
-		m.notice = ""
+		m.notice, m.lastErr = "", ""
 		if m.confirmSignOut {
 			m.confirmSignOut = false
 			if msg.String() == "y" {
@@ -152,13 +183,11 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			return m, func() tea.Msg { return common.EditProfileRequestMsg{} }
 		case "+", "=":
 			if m.settings.LeewayDaysPerWeek < 7 {
-				m.settings.LeewayDaysPerWeek++
-				return m, m.persist()
+				return m, m.change(setting{name: "leeway"}, m.settings.LeewayDaysPerWeek+1)
 			}
 		case "-":
 			if m.settings.LeewayDaysPerWeek > 0 {
-				m.settings.LeewayDaysPerWeek--
-				return m, m.persist()
+				return m, m.change(setting{name: "leeway"}, m.settings.LeewayDaysPerWeek-1)
 			}
 		case "[", "]":
 			if !m.profileOK {
@@ -170,8 +199,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			}
 			next := min(240, max(0, m.streakMin+step))
 			if next != m.streakMin {
-				m.streakMin = next
-				return m, m.persistStreakMin(next)
+				return m, m.change(setting{name: "minimum"}, next)
 			}
 		case "j", "down":
 			if len(m.habits) > 0 {
@@ -184,38 +212,105 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		case " ":
 			if len(m.habits) > 0 {
 				h := m.habits[m.cursor]
-				newCounts := !h.CountsForStreak
-				m.habits[m.cursor].CountsForStreak = newCounts
-				return m, m.persistHabit(h.ID, newCounts)
+				return m, m.change(setting{"counts", h.ID}, number(!h.CountsForStreak))
 			}
 		}
 	}
 	return m, nil
 }
 
-func (m *Model) persist() tea.Cmd {
-	leeway := m.settings.LeewayDaysPerWeek
-	_ = Save(m.settings)
-	return func() tea.Msg {
-		if err := m.client.SetLeeway(leeway); err != nil {
-			// non-fatal: local save already succeeded
+func number(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// value is what the screen shows of a setting, -1 for a check mark of a
+// subject that is gone from the list.
+func (m Model) value(k setting) int {
+	switch k.name {
+	case "leeway":
+		return m.settings.LeewayDaysPerWeek
+	case "minimum":
+		return m.streakMin
+	}
+	for _, h := range m.habits {
+		if h.ID == k.subject {
+			return number(h.CountsForStreak)
 		}
+	}
+	return -1
+}
+
+func (m *Model) set(k setting, v int) {
+	switch k.name {
+	case "leeway":
+		m.settings.LeewayDaysPerWeek = v
+	case "minimum":
+		m.streakMin = v
+	default:
+		for i := range m.habits {
+			if m.habits[i].ID == k.subject {
+				m.habits[i].CountsForStreak = v == 1
+			}
+		}
+	}
+}
+
+// change shows the new value and writes it. While a write of the setting is
+// under way nothing more is sent: two could arrive in either order.
+func (m *Model) change(k setting, v int) tea.Cmd {
+	old := m.value(k)
+	m.set(k, v)
+	if _, busy := m.saving[k]; busy {
 		return nil
 	}
+	m.saving[k] = old
+	return m.write(k, v)
 }
 
-func (m *Model) persistStreakMin(minutes int) tea.Cmd {
+func (m Model) write(k setting, v int) tea.Cmd {
+	c := m.client
 	return func() tea.Msg {
-		_ = m.client.SaveProfile(map[string]interface{}{"streak_min_minutes": minutes})
-		return common.StatsRefreshMsg{}
+		var err error
+		switch k.name {
+		case "leeway":
+			err = c.SetLeeway(v)
+		case "minimum":
+			err = c.SaveProfile(map[string]interface{}{"streak_min_minutes": v})
+		default:
+			err = c.SetHabitCountsForStreak(k.subject, v == 1)
+		}
+		return savedMsg{k, v, err}
 	}
 }
 
-func (m *Model) persistHabit(id int, counts bool) tea.Cmd {
-	return func() tea.Msg {
-		_ = m.client.SetHabitCountsForStreak(id, counts)
-		return common.StatsRefreshMsg{}
+// saved takes the server's answer: what was not saved is put back, and a value
+// changed again meanwhile is sent now.
+func (m Model) saved(msg savedMsg) (Model, tea.Cmd) {
+	k := msg.setting
+	shown := m.value(k)
+	if msg.err != nil {
+		m.set(k, m.saving[k])
+		delete(m.saving, k)
+		m.lastErr = "Not saved: " + api.Reason(msg.err)
+		return m, nil
 	}
+	if k.name == "leeway" {
+		confirmed := m.settings
+		confirmed.LeewayDaysPerWeek = msg.value
+		_ = Save(confirmed)
+	}
+	if shown >= 0 && shown != msg.value {
+		m.saving[k] = msg.value
+		return m, m.write(k, shown)
+	}
+	delete(m.saving, k)
+	if k.name == "leeway" {
+		return m, nil // the app has given Stats the value already
+	}
+	return m, func() tea.Msg { return common.StatsRefreshMsg{} }
 }
 
 // Leeway returns the current leeway setting.
@@ -319,7 +414,7 @@ func (m Model) View() string {
 		bottom = append([]string{"", muted.Render("  " + m.problem)}, bottom...)
 	}
 	if m.lastErr != "" {
-		bottom = append([]string{"", common.OvertimeStyle.Render("  ⚠ " + m.lastErr)}, bottom...)
+		bottom = append([]string{"", indent.Render(common.OvertimeStyle.Render("⚠ " + m.lastErr))}, bottom...)
 	}
 
 	// The habit list needs at least 3 lines (or all of it) when short.

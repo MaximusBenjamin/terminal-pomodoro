@@ -488,17 +488,24 @@ func (m Model) updateActiveTab(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case common.LogTab:
 		m.log, cmd = m.log.Update(msg)
 	case common.SettingsTab:
-		prevLeeway := m.settings.Leeway()
-		m.settings, cmd = m.settings.Update(msg)
-		// Reload stats if leeway changed
-		if m.settings.Leeway() != prevLeeway {
-			m.stats.SetLeeway(m.settings.Leeway())
-			var statsCmd tea.Cmd
-			m.stats, statsCmd = m.stats.Update(common.StatsRefreshMsg{})
-			cmd = tea.Batch(cmd, statsCmd)
-		}
+		cmd = m.updateSettings(msg)
 	}
 	return m, cmd
+}
+
+// updateSettings hands Settings a message, and reloads the stats when the
+// leeway changed: by a key, or put back because it was not saved.
+func (m *Model) updateSettings(msg tea.Msg) tea.Cmd {
+	prevLeeway := m.settings.Leeway()
+	var cmd tea.Cmd
+	m.settings, cmd = m.settings.Update(msg)
+	if m.settings.Leeway() != prevLeeway {
+		m.stats.SetLeeway(m.settings.Leeway())
+		var statsCmd tea.Cmd
+		m.stats, statsCmd = m.stats.Update(common.StatsRefreshMsg{})
+		cmd = tea.Batch(cmd, statsCmd)
+	}
+	return cmd
 }
 
 func (m Model) updateAll(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -516,8 +523,7 @@ func (m Model) updateAll(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmds = append(cmds, cmd)
 	m.log, cmd = m.log.Update(msg)
 	cmds = append(cmds, cmd)
-	m.settings, cmd = m.settings.Update(msg)
-	cmds = append(cmds, cmd)
+	cmds = append(cmds, m.updateSettings(msg))
 	m.todo, cmd = m.todo.Update(msg)
 	cmds = append(cmds, cmd)
 
