@@ -49,7 +49,8 @@ Deno.serve(async (req) => {
 			const { data, error } = await admin.rpc('public_board_page', {
 				period,
 				show: Math.min(Math.max(1, Math.trunc(Number(params.get('show'))) || 50), 1e6),
-				find: params.get('find') ?? ''
+				// Postgres refuses a zero byte in text.
+				find: (params.get('find') ?? '').replaceAll('\0', '')
 			});
 			if (error) throw error;
 			return json(data, 200, FRESH);
