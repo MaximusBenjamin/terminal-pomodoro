@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { page } from '$app/stores';
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { fetchBoard, BOARD_URL } from '$lib/publicBoard';
-	import type { BoardPage, Period } from '$lib/board';
+	import { formatHours, type BoardPage, type Period } from '$lib/board';
 
 	// ?view=today|week|all|now shows one card only, e.g. for an embed or OBS.
 	const view = $derived($page.url.searchParams.get('view'));
@@ -31,6 +31,10 @@
 	let now = $state(new Date());
 	let asked = 0;
 
+	let listEl = $state<HTMLOListElement>();
+	// The first row "show more" adds: it gets the focus when the button goes.
+	let firstNew = -1;
+
 	async function load() {
 		const mine = ++asked;
 		const query = { period, show, find };
@@ -41,6 +45,13 @@
 			got = { board: r.board, find: query.find };
 			skewMs = r.skewMs;
 			failed = false;
+			if (firstNew >= 0) {
+				const at = firstNew;
+				firstNew = -1;
+				await tick();
+				// Only when it was lost with the button, not when it is elsewhere by now.
+				if (document.activeElement === document.body) (listEl?.children[at] as HTMLElement)?.focus();
+			}
 		} catch {
 			// keep showing the last good board; the next poll retries
 			if (mine === asked) failed = true;
@@ -79,13 +90,23 @@
 	// The list only when it answers what is asked now.
 	const list = $derived(got && got.board.period === period && got.find === find ? got.board : null);
 
-	const time = (minutes: number) => {
-		if (period === 'all') {
-			const h = minutes / 60;
-			return h >= 100 ? `${Math.floor(h)}h` : `${(Math.floor(h * 10 + 1e-9) / 10).toFixed(1)}h`;
+	// Names that more than one person on the screen has: those show their address.
+	const shared = $derived.by(() => {
+		const ids = new Map<string, number>();
+		const twice = new Set<string>();
+		for (const p of [...(list?.rows ?? []), ...(board?.studyingNow ?? [])]) {
+			const name = p.name.toLowerCase();
+			if ((ids.get(name) ?? p.id) !== p.id) twice.add(name);
+			ids.set(name, p.id);
 		}
-		return minutes >= 60 ? `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m` : `${minutes}m`;
-	};
+		return twice;
+	});
+
+	function showMore() {
+		if (!list) return;
+		firstNew = list.rows.length;
+		show = firstNew + MORE;
+	}
 	const clock = (since: string) => {
 		const s = Math.max(0, Math.floor((serverNow.getTime() - new Date(since).getTime()) / 1000));
 		const h = Math.floor(s / 3600);
@@ -101,7 +122,17 @@
 </svelte:head>
 
 {#snippet who(name: string, handle: string | null)}
-	{#if handle}<a href="/{handle}">{name}</a>{:else}{name}{/if}
+	{#if handle}<a href="/{handle}"
+			>{name}{#if shared.has(name.toLowerCase())}{' '}<span class="address">/{handle}</span>{/if}</a
+		>{:else}{name}{/if}
+{/snippet}
+
+{#snippet old(b: BoardPage)}
+	Could not refresh. This is the board of {new Date(b.generatedAt).toLocaleString([], {
+		weekday: 'short',
+		hour: '2-digit',
+		minute: '2-digit'
+	})}. Retrying every 30 seconds.
 {/snippet}
 
 {#snippet nowCard(b: BoardPage)}
@@ -131,9 +162,9 @@
 
 {#snippet rows(b: BoardPage)}
 	<!-- As wide as the longest rank shown: four figures and more stay straight. -->
-	<ol style:--rankw="{Math.max(2, ...b.rows.map((r) => String(r.rank ?? '').length))}ch">
+	<ol bind:this={listEl} style:--rankw="{Math.max(2, ...b.rows.map((r) => String(r.rank ?? '').length))}ch">
 		{#each b.rows as r (r.id)}
-			<li class:first={r.rank === 1}>
+			<li class:first={r.rank === 1} tabindex="-1">
 				<span class="rank">{r.rank ?? '–'}</span>
 				<span class="name">
 					{@render who(r.name, r.handle)}
@@ -142,7 +173,7 @@
 						<span class="streak" title="current streak">{r.streak}d</span>
 					{/if}
 				</span>
-				<span class="hours">{time(r.minutes)}</span>
+				<span class="hours">{formatHours(r.minutes)}</span>
 				<span class="bar"><span style:width="{Math.min(100, (r.minutes / Math.max(b.top, 1)) * 100)}%"></span></span>
 			</li>
 		{/each}
@@ -158,6 +189,7 @@
 	</div>
 {:else if view}
 	<div class="widget">
+		{#if failed}<div class="note old" role="status">{@render old(board)}</div>{/if}
 		{#if view === 'now'}
 			{@render nowCard(board)}
 		{:else if view === period && list}
@@ -174,6 +206,7 @@
 			<a class="button" href={REPO_URL}>Get tpom</a>
 		</header>
 
+		{#if failed}<div class="note old" role="status">{@render old(board)}</div>{/if}
 		{#if board.listed === 0}
 			<div class="card empty muted">Nobody is on the public board yet.</div>
 		{:else}
@@ -208,17 +241,16 @@
 						{:else if list.ranked === 0}
 							Nobody has any time{when} yet.
 						{:else}
-							{people(list.ranked)}{period === 'all' ? '' : ` studying${when}`}
+							{people(list.ranked)}{period === 'all' ? '' : ` studying${when}`}{#if list.listed > list.ranked}
+								{' · '}{(list.listed - list.ranked).toLocaleString('en')} without time{/if}
 						{/if}
 					</div>
 					{@render rows(list)}
 					{#if list.matches > list.rows.length}
-						<button class="button more" onclick={() => (show = list.rows.length + MORE)}>
+						<button class="button more" onclick={showMore}>
 							Show {Math.min(MORE, list.matches - list.rows.length)} more
 						</button>
-					{/if}
-					{#if !find && list.listed > list.ranked}
-						<div class="note muted">{people(list.listed - list.ranked)} without time{when}: find them by name.</div>
+						{#if failed}<div class="note old">{@render old(board)}</div>{/if}
 					{/if}
 				{/if}
 			</section>
@@ -297,6 +329,13 @@
 	.note {
 		font-size: 0.8rem;
 		margin: 14px 0;
+	}
+	.old {
+		color: var(--warning);
+	}
+	.address {
+		font-weight: 400;
+		color: var(--muted);
 	}
 	.now .note,
 	.ranking .note:last-child {

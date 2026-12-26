@@ -10,7 +10,7 @@ Public pages for [tpom](../). A read-only SvelteKit SPA with two pages:
   the person has a handle; the page links back to `/board`.
 - `/board`: the public leaderboard of everyone who finished setup: who is studying
   now, and the ranking for this week (first), all time or today, 50 rows at a time
-  with a search by name. Its JSON is also the
+  with a search by name. People without time in the period come last, by name. Its JSON is also the
   access point for friends' own widgets (see [Leaderboard JSON](#leaderboard-json-for-widgets)).
 
 It reads the stats endpoint (`supabase/functions/stats`), which returns only
@@ -22,7 +22,9 @@ every 30 seconds and runs the live clock locally in between.
 
 1. Apply the migrations and deploy the `stats` function.
 2. For the leaderboard: apply `20261221000000_public_leaderboard.sql` and
-   `20261221000001_everyone_listed.sql`, and deploy the `board` function.
+   `20261221000001_everyone_listed.sql`. Then, in this order: apply
+   `20261228000000_board_everyone.sql`, deploy the `board` function, deploy
+   this site.
    There is nothing to switch on: everyone who finished setup is listed and
    has a public handle, made from their display name when setup is done
    (`maximus`, then `maximus-2` for a second one).
@@ -140,17 +142,18 @@ GET .../functions/v1/board?period=week&show=50&find=an
 
 `period` is `today`, `week` or `all`; `show` is the number of rows (50 when left
 out); `find` is part of a name. Ranked are people with time in the period, by
-whole minutes, with running timers counted (at most 16 hours for today), as
-`board_page()` ranks in the database.
+whole minutes, with running timers counted (at most 16 hours for today); the
+others follow without a rank, by name. The database ranks
+(`public_board_page()`), from the same function as the app's board.
 
 ```jsonc
 {
-  "generatedAt": "2026-12-17T12:00:00.000Z",
+  "generatedAt": "2026-12-17T12:00:00.123456+00:00",
   "period": "week",
   "listed": 214,     // everyone who finished setup
   "ranked": 189,     // those with time in the period
   "top": 2292,       // the leader's minutes
-  "matches": 189,    // rows there are: ranked people, or all that match `find`
+  "matches": 189,    // rows there are: everyone, or all that match `find`
   "rows": [ { "rank": 1, "id": 0, "name": "Ann", "handle": "ann", "minutes": 2292,
               "streak": 23, "studying": true } ],   // rank is null without time
   "studying": 14,    // timers running

@@ -14,6 +14,7 @@ export interface BoardRow {
 	handle: string | null;
 	today_key: string;
 	total_hours: number | string;
+	/** Hours per day; sum them before rounding. */
 	days: Record<string, number | string> | null;
 	current_streak: number | null;
 	studying_since: string | null;
@@ -95,7 +96,7 @@ export function personFromRow(row: BoardRow, id = 0): BoardPerson {
 		const key = k.slice(0, 10);
 		if (key > todayKey) continue;
 		const h = num(v);
-		days[key] = h;
+		days[key] = round2(h);
 		if (key === todayKey) today += h;
 		if (key >= monday) week += h;
 	}
@@ -171,10 +172,9 @@ export function withLive(p: BoardPerson, now: Date): BoardPerson {
 	return { ...p, today: p.today + h, week: p.week + h, allTime: p.allTime + h };
 }
 
-// The /board page's view: one period, ranked by the rules of board_page()
-// (migration 20261224000000_board_page.sql, as limited by 20261226000000):
-// only people with time are ranked, a running timer counts, at most 16 hours
-// count for today, and equal whole minutes share a rank.
+// The /board page's view: one period, as public_board_page() (migration
+// 20261228000000_board_everyone.sql) ranks and sends it. The app's board comes
+// from the same ranking, so nothing is ranked or rounded again here.
 
 export type Period = 'today' | 'week' | 'all';
 
@@ -182,12 +182,12 @@ export interface PageQuery {
 	period: Period;
 	/** How many rows to send. */
 	show: number;
-	/** Part of a name, or '' for the ranked board. */
+	/** Part of a name, or '' for everyone. */
 	find: string;
 }
 
 export interface PageRow {
-	/** 1-based; null without time in the period (only `find` returns those). */
+	/** 1-based; null without time in the period: those come last, by name. */
 	rank: number | null;
 	id: number;
 	name: string;
@@ -206,60 +206,24 @@ export interface BoardPage {
 	ranked: number;
 	/** The leader's minutes, for the bars. */
 	top: number;
-	/** Rows there are to show: the ranked people, or everyone `find` matches. */
+	/** Rows there are to show: everyone, or those `find` matches. */
 	matches: number;
 	/** The first `show` of them. */
 	rows: PageRow[];
 	/** How many have a timer running. */
 	studying: number;
-	/** The longest running of them, at most STUDYING_SHOWN. */
+	/** The 5 longest running of them. */
 	studyingNow: StudyingEntry[];
 }
 
-const STUDYING_SHOWN = 5;
-
-export function pageOf(people: BoardPerson[], now: Date, { period, show, find }: PageQuery): BoardPage {
-	const metric: Metric = period === 'all' ? 'allTime' : period;
-	const scored = people
-		.map((p) => {
-			const today = Math.min(p.today + liveSeconds(p, now) / 3600, 16);
-			return { p, minutes: Math.round((p[metric] - p.today + today) * 60) };
-		})
-		.sort(
-			(a, b) =>
-				b.minutes - a.minutes ||
-				Number(!!b.p.studyingSince) - Number(!!a.p.studyingSince) ||
-				a.p.name.toLowerCase().localeCompare(b.p.name.toLowerCase()) ||
-				a.p.id - b.p.id
-		);
-	let rank = 0;
-	const all: PageRow[] = scored.map(({ p, minutes }, i) => {
-		if (minutes !== scored[i - 1]?.minutes) rank = i + 1;
-		return {
-			rank: minutes > 0 ? rank : null,
-			id: p.id,
-			name: p.name,
-			handle: p.handle,
-			minutes,
-			streak: p.streak,
-			studying: !!p.studyingSince
-		};
-	});
-	const ranked = all.filter((r) => r.rank !== null);
-	const want = find.trim().toLowerCase();
-	const matching = want ? all.filter((r) => r.name.toLowerCase().includes(want)) : ranked;
-	const studying = studyingNow(people);
-	return {
-		generatedAt: now.toISOString(),
-		period,
-		listed: all.length,
-		ranked: ranked.length,
-		top: ranked[0]?.minutes ?? 0,
-		matches: matching.length,
-		rows: matching.slice(0, show),
-		studying: studying.length,
-		studyingNow: studying.slice(0, STUDYING_SHOWN)
-	};
+/**
+ * Whole minutes as the app writes hours (FormatHours in internal/profile):
+ * "45m", "12.5h", and whole hours from 100 on.
+ */
+export function formatHours(minutes: number): string {
+	if (minutes < 60) return `${minutes}m`;
+	const tenths = Math.floor((minutes + 3) / 6);
+	return tenths < 1000 ? `${Math.floor(tenths / 10)}.${tenths % 10}h` : `${Math.floor((minutes + 30) / 60)}h`;
 }
 
 /**

@@ -3,7 +3,7 @@
 // running clocks tick on the page.
 
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config';
-import { pageOf, type BoardPage, type PageQuery } from './board';
+import type { BoardPage, PageQuery } from './board';
 
 export const BOARD_URL = `${SUPABASE_URL}/functions/v1/board`;
 
@@ -16,12 +16,15 @@ export interface FetchedBoard {
 export async function fetchBoard(query: PageQuery): Promise<FetchedBoard> {
 	const params = new URLSearchParams({ period: query.period, show: String(query.show), find: query.find });
 	const sent = Date.now();
-	const res = await fetch(`${BOARD_URL}?${params}`, { headers: { apikey: SUPABASE_ANON_KEY } });
+	const res = await fetch(`${BOARD_URL}?${params}`, {
+		headers: { apikey: SUPABASE_ANON_KEY },
+		// A server that hangs is a failed refresh, not an endless wait.
+		signal: AbortSignal.timeout(15000)
+	});
 	if (!res.ok) throw new Error(`board endpoint: ${res.status}`);
-	const reply = await res.json();
-	// An endpoint from before pages ignores the question and sends everybody:
-	// cut the page here, so the site may be deployed before the function.
-	const board: BoardPage = reply.rows ? reply : pageOf(reply.people, new Date(reply.generatedAt), query);
+	const board: BoardPage = await res.json();
+	// An endpoint from before pages ignores the question and sends everybody.
+	if (!board.rows) throw new Error('board endpoint: no pages yet');
 	const received = Date.now();
 	// A cached reply may be a few seconds old: then this under-counts the
 	// running clocks by that much until the next poll, never over-counts.
