@@ -5,8 +5,8 @@ package welcome
 
 import (
 	"fmt"
-	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
@@ -98,10 +98,10 @@ type Model struct {
 	q         int
 	input     textinput.Model
 	def       string // the current question's default: enter on an empty field takes it
-	// added are subjects already added to the account during this setup
-	// (each is added when answered, so quitting halfway keeps them).
-	added   []common.Habit // name and colour
-	answers setup.Answers
+	answers   setup.Answers
+	// adding is held while subjects are added to the account: when they are
+	// answered, and again at the end for those that failed.
+	adding *sync.Mutex
 
 	err      string
 	notice   string // shown on the setup screen, then handed to the app
@@ -114,7 +114,7 @@ type Model struct {
 // New returns the welcome screen. fromOffline: tpom is used offline and the
 // person asked to sign in; the third option then goes back to the app.
 func New(d Deps, fromOffline bool) Model {
-	m := Model{deps: d, fromOffline: fromOffline, width: 80, height: 24}
+	m := Model{deps: d, fromOffline: fromOffline, width: 80, height: 24, adding: &sync.Mutex{}}
 	if fromOffline {
 		m.cursor = signIn
 	}
@@ -177,6 +177,9 @@ type savedMsg struct {
 	err    error
 }
 
+// subjectsFailedMsg says that the subjects were not saved when answered.
+type subjectsFailedMsg struct{ err error }
+
 // Update handles messages.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
@@ -218,6 +221,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.profile, m.habits = msg.profile, msg.habits
 		return m.startSetup(false)
+
+	case subjectsFailedMsg:
+		if !m.busy {
+			m.err = "Your subjects are not saved yet (" + api.Reason(msg.err) + "). tpom tries again at the last question."
+		}
+		return m, nil
 
 	case savedMsg:
 		m.busy = false
@@ -517,11 +526,7 @@ func (m *Model) ask() tea.Cmd {
 		in.Placeholder = "your name"
 		in.CharLimit = 24
 	case askSubjects:
-		var names []string
-		for _, h := range m.added {
-			names = append(names, h.Name)
-		}
-		in.SetValue(strings.Join(append(names, m.answers.Subjects...), ", "))
+		in.SetValue(strings.Join(m.answers.Subjects, ", "))
 		in.Placeholder = "for example: maths, biology"
 	case askGoal:
 		m.def = strings.TrimSuffix(fmt.Sprintf("%g", float64(m.answers.GoalMinutes)/60), ".0")
@@ -616,7 +621,7 @@ func (m Model) answer() (tea.Model, tea.Cmd) {
 	m.err = ""
 	keep := m.keepAnswer()
 	if m.questions[m.q] == askSubjects {
-		m, keep = m.keepSubjects()
+		keep = m.keepSubjects()
 	}
 	if m.q < len(m.questions)-1 {
 		m.q++
@@ -651,52 +656,29 @@ func (m Model) keepAnswer() tea.Cmd {
 	}
 }
 
-// keepSubjects adds the subjects just answered to the account at once
-// (only those not added before in this setup), so quitting halfway keeps
-// them and going back does not add them twice.
-func (m Model) keepSubjects() (Model, tea.Cmd) {
+// keepSubjects adds the subjects just answered to the account at once, so
+// quitting halfway keeps them.
+func (m Model) keepSubjects() tea.Cmd {
 	if m.offline || m.client == nil {
-		return m, nil
+		return nil
 	}
-	var fresh []string
-	for _, s := range m.answers.Subjects {
-		dup := false
-		for _, a := range m.added {
-			dup = dup || strings.EqualFold(a.Name, s)
+	c, names, adding := m.client, m.answers.Subjects, m.adding
+	return func() tea.Msg {
+		adding.Lock()
+		defer adding.Unlock()
+		if err := setup.AddSubjects(c, names); err != nil {
+			return subjectsFailedMsg{err}
 		}
-		if !dup {
-			fresh = append(fresh, s)
-		}
-	}
-	m.answers.Subjects = nil
-	if len(fresh) == 0 {
-		return m, nil
-	}
-	used := m.colorsInUse()
-	// Remember the colours AddSubjects will choose, for a later round.
-	taken := slices.Clone(used)
-	for _, s := range fresh {
-		color := common.NextColor(taken)
-		taken = append(taken, color)
-		m.added = append(m.added, common.Habit{Name: s, Color: color})
-	}
-	c := m.client
-	return m, func() tea.Msg {
-		_ = setup.AddSubjects(c, used, fresh)
 		return nil
 	}
 }
 
-// colorsInUse are the colours of the subjects there are, with those added
-// during this setup.
-func (m Model) colorsInUse() []string {
-	return setup.Colors(slices.Concat(m.habits, m.added))
-}
-
 // save stores the answers: in the account, or in a new offline file.
 func (m Model) save() tea.Cmd {
-	c, offline, d, a, used := m.client, m.offline, m.deps, m.answers, m.colorsInUse()
+	c, offline, d, a, adding := m.client, m.offline, m.deps, m.answers, m.adding
 	return func() tea.Msg {
+		adding.Lock()
+		defer adding.Unlock()
 		if offline {
 			var err error
 			if c, err = d.Offline(); err != nil {
@@ -704,7 +686,7 @@ func (m Model) save() tea.Cmd {
 			}
 			a.Name, a.Timezone = "", ""
 		}
-		if err := setup.Save(c, used, a); err != nil {
+		if err := setup.Save(c, a); err != nil {
 			return savedMsg{err: err}
 		}
 		return savedMsg{client: c}

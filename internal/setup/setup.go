@@ -139,7 +139,7 @@ func Run(c Client, in io.Reader, out io.Writer) error {
 		fmt.Fprintln(out, "  Use a name like Europe/Amsterdam or America/New_York.")
 	}
 
-	if err := Save(c, Colors(habits), Answers{Name: name, Subjects: subjects, GoalMinutes: goal, Timezone: tz}); err != nil {
+	if err := Save(c, Answers{Name: name, Subjects: subjects, GoalMinutes: goal, Timezone: tz}); err != nil {
 		return err
 	}
 	fmt.Fprintln(out, "All set. Change these any time with: tpom setup")
@@ -155,10 +155,10 @@ type Answers struct {
 	Timezone    string
 }
 
-// Save adds the new subjects (in colours other than those in used) and saves
-// the settings, marking setup done.
-func Save(c Client, used []string, a Answers) error {
-	if err := AddSubjects(c, used, a.Subjects); err != nil {
+// Save adds the subjects that are not there yet and saves the settings,
+// marking setup done.
+func Save(c Client, a Answers) error {
+	if err := AddSubjects(c, a.Subjects); err != nil {
 		return err
 	}
 	fields := map[string]interface{}{"daily_goal_minutes": a.GoalMinutes, "setup_done": true}
@@ -174,11 +174,24 @@ func Save(c Client, used []string, a Answers) error {
 	return nil
 }
 
-// AddSubjects adds subjects, giving each the colour the habits tab would:
-// used are the colours of the active subjects.
-func AddSubjects(c Client, used []string, names []string) error {
-	used = slices.Clone(used)
+// AddSubjects adds the subjects that are not there yet, giving each the colour
+// the habits tab would. After an error it can be called again.
+func AddSubjects(c Client, names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	habits, err := c.ListHabits()
+	if err != nil {
+		return fmt.Errorf("reading your subjects: %w", err)
+	}
+	var used []string
+	for _, h := range habits {
+		used = append(used, h.Color)
+	}
 	for _, s := range names {
+		if slices.ContainsFunc(habits, func(h common.Habit) bool { return strings.EqualFold(h.Name, s) }) {
+			continue
+		}
 		color := common.NextColor(used)
 		if _, err := c.AddHabit(s, color); err != nil {
 			return fmt.Errorf("adding %q: %w", s, err)
@@ -186,15 +199,6 @@ func AddSubjects(c Client, used []string, names []string) error {
 		used = append(used, color)
 	}
 	return nil
-}
-
-// Colors are the colours of these subjects.
-func Colors(habits []common.Habit) []string {
-	out := make([]string, len(habits))
-	for i, h := range habits {
-		out[i] = h.Color
-	}
-	return out
 }
 
 // ParseSubjects splits "maths, biology,  ,Chemistry" into trimmed, unique

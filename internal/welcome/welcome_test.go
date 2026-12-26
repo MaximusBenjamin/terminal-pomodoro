@@ -18,6 +18,9 @@ type fakeClient struct {
 	saved   map[string]interface{}
 	added   []string
 	colours []string
+	addErr  func(try int) error // of a try to add a subject, from 1
+	stored  bool                // a failed try stored the subject after all
+	tries   int
 }
 
 func (f *fakeClient) Offline() bool                    { return f.offline }
@@ -28,9 +31,17 @@ func (f *fakeClient) ListHabits() ([]common.Habit, error) {
 }
 func (f *fakeClient) SaveProfile(m map[string]interface{}) error { f.saved = m; return nil }
 func (f *fakeClient) AddHabit(name, colour string) (int, error) {
-	f.added = append(f.added, name)
-	f.colours = append(f.colours, colour)
-	return len(f.added), nil
+	f.tries++
+	var err error
+	if f.addErr != nil {
+		err = f.addErr(f.tries)
+	}
+	if err == nil || f.stored {
+		f.added = append(f.added, name)
+		f.colours = append(f.colours, colour)
+		f.habits = append(f.habits, common.Habit{ID: len(f.added), Name: name, Color: colour})
+	}
+	return len(f.added), err
 }
 
 type world struct {
@@ -375,5 +386,55 @@ func TestB11WelcomeKeepsAskingAboutALongName(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// Subjects that could not be saved when they were answered are said to be
+// missing and are there at the end, each once; setup is not done before that.
+func TestSubjectsAreNotLostWhenSavingFails(t *testing.T) {
+	down := errors.New("server error 503")
+	for name, test := range map[string]struct {
+		fails  func(try int) bool
+		stored bool // the server stored it, only the reply was lost
+		ends   int  // how often the last question is answered until it works
+	}{
+		"the first":                {func(try int) bool { return try == 1 }, false, 1},
+		"the second":               {func(try int) bool { return try == 2 }, false, 1},
+		"a lost reply":             {func(try int) bool { return try == 1 }, true, 1},
+		"still down at the end":    {func(try int) bool { return try <= 2 }, false, 2},
+		"halfway down at the end":  {func(try int) bool { return try == 1 || try == 3 }, false, 2},
+		"lost replies all the way": {func(try int) bool { return true }, true, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld()
+			f := w.account
+			f.stored = test.stored
+			f.addErr = func(try int) error {
+				if test.fails(try) {
+					return down
+				}
+				return nil
+			}
+			m := toSubjects(w)
+			m = typeText(m, "maths, biology")
+			m = keys(m, "enter")
+			if !strings.Contains(m.View(), "not saved yet") {
+				t.Errorf("nothing said about the subjects:\n%s", m.View())
+			}
+			m = keys(m, "enter") // goal
+			for range test.ends - 1 {
+				m = keys(m, "enter")
+				if m.outcome == Ready || f.saved["setup_done"] != nil || !strings.Contains(m.View(), down.Error()) {
+					t.Fatalf("setup went on without the subjects, saved %v:\n%s", f.saved, m.View())
+				}
+			}
+			m = keys(m, "enter")
+			if m.outcome != Ready || f.saved["setup_done"] != true {
+				t.Fatalf("not done, saved %v:\n%s", f.saved, m.View())
+			}
+			if got := strings.Join(f.added, ","); got != "maths,biology" || f.colours[0] == f.colours[1] {
+				t.Errorf("subjects %s in colours %v", got, f.colours)
+			}
+		})
 	}
 }
