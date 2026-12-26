@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/store"
@@ -48,7 +49,8 @@ var migrateCmd = &cobra.Command{
 			remoteByName[h.Name] = h.ID
 		}
 
-		// What an earlier run has stored is not stored again.
+		// What an earlier run has stored is not stored again. Two sessions can
+		// have the same subject and start, so keep the length of each.
 		remoteSessions, err := c.AllSessionsWithHabits()
 		if err != nil {
 			return fmt.Errorf("reading remote sessions: %w", err)
@@ -57,9 +59,10 @@ var migrateCmd = &cobra.Command{
 			habit string
 			start int64
 		}
-		there := make(map[slot]bool)
+		there := make(map[slot][]int)
 		for _, sess := range remoteSessions {
-			there[slot{sess.HabitName, sess.StartTime.Unix()}] = true
+			k := slot{sess.HabitName, sess.StartTime.Unix()}
+			there[k] = append(there[k], sess.ActualSecs)
 			if _, exists := remoteByName[sess.HabitName]; !exists {
 				remoteByName[sess.HabitName] = sess.HabitID // archived since
 			}
@@ -97,6 +100,17 @@ var migrateCmd = &cobra.Command{
 
 		fmt.Printf("\nMigrating %d sessions...\n", len(localSessions))
 
+		// Equal lengths find each other first; what is left in there then had its
+		// length changed in the account.
+		stored := make(map[int]bool)
+		for _, sess := range localSessions {
+			k := slot{localNames[sess.HabitID], sess.StartTime.Unix()}
+			if i := slices.Index(there[k], sess.ActualSeconds); i >= 0 {
+				there[k] = slices.Delete(there[k], i, i+1)
+				stored[sess.ID] = true
+			}
+		}
+
 		migrated := 0
 		already := 0
 		skipped := 0
@@ -106,7 +120,13 @@ var migrateCmd = &cobra.Command{
 				skipped++
 				continue
 			}
-			if there[slot{localNames[sess.HabitID], sess.StartTime.Unix()}] {
+			if stored[sess.ID] {
+				already++
+				continue
+			}
+			k := slot{localNames[sess.HabitID], sess.StartTime.Unix()}
+			if len(there[k]) > 0 {
+				there[k] = there[k][1:]
 				already++
 				continue
 			}

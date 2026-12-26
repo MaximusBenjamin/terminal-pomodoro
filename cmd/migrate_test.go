@@ -16,11 +16,11 @@ import (
 )
 
 // migrateServer is an account like PostgREST shows it: at most 5 rows a
-// request. It can store a session and lose the reply.
+// request. It can refuse a session, or store it and lose the reply.
 type migrateServer struct {
 	mu               sync.Mutex
 	habits, sessions []map[string]any
-	lose             func() bool
+	refuse, lose     func() bool
 }
 
 func (s *migrateServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -31,6 +31,10 @@ func (s *migrateServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rows = &s.sessions
 	}
 	if r.Method == "POST" {
+		if rows == &s.sessions && s.refuse() {
+			w.WriteHeader(503)
+			return
+		}
 		var row map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&row)
 		row["id"] = len(*rows) + 1
@@ -59,14 +63,18 @@ func (s *migrateServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(found[:min(len(found), 5)])
 }
 
-// However often tpom migrate runs, and whichever replies are lost, each local
-// session is in the account once.
+// However often tpom migrate runs, and whichever requests are refused and
+// replies are lost, each local session is in the account once.
 func TestMigrateStoresEverySessionOnce(t *testing.T) {
 	seed := time.Now().UnixNano()
 	t.Log("seed", seed)
 	rnd := rand.New(rand.NewSource(seed))
 	for round := range 25 {
-		s := &migrateServer{lose: func() bool { return rnd.Intn(4) == 0 }}
+		run := 0
+		s := &migrateServer{
+			refuse: func() bool { return run < 2 && rnd.Intn(4) == 0 },
+			lose:   func() bool { return rnd.Intn(4) == 0 },
+		}
 		quitting(t, s.ServeHTTP) // an empty home, signed in
 		old, err := store.New()  // with the default subjects
 		if err != nil {
@@ -79,21 +87,17 @@ func TestMigrateStoresEverySessionOnce(t *testing.T) {
 		var want []string
 		start := time.Date(2026, 3, 2, 10, 0, 0, 0, time.UTC)
 		for range 1 + rnd.Intn(20) {
-			// Two subjects can have the same start.
-			start = start.Add(time.Duration(rnd.Intn(3)) * time.Hour)
-			h, secs := habits[rnd.Intn(len(habits))], 60+rnd.Intn(3000)
-			row := fmt.Sprint(h.Name, start.Unix())
-			if slices.ContainsFunc(want, func(w string) bool { return strings.HasPrefix(w, row+" ") }) {
-				continue
-			}
+			// Sessions can have the same start, also with the same subject and length.
+			start = start.Add(time.Duration(rnd.Intn(2)) * time.Hour)
+			h, secs := habits[rnd.Intn(2)], 60*(1+rnd.Intn(3))
 			if err := old.CreateManualSession(h.ID, start, start.Add(time.Duration(secs)*time.Second), secs); err != nil {
 				t.Fatal(err)
 			}
-			want = append(want, fmt.Sprint(row, " ", secs))
+			want = append(want, fmt.Sprint(h.Name, start.Unix(), " ", secs))
 		}
 		old.Close()
 
-		for run := range 3 {
+		for ; run < 3; run++ {
 			if err := migrateCmd.RunE(migrateCmd, nil); err != nil {
 				t.Fatal(err)
 			}
@@ -110,6 +114,15 @@ func TestMigrateStoresEverySessionOnce(t *testing.T) {
 		slices.Sort(got)
 		if !slices.Equal(got, want) {
 			t.Fatalf("round %d: the account has %d sessions, want %d\n got %v\nwant %v", round, len(got), len(want), got, want)
+		}
+
+		// A session whose length was changed in the account is still there.
+		s.sessions[rnd.Intn(len(want))]["actual_seconds"] = 1
+		if err := migrateCmd.RunE(migrateCmd, nil); err != nil {
+			t.Fatal(err)
+		}
+		if len(s.sessions) != len(want) {
+			t.Fatalf("round %d: %d sessions after a changed length, want %d", round, len(s.sessions), len(want))
 		}
 	}
 }
