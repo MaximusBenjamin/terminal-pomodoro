@@ -760,7 +760,7 @@ func (m Model) viewRemote() string {
 	return m.layout(face{
 		big: bigTime(shown, timeStyle), time: timeStyle.Render(timeText(shown)),
 		bar:    m.progress.ViewAs(pct),
-		habit:  lipgloss.NewStyle().Foreground(lipgloss.Color(habitColor)).Render(habitName),
+		habit:  lipgloss.NewStyle().Foreground(lipgloss.Color(habitColor)).Render(m.fitName(habitName)),
 		status: common.MutedStyle.Render(fmt.Sprintf("⟲ %s on %s", phase, device)),
 	})
 }
@@ -859,7 +859,16 @@ func (m Model) renderHabit() string {
 		}
 		return common.MutedStyle.Render(text)
 	}
-	return lipgloss.NewStyle().Foreground(lipgloss.Color(m.habit.Color)).Render(m.habit.Name)
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(m.habit.Color)).Render(m.fitName(m.habit.Name))
+}
+
+// fitName cuts a subject's name that is wider than the panel: the lines of the
+// timer are padded to the widest one, and the padding would wrap.
+func (m Model) fitName(name string) string {
+	if m.width == 0 {
+		return name
+	}
+	return ansi.Truncate(name, m.width+2, "…")
 }
 
 func (m Model) renderStatus() string {
