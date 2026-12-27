@@ -101,7 +101,7 @@ type Model struct {
 	// none. ops counts them.
 	busy, ops int
 	adding    bool     // an add is under way, also after esc closed its field
-	tried     *attempt // set after a failed add
+	tried     *attempt // set after a failed add, until its field closes
 }
 
 // New creates a new todo Model. It asks the server nothing: the todos are
@@ -206,13 +206,14 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		return m, nil
 
 	case savedMsg:
+		waiting := msg.op == m.busy
 		if msg.add {
 			m.adding = false
-			if msg.failed == "" || msg.tried != nil {
+			// Only the field that waits can try again.
+			if waiting && msg.tried != nil {
 				m.tried = msg.tried
 			}
 		}
-		waiting := msg.op == m.busy
 		if waiting {
 			m.busy = 0
 		}
@@ -393,7 +394,7 @@ func (m Model) updateInput(msg tea.KeyMsg, isEdit bool) (Model, tea.Cmd) {
 // closeInput leaves add or edit mode.
 func (m Model) closeInput() Model {
 	m.mode = modeNormal
-	m.busy, m.lastErr = 0, ""
+	m.busy, m.lastErr, m.tried = 0, "", nil
 	m.input.Reset()
 	m.input.Blur()
 	return m

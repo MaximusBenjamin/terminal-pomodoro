@@ -176,6 +176,8 @@ func press(m Model, key string) (Model, tea.Cmd) {
 		msg = tea.KeyMsg{Type: tea.KeyRight}
 	case "enter":
 		msg = tea.KeyMsg{Type: tea.KeyEnter}
+	case "esc":
+		msg = tea.KeyMsg{Type: tea.KeyEsc}
 	}
 	return m.Update(msg)
 }
@@ -744,8 +746,31 @@ func TestReloadLeavesTheFieldAlone(t *testing.T) {
 	}
 }
 
+// Esc gives up on a failed add. The same text typed later is a new todo, also
+// when the lost one did arrive: nothing is taken for saved without a post.
+func TestEscForgetsTheFailedAdd(t *testing.T) {
+	for _, when := range []string{"after the failure", "before the answer"} {
+		s, c := newClient(t)
+		m := typed(reload(New(c)), "a", "read")
+		s.set("reply")
+		m, cmd := press(m, "enter")
+		if when == "before the answer" {
+			m, _ = press(m, "esc")
+			m = finish(m, cmd)
+		} else {
+			m = finish(m, cmd)
+			open(t, m, when, "read", "⚠ Failed to add: ")
+			m, _ = press(m, "esc")
+		}
+		m = enter(typed(reload(m), "a", "read"))
+		if m.IsEditing() || s.posts != 2 || s.texts() != "read,read" {
+			t.Errorf("esc %s: %d posts, server %q\n%s", when, s.posts, s.texts(), m.View())
+		}
+	}
+}
+
 // Over many adds with requests and replies lost, each repeated until it is
-// confirmed: every one is there exactly once.
+// confirmed or given up with esc: every confirmed one is there exactly once.
 func TestAddsOverABadConnection(t *testing.T) {
 	seed := time.Now().UnixNano()
 	if v, err := strconv.ParseInt(os.Getenv("TPOM_SEED"), 10, 64); err == nil {
@@ -755,12 +780,12 @@ func TestAddsOverABadConnection(t *testing.T) {
 	rng := rand.New(rand.NewSource(seed))
 	s, c := newClient(t)
 	m := reload(New(c))
-	var want []string
 	for i := 0; i < 300; i++ {
 		// Few texts, so that equal ones meet.
 		text := []string{"read", "run", "write"}[rng.Intn(3)]
-		want = append(want, text)
+		want := strings.TrimPrefix(s.texts()+","+text, ",")
 		m = typed(m, "a", text)
+		gaveUp := false
 		for try := 0; m.IsEditing(); try++ {
 			if try < 20 {
 				switch rng.Intn(6) {
@@ -774,15 +799,25 @@ func TestAddsOverABadConnection(t *testing.T) {
 					s.fail(false, true)
 				}
 			}
-			m = enter(m)
+			var cmd tea.Cmd
+			m, cmd = press(m, "enter")
+			if rng.Intn(10) == 0 { // before the answer
+				m, _ = press(m, "esc")
+				gaveUp = true
+			}
+			m = finish(m, cmd)
 			s.set("")
 			s.fail(false, false)
+			if m.IsEditing() && rng.Intn(8) == 0 {
+				m, _ = press(m, "esc")
+				gaveUp = true
+			}
 			if try > 20 {
 				t.Fatalf("seed %d, add %d never confirmed:\n%s", seed, i, m.View())
 			}
 		}
-		if got := s.texts(); got != strings.Join(want, ",") {
-			t.Fatalf("seed %d, add %d: server has\n%s\nwant\n%s", seed, i, got, strings.Join(want, ","))
+		if got := s.texts(); !gaveUp && got != want {
+			t.Fatalf("seed %d, add %d: server has\n%s\nwant\n%s", seed, i, got, want)
 		}
 	}
 }
