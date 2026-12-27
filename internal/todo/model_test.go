@@ -76,7 +76,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var t row
 		_ = json.NewDecoder(r.Body).Decode(&t)
 		s.nextID++
-		t.ID, t.CreatedAt = s.nextID, time.Now()
+		t.ID, t.CreatedAt = s.nextID, time.Now().UTC() // the zone may be moved
 		s.rows = append(s.rows, t)
 		_ = json.NewEncoder(w).Encode([]row{t})
 	case http.MethodPatch:
@@ -749,23 +749,42 @@ func TestReloadLeavesTheFieldAlone(t *testing.T) {
 // Esc gives up on a failed add. The same text typed later is a new todo, also
 // when the lost one did arrive: nothing is taken for saved without a post.
 func TestEscForgetsTheFailedAdd(t *testing.T) {
-	for _, when := range []string{"after the failure", "before the answer"} {
-		s, c := newClient(t)
-		m := typed(reload(New(c)), "a", "read")
-		s.set("reply")
-		m, cmd := press(m, "enter")
-		if when == "before the answer" {
-			m, _ = press(m, "esc")
-			m = finish(m, cmd)
-		} else {
-			m = finish(m, cmd)
-			open(t, m, when, "read", "⚠ Failed to add: ")
-			m, _ = press(m, "esc")
-		}
-		m = enter(typed(reload(m), "a", "read"))
-		if m.IsEditing() || s.posts != 2 || s.texts() != "read,read" {
-			t.Errorf("esc %s: %d posts, server %q\n%s", when, s.posts, s.texts(), m.View())
-		}
+	for _, when := range []string{"after the failure", "before the answer", "before an answer that finds the next field open", "a day later"} {
+		t.Run(when, func(t *testing.T) {
+			s, c := newClient(t)
+			m := typed(reload(New(c)), "a", "read")
+			s.set("reply")
+			m, cmd := press(m, "enter")
+			switch when {
+			case "before the answer":
+				m, _ = press(m, "esc")
+				m = finish(m, cmd)
+			case "before an answer that finds the next field open":
+				m, _ = press(m, "esc")
+				m = finish(typed(m, "a", "read"), cmd)
+			default:
+				m = finish(m, cmd)
+				open(t, m, when, "read", "⚠ Failed to add: ")
+				m, _ = press(m, "esc")
+			}
+			if when == "a day later" {
+				// A zone a day ahead stands for the clock having moved on.
+				local := time.Local
+				t.Cleanup(func() { time.Local = local })
+				_, offset := time.Now().Zone()
+				time.Local = time.FixedZone("", offset+24*60*60)
+				m, cmd = press(m, "0")
+				m = typed(deliver(m, cmd), "a", "read")
+			} else if !m.IsEditing() {
+				// The lost one did arrive; it is ticked off.
+				m, cmd = press(reload(m), " ")
+				m = typed(deliver(m, cmd), "a", "read")
+			}
+			m = enter(m)
+			if m.IsEditing() || s.posts != 2 || s.texts() != "read,read" {
+				t.Errorf("%d posts, server %q\n%s", s.posts, s.texts(), m.View())
+			}
+		})
 	}
 }
 
