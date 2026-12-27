@@ -3,7 +3,7 @@
 //   GET /functions/v1/stats?handle=<public_handle>  ->  CORS-enabled JSON
 //
 // The reply is built in ../_shared/profile.ts (tested there, including the
-// privacy rules: subject names and totals only).
+// privacy rules: subject names, totals and the latest session; no daily goal).
 //
 // Resolves the handle to a user_id via the user_id_for_handle RPC (which only
 // returns members who finished setup), then reads that user's data with the service role and
@@ -45,7 +45,7 @@ Deno.serve((req) =>
 					admin.from('live_state').select('active, state, habit_id, planned_minutes, started_at, elapsed_base_seconds, source, updated_at').eq('user_id', uid).maybeSingle(),
 					admin
 						.from('user_settings')
-						.select('leeway_days_per_week, streak_min_minutes, timezone, daily_goal_minutes')
+						.select('leeway_days_per_week, streak_min_minutes, timezone')
 						.eq('user_id', uid)
 						.maybeSingle()
 				]);
@@ -56,8 +56,7 @@ Deno.serve((req) =>
 					live: (liveR.data ?? null) as PublicLiveState | null,
 					leeway: (settingsR.data?.leeway_days_per_week ?? 0) as number,
 					streakMin: (settingsR.data?.streak_min_minutes ?? 0) as number,
-					tz: (settingsR.data?.timezone ?? DEFAULT_TZ) as string,
-					dailyGoalMinutes: (settingsR.data?.daily_goal_minutes ?? 240) as number
+					tz: (settingsR.data?.timezone ?? DEFAULT_TZ) as string
 				};
 			},
 			now: () => new Date()

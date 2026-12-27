@@ -22,7 +22,7 @@ A minimalist pomodoro timer for the terminal, built with Go. Lazygit-style TUI w
 - **Log** - View, add, edit, and delete sessions with natural language input
 - **Cloud Sync** - Supabase backend with real-time sync across devices
 - **iPhone widgets without sideloading** - Home and lock screen widgets via the free Scriptable app ([widgets/scriptable](widgets/scriptable/README.md))
-- **Public leaderboard** - Opt-in board to share with friends at `/board`, with open JSON for your own widgets ([web](web/README.md#leaderboard-json-for-widgets))
+- **Public leaderboard** - Everyone who set up an account is on a web board at `/board` that anyone can open, with open JSON for your own widgets ([web](web/README.md#leaderboard-json-for-widgets))
 - **Dark theme** - Tokyo Night inspired color palette
 
 ## Install
@@ -79,7 +79,14 @@ The first time, tpom asks whether to sign in, create an account or use it offlin
 
 ### The board
 
-Everyone with a tpom account is on one **Board**, ranked by hours this week and all time, and has a **profile** that every signed-in user can open: hours per day (a heatmap since their first day), hours per subject, streak, badges, their latest sessions, and what they are studying right now. Daily goals stay private. (tpom is meant for a few friends; there are no groups.)
+Everyone with a tpom account who finished setup is on one **Board**, ranked by hours this week and all time, and has a **profile** that every signed-in user can open: name, when they joined, hours per day (a heatmap since their first day), hours per subject and per hour of the day, streak and longest streak, badges, their latest sessions, and what they are studying right now.
+
+The board is **public on the web** too. There is no opt-in, and anyone, without an account, can see:
+
+- on the leaderboard (`/board`): your name, hours today, this week and all time, hours per day for your last 7 days, your streak, and whether a timer is running and since when
+- on your page (`/<handle>`, made from your name) and its JSON: totals, hours per day over the past year, hours per subject by name, streak and leeway days, the running or paused timer with its subject, and your latest session (subject, length and when it ended)
+
+Daily goals stay private, and so do your todos, time zone and email. Offline use is never listed. (tpom is meant for a few friends; there are no groups.)
 
 To sign out, press `o` in Settings, or:
 

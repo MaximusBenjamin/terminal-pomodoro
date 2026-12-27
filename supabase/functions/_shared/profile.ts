@@ -2,10 +2,12 @@
 // dependency-free so tests run it without Deno or a database; index.ts only
 // wires it to Supabase.
 //
-// PRIVACY: a profile shows subject names and totals, nothing else. The reply is assembled field by field from the computed numbers below;
-// no row (session, todo, note, setting) is ever spread into it. The time zone,
-// raw sessions and their start/end times never appear. profile.test.ts pins
-// the exact key set.
+// PRIVACY: anyone can read this. It shows subject names, totals and, of single
+// sessions, only the latest (`lastSession`: subject, length and when it ended).
+// The daily goal is private: it is not read, and nothing measured against it is
+// returned. The reply is assembled field by field from the computed numbers
+// below; no row (session, todo, note, setting) is ever spread into it. Todos,
+// notes and the time zone never appear. profile.test.ts pins the exact key set.
 
 import {
 	todayHours,
@@ -117,7 +119,6 @@ export interface ProfileInput {
 	leeway: number;
 	streakMin: number;
 	tz: string;
-	dailyGoalMinutes: number;
 	now: Date;
 }
 
@@ -186,15 +187,6 @@ export function buildProfile(i: ProfileInput) {
 		}
 	}
 
-	const goalHours = i.dailyGoalMinutes / 60;
-	const today = todayHours(sessions, tz, now);
-	const goal = {
-		minutes: i.dailyGoalMinutes,
-		todayHours: round2(today),
-		progress: round2(Math.min(1, goalHours > 0 ? today / goalHours : 0)),
-		daysHitThisWeek: weekDays.filter((w) => w.hours >= goalHours - 1e-9 && w.hours > 0).length
-	};
-
 	return {
 		handle: i.handle,
 		now: d
@@ -212,7 +204,7 @@ export function buildProfile(i: ProfileInput) {
 			: { working: false },
 		lastSession,
 		habitTotals,
-		today: round2(today),
+		today: round2(todayHours(sessions, tz, now)),
 		week: round2(week),
 		allTime: round2(allTimeHours(sessions)),
 		streak: {
@@ -235,7 +227,6 @@ export function buildProfile(i: ProfileInput) {
 		subjects,
 		averagePerDay: round2(week / Math.max(1, elapsed)),
 		bestDay: { week: weekBest, allTime: allBest },
-		goal,
 		generatedAt: now.toISOString()
 	};
 }

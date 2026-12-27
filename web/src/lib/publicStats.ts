@@ -47,7 +47,6 @@ export interface PublicStats {
 	subjects?: Subject[];
 	averagePerDay?: number;
 	bestDay?: { week: BestDay | null; allTime: BestDay | null };
-	goal?: { minutes: number; todayHours: number; progress: number; daysHitThisWeek: number };
 	generatedAt: string;
 }
 

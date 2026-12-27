@@ -2,20 +2,10 @@
 	import { dayLabel, hm, type PublicStats } from '$lib/publicStats';
 
 	let { data }: { data: PublicStats } = $props();
-	const goal = $derived(data.goal);
 	const best = $derived(data.bestDay);
 </script>
 
 <div class="facts">
-	{#if goal}
-		<div class="card tile">
-			<div class="lbl">daily goal</div>
-			<div class="num">{Math.round(goal.progress * 100)}<span class="unit">%</span></div>
-			<div class="meter"><span style:width="{goal.progress * 100}%" class:done={goal.progress >= 1}></span></div>
-			<div class="sub muted">{hm(goal.todayHours)} of {hm(goal.minutes / 60)} today</div>
-			<div class="sub muted">goal met {goal.daysHitThisWeek} {goal.daysHitThisWeek === 1 ? 'day' : 'days'} this week</div>
-		</div>
-	{/if}
 	{#if data.averagePerDay != null}
 		<div class="card tile">
 			<div class="lbl">average per day</div>
@@ -59,29 +49,8 @@
 		line-height: 1;
 		color: var(--fg);
 	}
-	.unit {
-		font-size: 0.9rem;
-		color: var(--muted);
-		margin-left: 2px;
-	}
 	.sub {
 		margin-top: 8px;
 		font-size: 0.8rem;
-	}
-	.meter {
-		margin-top: 12px;
-		height: 6px;
-		background: var(--border);
-		border-radius: 3px;
-		overflow: hidden;
-	}
-	.meter span {
-		display: block;
-		height: 100%;
-		background: var(--accent);
-		border-radius: 3px;
-	}
-	.meter span.done {
-		background: var(--success);
 	}
 </style>

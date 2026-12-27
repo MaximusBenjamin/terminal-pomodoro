@@ -130,7 +130,7 @@ shared streak code counts a run of pure leeway days as a streak).
   is probably paused (free projects pause after a week without activity).
   Restore it in the Supabase dashboard; the widget recovers on its next
   refresh.
-- **`not found`**: the handle is wrong or public sharing is off for it.
+- **`not found`**: the handle is wrong.
 - **A paused timer that never goes away**: tpom still has a paused timer.
   Stop or reset it in tpom (`s` or `r`) and the widget clears.
 

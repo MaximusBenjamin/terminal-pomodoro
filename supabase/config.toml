@@ -369,7 +369,7 @@ deno_version = 2
 # secret_key = "env(SECRET_VALUE)"
 
 # Public stats JSON API — unauthenticated GETs (external connectors), so disable
-# the JWT gate. It only exposes opt-in public users' data (gated in SQL).
+# the JWT gate. It only exposes members who finished setup (gated in SQL).
 [functions.stats]
 verify_jwt = false
 

@@ -41,7 +41,6 @@ const input = (over: Partial<ProfileInput> = {}): ProfileInput => ({
 	leeway: 0,
 	streakMin: 0,
 	tz: 'UTC',
-	dailyGoalMinutes: 180,
 	now: NOW,
 	...over
 });
@@ -106,10 +105,6 @@ describe('buildProfile', () => {
 		expect(p.streak.longest).toBeGreaterThanOrEqual(p.streak.current);
 		expect(p.streak.longest).toBe(2); // Mon + Tue
 	});
-	it('reports progress towards the daily goal', () => {
-		expect(p.goal).toEqual({ minutes: 180, todayHours: 3, progress: 1, daysHitThisWeek: 1 });
-		expect(buildProfile(input({ dailyGoalMinutes: 360 })).goal.progress).toBe(0.5);
-	});
 	it('shows the subject being studied right now', () => {
 		const live = {
 			active: true, state: 'running', habit_id: 2, planned_minutes: 25,
@@ -136,7 +131,7 @@ describe('at most 16 hours a day', () => {
 		})
 	);
 	it('every total of the day is 16 hours, shared between subjects in proportion', () => {
-		expect(stacked).toMatchObject({ today: 16, week: 16, allTime: 16, goal: { todayHours: 16 } });
+		expect(stacked).toMatchObject({ today: 16, week: 16, allTime: 16 });
 		expect(stacked.weekDays[3].hours).toBe(16);
 		expect(stacked.heatmap.at(-1)?.hours).toBe(16);
 		expect(stacked.bestDay.allTime).toEqual({ date: '2026-12-17', hours: 16 });
@@ -183,7 +178,9 @@ describe('privacy', () => {
 	const dirty = input({
 		sessions: sessions.map((s) => ({ ...s, note: 'SECRET-NOTE', todo: 'SECRET-TODO', id: 7 })) as never,
 		habits: habits.map((h) => ({ ...h, user_id: 'SECRET-UID' })) as never,
-		tz: 'Pacific/Auckland'
+		tz: 'Pacific/Auckland',
+		// Daily goals are private: one handed in by the read must not come out.
+		...({ dailyGoalMinutes: 137 } as object)
 	});
 	const body = JSON.stringify(buildProfile(dirty));
 	it('carries no todo, note, user id, row id or time zone', () => {
@@ -191,10 +188,13 @@ describe('privacy', () => {
 			expect(body).not.toContain(bad);
 		}
 	});
+	it('says nothing about a daily goal', () => {
+		expect(body).not.toMatch(/goal|137/i);
+	});
 	it('has exactly the documented top-level keys', () => {
 		expect(Object.keys(buildProfile(input())).sort()).toEqual(
 			[
-				'allTime', 'averagePerDay', 'bestDay', 'generatedAt', 'goal', 'handle', 'habitTotals', 'heatmap',
+				'allTime', 'averagePerDay', 'bestDay', 'generatedAt', 'handle', 'habitTotals', 'heatmap',
 				'lastSession', 'now', 'streak', 'subjects', 'today', 'todayKey', 'week', 'weekByHabit', 'weekDays', 'weekStart'
 			].sort()
 		);

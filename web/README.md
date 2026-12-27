@@ -3,18 +3,18 @@
 Public pages for [tpom](../). A read-only SvelteKit SPA with two pages:
 
 - `/<handle>`: one member's profile (everyone who finished setup has one): what they study right
-  now, totals, current and longest streak, daily-goal progress, average per day
-  and best day, a year heatmap, this week per day split by subject, and hours
-  per subject (today, this week, all time). Only subject names and totals; never
-  todos, notes, sessions, their times or time zone. Board names link here when
+  now, totals, current and longest streak, average per day and best day, a year
+  heatmap, this week per day split by subject, and hours per subject (today,
+  this week, all time). Never daily goals, todos, notes or the time zone. Board
+  names link here when
   the person has a handle; the page links back to `/board`.
 - `/board`: the public leaderboard of everyone who finished setup: who is studying
   now, and the ranking for this week (first), all time or today, 50 rows at a time
   with a search by name. People without time in the period come last, by name. Its JSON is also the
   access point for friends' own widgets (see [Leaderboard JSON](#leaderboard-json-for-widgets)).
 
-It reads the stats endpoint (`supabase/functions/stats`), which returns only
-totals, never raw sessions. Visitors cannot read the database tables directly
+It reads the stats endpoint (`supabase/functions/stats`), which returns totals
+and, of single sessions, only the latest one. Visitors cannot read the database tables directly
 (migration `20261216000003_close_public_raw_tables.sql`), so the page polls
 every 30 seconds and runs the live clock locally in between.
 
@@ -69,11 +69,17 @@ A public handle named `board` would be hidden by the leaderboard page.
 ## JSON API
 
 A Supabase Edge Function (`supabase/functions/stats`) serves the same data as
-CORS-enabled JSON for external connectors:
+CORS-enabled JSON for external connectors, to anyone, without a login:
 
 ```
 GET https://<project>.supabase.co/functions/v1/stats?handle=maximus
 ```
+
+It holds the handle, subject names and colours, totals per day and subject,
+streaks and leeway days, the running or paused timer (subject, time left or
+over, planned length, which app) and `lastSession`: the latest session's subject,
+length and the moment it ended. Never daily goals or progress towards them,
+todos, notes, older sessions, the time zone or the user id.
 
 ## Leaderboard JSON for widgets
 
