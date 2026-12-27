@@ -1,6 +1,7 @@
 package todo
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -28,6 +29,7 @@ type todosLoadedMsg struct {
 	// problem is set when the load failed, and at is when the load began.
 	problem string
 	at      time.Time
+	gone    bool // read after a change of a todo that was not there
 }
 
 // savedMsg is how an add or an edit ended.
@@ -36,6 +38,7 @@ type savedMsg struct {
 	day    time.Time // the day on screen when it was asked for
 	add    bool
 	failed string   // "" when the server confirmed it
+	gone   bool     // the todo to edit is not there any more
 	tried  *attempt // for the next try of a failed add
 }
 
@@ -132,6 +135,13 @@ func (m Model) loadTodos() tea.Msg {
 	return todosLoadedMsg{day: m.viewingDate, todos: todos, problem: api.LoadProblem(err), at: at}
 }
 
+// loadGone reads the list again after a change of a todo that was not there.
+func (m Model) loadGone() tea.Msg {
+	msg := m.loadTodos().(todosLoadedMsg)
+	msg.gone = true
+	return msg
+}
+
 // showDay switches to another day. Its list is not there until loaded.
 func (m Model) showDay(day time.Time) (Model, tea.Cmd) {
 	m.viewingDate = day
@@ -164,6 +174,9 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			m.lastErr = msg.err
 			return m, nil
 		}
+		if msg.gone {
+			m.lastErr = "That to-do was deleted elsewhere. Nothing was changed."
+		}
 		if msg.problem != "" {
 			// A load that began before the list on screen says nothing about now.
 			if !msg.at.Before(m.readAt) {
@@ -172,7 +185,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			return m, nil
 		}
 		m.problem = ""
-		if !m.IsEditing() {
+		if !m.IsEditing() && !msg.gone {
 			m.lastErr = "" // beside the open field it says why nothing was saved
 		}
 		if msg.at.After(m.readAt) {
@@ -212,6 +225,9 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		}
 		if waiting {
 			m = m.closeInput()
+		}
+		if msg.gone && msg.day.Equal(m.viewingDate) {
+			return m, m.loadGone
 		}
 		return m, m.loadTodos
 
@@ -277,7 +293,11 @@ func (m Model) updateNormal(msg tea.KeyMsg) (Model, tea.Cmd) {
 			newCompleted := !t.Completed
 			id, day := t.ID, m.viewingDate
 			return m, func() tea.Msg {
-				if err := m.client.ToggleTodo(id, newCompleted); err != nil {
+				err := m.client.ToggleTodo(id, newCompleted)
+				if errors.Is(err, api.ErrGone) {
+					return m.loadGone()
+				}
+				if err != nil {
 					return todosLoadedMsg{day: day, err: "Failed to toggle"}
 				}
 				return m.loadTodos()
@@ -350,7 +370,8 @@ func (m Model) updateInput(msg tea.KeyMsg, isEdit bool) (Model, tea.Cmd) {
 	client, id, tried := m.client, m.editID, m.tried
 	if isEdit {
 		return m, func() tea.Msg {
-			if err := client.EditTodo(id, text); err != nil {
+			err := client.EditTodo(id, text)
+			if saved.gone = errors.Is(err, api.ErrGone); err != nil && !saved.gone {
 				saved.failed = "Failed to edit: " + api.Reason(err)
 			}
 			return saved

@@ -362,9 +362,11 @@ func explain(err error, parsed ParsedSession) error {
 // it closes, except that a refused text stays in its field. After esc the
 // result is a line in the Log.
 func (m Model) done(msg doneMsg) (Model, tea.Cmd) {
-	failed := ""
+	failed, gone := "", errors.Is(msg.err, api.ErrGone)
 	var refusal api.Refusal
 	switch {
+	case gone:
+		failed = "That session was deleted elsewhere. Nothing was changed."
 	case msg.err != nil && msg.remove:
 		failed = "Failed to delete session"
 	case errors.As(msg.err, &refusal):
@@ -380,6 +382,9 @@ func (m Model) done(msg doneMsg) (Model, tea.Cmd) {
 	switch {
 	case waiting && msg.remove:
 		m.mode, m.parseErr = modeNormal, failed
+	case waiting && gone: // saving it again cannot work
+		m = m.closeInput()
+		m.report = failed
 	case waiting && failed != "":
 		m.parseErr = failed
 		return m, nil

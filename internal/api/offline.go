@@ -468,7 +468,7 @@ func (s *offlineStore) updateSession(id, habitID int, start time.Time, actual, o
 			se.HabitID, se.StartTime, se.ActualSeconds, se.OvertimeSeconds = habitID, start.UTC(), actual, overtime
 			return nil
 		}
-		return fmt.Errorf("session not found")
+		return ErrGone
 	})
 }
 
@@ -598,7 +598,7 @@ func (s *offlineStore) setTodo(id int, fn func(t *apiTodo)) error {
 				return nil
 			}
 		}
-		return fmt.Errorf("todo not found")
+		return ErrGone
 	})
 }
 

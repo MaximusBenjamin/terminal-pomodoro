@@ -164,12 +164,14 @@ func (a *fakeAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
 	case r.URL.Path == "/rest/v1/sessions" && r.Method == "PATCH" && id != 0:
 		a.patches++
+		changed := []fakeSession{}
 		for i := range a.sessions {
 			if a.sessions[i].ID == id {
 				_ = json.NewDecoder(r.Body).Decode(&a.sessions[i])
+				changed = append(changed, a.sessions[i])
 			}
 		}
-		w.WriteHeader(204)
+		_ = json.NewEncoder(w).Encode(changed)
 	case r.URL.Path == "/rest/v1/sessions" && r.Method == "POST":
 		var s fakeSession
 		_ = json.NewDecoder(r.Body).Decode(&s)

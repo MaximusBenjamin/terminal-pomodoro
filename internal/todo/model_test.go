@@ -85,6 +85,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Completed *bool   `json:"completed"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		changed := []row{}
 		for i := range s.rows {
 			if s.rows[i].ID != id {
 				continue
@@ -95,8 +96,9 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if body.Completed != nil {
 				s.rows[i].Completed = *body.Completed
 			}
+			changed = append(changed, s.rows[i])
 		}
-		w.WriteHeader(http.StatusNoContent)
+		_ = json.NewEncoder(w).Encode(changed)
 	case http.MethodDelete:
 		s.removeLocked(id)
 		w.WriteHeader(http.StatusNoContent)
@@ -781,6 +783,58 @@ func TestAddsOverABadConnection(t *testing.T) {
 		}
 		if got := s.texts(); got != strings.Join(want, ",") {
 			t.Fatalf("seed %d, add %d: server has\n%s\nwant\n%s", seed, i, got, strings.Join(want, ","))
+		}
+	}
+}
+
+// An edit or a tick of a todo that was deleted elsewhere says so, the list is
+// read again, and nothing is made.
+func TestChangeOfATodoDeletedElsewhere(t *testing.T) {
+	const gone = "⚠ That to-do was deleted elsewhere. Nothing was changed."
+	for _, offline := range []bool{false, true} {
+		for _, key := range []string{" ", "e"} {
+			s, c := newClient(t)
+			if offline {
+				var err error
+				if c, err = api.NewOfflineClient(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var ids []int
+			for _, text := range []string{"read", "run"} {
+				if offline {
+					td, err := c.AddTodo(text)
+					if err != nil {
+						t.Fatal(err)
+					}
+					ids = append(ids, td.ID)
+				} else {
+					ids = append(ids, s.add(0, text, len(ids)))
+				}
+			}
+			m := reload(New(c))
+			m, cmd := press(m, key)
+			if key == "e" {
+				m, _ = press(m, "s")
+			}
+			if offline {
+				if err := c.DeleteTodo(ids[0]); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				s.remove(ids[0])
+			}
+			if key == "e" {
+				m, cmd = press(m, "enter")
+			}
+			m = finish(m, cmd)
+			if m.IsEditing() || !strings.Contains(m.View(), gone) || strings.Join(shown(m), ",") != "run" {
+				t.Errorf("offline %v, key %q:\n%s", offline, key, m.View())
+			}
+			// The next reload takes the message away.
+			if m = reload(m); strings.Contains(m.View(), "⚠") || strings.Join(shown(m), ",") != "run" {
+				t.Errorf("offline %v, key %q, after a reload:\n%s", offline, key, m.View())
+			}
 		}
 	}
 }

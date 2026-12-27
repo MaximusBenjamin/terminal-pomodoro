@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -406,6 +408,27 @@ func (c *Client) CreateManualSession(habitID int, startTime, endTime time.Time, 
 	return err
 }
 
+// ErrGone means the session or todo to be changed is not there any more.
+var ErrGone = errors.New("it was deleted elsewhere")
+
+// change sends a PATCH and asks for the rows it changed: none means ErrGone.
+func (c *Client) change(path string, body interface{}, headers map[string]string) error {
+	asked := map[string]string{"Prefer": "return=representation"}
+	maps.Copy(asked, headers) // headers may be shared: it is not written to
+	data, err := c.doRequest("PATCH", path, body, asked)
+	if err != nil {
+		return err
+	}
+	var rows []json.RawMessage
+	if err := json.Unmarshal(data, &rows); err != nil {
+		return fmt.Errorf("decoding the changed rows: %w", err)
+	}
+	if len(rows) == 0 {
+		return ErrGone
+	}
+	return nil
+}
+
 // UpdateSession changes a session's habit, start and length. Planned minutes
 // and completed are left as recorded; overtime moves with the length change
 // (see EditedOvertime) so an edit does not wipe it. The database checks the
@@ -421,8 +444,7 @@ func (c *Client) UpdateSession(id, habitID int, startTime time.Time, actualSecon
 		"start_time":       startTime.Format(time.RFC3339),
 	}
 	path := fmt.Sprintf("/rest/v1/sessions?id=eq.%d", id)
-	_, err := c.doRequest("PATCH", path, body, rulesHeader)
-	return c.refusedChange(err)
+	return c.refusedChange(c.change(path, body, rulesHeader))
 }
 
 func (c *Client) DeleteSession(id int) error {
@@ -1072,8 +1094,7 @@ func (c *Client) ToggleTodo(id int, completed bool) error {
 		body["completed_at"] = nil
 	}
 	path := fmt.Sprintf("/rest/v1/todos?id=eq.%d", id)
-	_, err := c.doRequest("PATCH", path, body, nil)
-	return err
+	return c.change(path, body, nil)
 }
 
 // EditTodo replaces a todo's text.
@@ -1083,8 +1104,7 @@ func (c *Client) EditTodo(id int, text string) error {
 	}
 	body := map[string]interface{}{"text": text}
 	path := fmt.Sprintf("/rest/v1/todos?id=eq.%d", id)
-	_, err := c.doRequest("PATCH", path, body, nil)
-	return err
+	return c.change(path, body, nil)
 }
 
 // DeleteTodo removes a todo permanently.
