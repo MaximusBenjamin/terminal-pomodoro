@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,6 +37,10 @@ type server struct {
 	nextID     int
 	failReads  bool
 	failWrites bool
+	// lose is what happens to the next change: "request" never reaches the
+	// server, "reply" is stored and its answer never arrives.
+	lose  string
+	posts int
 }
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -46,6 +51,15 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Query().Get("id"), "eq."))
+	if r.Method != http.MethodGet && s.lose != "" {
+		lose := s.lose
+		s.lose = ""
+		if lose == "request" {
+			panic(http.ErrAbortHandler)
+		}
+		defer func() { panic(http.ErrAbortHandler) }()
+		w = httptest.NewRecorder()
+	}
 	switch r.Method {
 	case http.MethodGet:
 		day := strings.TrimPrefix(r.URL.Query().Get("effective_date"), "eq.")
@@ -58,6 +72,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
 		_ = json.NewEncoder(w).Encode(out)
 	case http.MethodPost:
+		s.posts++
 		var t row
 		_ = json.NewDecoder(r.Body).Decode(&t)
 		s.nextID++
@@ -520,6 +535,252 @@ func TestB18RandomReloadsDuringTheQuestion(t *testing.T) {
 		m = deliver(m, cmd)
 		if got := s.ids(); fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Fatalf("seed %d: left %v, want %v", run, got, want)
+		}
+	}
+}
+
+// finish runs the command of an enter, and the reload that follows a change the
+// server confirmed.
+func finish(m Model, cmd tea.Cmd) Model {
+	if cmd == nil {
+		return m
+	}
+	m, next := m.Update(cmd())
+	if next != nil {
+		m = deliver(m, next)
+	}
+	return m
+}
+
+// enter presses enter and waits for the answer.
+func enter(m Model) Model { return finish(press(m, "enter")) }
+
+// typed opens the field with key and types text into it.
+func typed(m Model, key, text string) Model {
+	m, _ = press(m, key)
+	for _, r := range text {
+		m, _ = press(m, string(r))
+	}
+	return m
+}
+
+func (s *server) texts() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, t := range s.rows {
+		out = append(out, t.Text)
+	}
+	return strings.Join(out, ",")
+}
+
+func (s *server) set(lose string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lose = lose
+}
+
+// open fails unless the field is open with this text and the screen has want.
+func open(t *testing.T, m Model, when, text string, want ...string) {
+	t.Helper()
+	if !m.IsEditing() || m.input.Value() != text {
+		t.Fatalf("%s: want the field open with %q:\n%s", when, text, m.View())
+	}
+	for _, w := range want {
+		if !strings.Contains(m.View(), w) {
+			t.Fatalf("%s: %q is not on screen:\n%s", when, w, m.View())
+		}
+	}
+}
+
+func TestFailedAddKeepsTheText(t *testing.T) {
+	for _, failure := range []string{"500", "request", "reply"} {
+		s, c := newClient(t)
+		m := typed(reload(New(c)), "a", "read")
+		if failure == "500" {
+			s.fail(false, true)
+		} else {
+			s.set(failure)
+		}
+		m = enter(m)
+		open(t, m, failure, "read", "⚠ Failed to add: ")
+		s.fail(false, false)
+		m = enter(m)
+		if m.IsEditing() || s.texts() != "read" || strings.Join(shown(m), ",") != "read" || strings.Contains(m.View(), "⚠") {
+			t.Errorf("%s, then enter again: server %q\n%s", failure, s.texts(), m.View())
+		}
+	}
+}
+
+// The reply was lost, and the look whether the todo arrived fails too.
+func TestAddPostsNothingWhenItCannotLook(t *testing.T) {
+	s, c := newClient(t)
+	m := typed(reload(New(c)), "a", "read")
+	s.set("reply")
+	m = enter(m)
+	s.fail(true, false)
+	m = enter(m)
+	open(t, m, "look fails", "read", "⚠ Failed to add: ")
+	if s.posts != 1 {
+		t.Errorf("%d posts", s.posts)
+	}
+	s.fail(false, false)
+	m = enter(m)
+	if m.IsEditing() || s.posts != 1 || s.texts() != "read" {
+		t.Errorf("after the server is back: %d posts, %q\n%s", s.posts, s.texts(), m.View())
+	}
+}
+
+func TestSecondEnterWhileSaving(t *testing.T) {
+	s, c := newClient(t)
+	m := typed(reload(New(c)), "a", "read")
+	m, cmd := press(m, "enter")
+	open(t, m, "while saving", "read", "saving…")
+	m, second := press(m, "enter")
+	m, _ = press(m, "x")
+	open(t, m, "keys while saving", "read")
+	if second != nil {
+		t.Error("a second enter sent something")
+	}
+	m = finish(m, cmd)
+	if m.IsEditing() || s.posts != 1 {
+		t.Errorf("%d posts\n%s", s.posts, m.View())
+	}
+}
+
+// Two equal todos on purpose stay possible, and a todo that was there before
+// the first try is not taken for it.
+func TestSameTextTwice(t *testing.T) {
+	s, c := newClient(t)
+	m := enter(typed(reload(New(c)), "a", "read"))
+	m = typed(m, "a", "read")
+	s.set("request")
+	m = enter(m)
+	open(t, m, "lost before it was stored", "read")
+	m = enter(m)
+	if s.texts() != "read,read" {
+		t.Errorf("after the retry the server has %q", s.texts())
+	}
+	m = enter(typed(m, "a", "read"))
+	if s.texts() != "read,read,read" {
+		t.Errorf("a third on purpose: %q", s.texts())
+	}
+}
+
+// A changed text is a new todo.
+func TestChangedTextIsANewTodo(t *testing.T) {
+	s, c := newClient(t)
+	m := typed(reload(New(c)), "a", "read")
+	s.set("reply")
+	m = enter(m)
+	m, _ = press(m, "s")
+	m = enter(m)
+	if s.texts() != "read,reads" {
+		t.Errorf("the server has %q", s.texts())
+	}
+}
+
+func TestEscWhileSaving(t *testing.T) {
+	s, c := newClient(t)
+	m := typed(reload(New(c)), "a", "read")
+	m, cmd := press(m, "enter")
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.IsEditing() {
+		t.Fatalf("esc left the field open:\n%s", m.View())
+	}
+	// A new field while the first add is still under way: it is not closed by
+	// the first one's answer, and does not post beside it.
+	m = typed(m, "a", "read")
+	m, second := press(m, "enter")
+	if second != nil {
+		t.Error("an add was sent beside the one under way")
+	}
+	m = finish(m, cmd)
+	open(t, m, "the earlier add answered", "read")
+	if s.texts() != "read" || strings.Join(shown(m), ",") != "read" {
+		t.Errorf("server %q\n%s", s.texts(), m.View())
+	}
+
+	// After esc a failure is a line under the list.
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = typed(m, "a", "run")
+	m, cmd = press(m, "enter")
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	s.fail(false, true)
+	m = finish(m, cmd)
+	if m.IsEditing() || !strings.Contains(m.View(), "⚠ Failed to add: ") {
+		t.Errorf("failure after esc:\n%s", m.View())
+	}
+}
+
+func TestFailedEditKeepsTheText(t *testing.T) {
+	s, c := newClient(t)
+	s.add(0, "read", 1)
+	m := typed(reload(New(c)), "e", " more")
+	s.fail(false, true)
+	m = enter(m)
+	open(t, m, "failed edit", "read more", "⚠ Failed to edit: boom")
+	s.fail(false, false)
+	m = enter(m)
+	if m.IsEditing() || s.texts() != "read more" || strings.Contains(m.View(), "⚠") {
+		t.Errorf("after the retry: %q\n%s", s.texts(), m.View())
+	}
+}
+
+func TestReloadLeavesTheFieldAlone(t *testing.T) {
+	s, c := newClient(t)
+	s.add(0, "first", 1)
+	m := typed(reload(New(c)), "a", "read")
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	s.fail(false, true)
+	m = enter(m)
+	s.add(0, "from the phone", 2)
+	m = reload(m)
+	open(t, m, "reload", "read", "⚠ Failed to add: ", "from the phone")
+	if m.input.Position() != 3 {
+		t.Errorf("the cursor moved to %d", m.input.Position())
+	}
+}
+
+// Over many adds with requests and replies lost, each repeated until it is
+// confirmed: every one is there exactly once.
+func TestAddsOverABadConnection(t *testing.T) {
+	seed := time.Now().UnixNano()
+	if v, err := strconv.ParseInt(os.Getenv("TPOM_SEED"), 10, 64); err == nil {
+		seed = v
+	}
+	t.Logf("TPOM_SEED=%d", seed)
+	rng := rand.New(rand.NewSource(seed))
+	s, c := newClient(t)
+	m := reload(New(c))
+	var want []string
+	for i := 0; i < 300; i++ {
+		// Few texts, so that equal ones meet.
+		text := []string{"read", "run", "write"}[rng.Intn(3)]
+		want = append(want, text)
+		m = typed(m, "a", text)
+		for try := 0; m.IsEditing(); try++ {
+			if try < 20 {
+				switch rng.Intn(6) {
+				case 0:
+					s.set("request")
+				case 1:
+					s.set("reply")
+				case 2:
+					s.fail(true, false)
+				case 3:
+					s.fail(false, true)
+				}
+			}
+			m = enter(m)
+			s.set("")
+			s.fail(false, false)
+			if try > 20 {
+				t.Fatalf("seed %d, add %d never confirmed:\n%s", seed, i, m.View())
+			}
+		}
+		if got := s.texts(); got != strings.Join(want, ",") {
+			t.Fatalf("seed %d, add %d: server has\n%s\nwant\n%s", seed, i, got, strings.Join(want, ","))
 		}
 	}
 }

@@ -30,6 +30,54 @@ type todosLoadedMsg struct {
 	at      time.Time
 }
 
+// savedMsg is how an add or an edit ended.
+type savedMsg struct {
+	op     int       // its number (see Model.busy)
+	day    time.Time // the day on screen when it was asked for
+	add    bool
+	failed string   // "" when the server confirmed it
+	tried  *attempt // for the next try of a failed add
+}
+
+// attempt is what a failed add leaves behind. A lost reply looks like a
+// failure, so a todo with this text that was not on the day's list before the
+// first try means that try worked.
+type attempt struct {
+	text string
+	day  time.Time
+	had  map[int]bool // the ids on the day's list before the first try
+}
+
+// add stores text, unless an earlier try (tried, nil when there was none)
+// already did. When it fails it returns what the next try needs.
+func add(c *api.Client, text string, tried *attempt) (*attempt, error) {
+	if tried != nil {
+		todos, err := c.ListTodos(tried.day)
+		if err != nil {
+			return tried, err
+		}
+		for _, t := range todos {
+			if t.Text == text && !tried.had[t.ID] {
+				return nil, nil
+			}
+		}
+	}
+	if today := api.EffectiveDate(time.Now().Local()); tried == nil || !tried.day.Equal(today) {
+		todos, err := c.ListTodos(today)
+		if err != nil {
+			return tried, err
+		}
+		tried = &attempt{text: text, day: today, had: map[int]bool{}}
+		for _, t := range todos {
+			tried.had[t.ID] = true
+		}
+	}
+	if _, err := c.AddTodo(text); err != nil {
+		return tried, err
+	}
+	return nil, nil
+}
+
 // Model is the Bubble Tea sub-model for the todo view.
 type Model struct {
 	client      *api.Client
@@ -46,6 +94,11 @@ type Model struct {
 	width       int
 	height      int
 	lastErr     string
+	// busy is the number of the add or edit the open field waits for, 0 when
+	// none. ops counts them.
+	busy, ops int
+	adding    bool     // an add is under way, also after esc closed its field
+	tried     *attempt // set after a failed add
 }
 
 // New creates a new todo Model. It asks the server nothing: the todos are
@@ -118,7 +171,10 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		m.lastErr, m.problem = "", ""
+		m.problem = ""
+		if !m.IsEditing() {
+			m.lastErr = "" // beside the open field it says why nothing was saved
+		}
 		if msg.at.After(m.readAt) {
 			m.readAt = msg.at
 		}
@@ -135,6 +191,29 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		m.todos, m.loaded = msg.todos, true
 		m.cursor = min(m.cursor, max(0, len(m.todos)-1))
 		return m, nil
+
+	case savedMsg:
+		if msg.add {
+			m.adding = false
+			if msg.failed == "" || msg.tried != nil {
+				m.tried = msg.tried
+			}
+		}
+		waiting := msg.op == m.busy
+		if waiting {
+			m.busy = 0
+		}
+		if msg.failed != "" {
+			// The field, if it still waits, stays open with its text.
+			if msg.day.Equal(m.viewingDate) {
+				m.lastErr = msg.failed
+			}
+			return m, nil
+		}
+		if waiting {
+			m = m.closeInput()
+		}
+		return m, m.loadTodos
 
 	case common.TodoRefreshMsg:
 		return m, m.loadTodos
@@ -243,46 +322,60 @@ func (m Model) updateNormal(msg tea.KeyMsg) (Model, tea.Cmd) {
 }
 
 func (m Model) updateInput(msg tea.KeyMsg, isEdit bool) (Model, tea.Cmd) {
-	switch msg.String() {
-	case "enter":
-		text := strings.TrimSpace(m.input.Value())
-		if text == "" {
-			// No-op; stay in input mode.
-			return m, nil
-		}
-		day := m.viewingDate
-		if isEdit {
-			id := m.editID
-			m.mode = modeNormal
-			m.input.Reset()
-			m.input.Blur()
-			return m, func() tea.Msg {
-				if err := m.client.EditTodo(id, text); err != nil {
-					return todosLoadedMsg{day: day, err: "Failed to edit"}
-				}
-				return m.loadTodos()
-			}
-		}
-		m.mode = modeNormal
-		m.input.Reset()
-		m.input.Blur()
-		return m, func() tea.Msg {
-			if _, err := m.client.AddTodo(text); err != nil {
-				return todosLoadedMsg{day: day, err: "Failed to add"}
-			}
-			return m.loadTodos()
-		}
-
-	case "esc":
-		m.mode = modeNormal
-		m.input.Reset()
-		m.input.Blur()
+	if msg.String() == "esc" {
+		return m.closeInput(), nil // a save under way goes on
+	}
+	if m.busy != 0 {
 		return m, nil
 	}
+	if msg.String() != "enter" {
+		var cmd tea.Cmd
+		m.input, cmd = m.input.Update(msg)
+		return m, cmd
+	}
 
-	var cmd tea.Cmd
-	m.input, cmd = m.input.Update(msg)
-	return m, cmd
+	text := strings.TrimSpace(m.input.Value())
+	if text == "" {
+		// No-op; stay in input mode.
+		return m, nil
+	}
+	if !isEdit && m.adding {
+		// Beside the add under way, the same text could be stored twice.
+		m.lastErr = "Still saving the one before. Press enter again in a moment."
+		return m, nil
+	}
+	m.ops++
+	m.busy, m.lastErr = m.ops, ""
+	saved := savedMsg{op: m.ops, day: m.viewingDate, add: !isEdit}
+	client, id, tried := m.client, m.editID, m.tried
+	if isEdit {
+		return m, func() tea.Msg {
+			if err := client.EditTodo(id, text); err != nil {
+				saved.failed = "Failed to edit: " + api.Reason(err)
+			}
+			return saved
+		}
+	}
+	m.adding = true
+	if tried != nil && tried.text != text {
+		tried = nil // a changed text is a new todo
+	}
+	return m, func() tea.Msg {
+		var err error
+		if saved.tried, err = add(client, text, tried); err != nil {
+			saved.failed = "Failed to add: " + api.Reason(err)
+		}
+		return saved
+	}
+}
+
+// closeInput leaves add or edit mode.
+func (m Model) closeInput() Model {
+	m.mode = modeNormal
+	m.busy, m.lastErr = 0, ""
+	m.input.Reset()
+	m.input.Blur()
+	return m
 }
 
 func (m Model) updateConfirmDelete(msg tea.KeyMsg) (Model, tea.Cmd) {
@@ -380,7 +473,9 @@ func (m Model) View() string {
 
 	// Help line.
 	b.WriteString("\n")
-	if m.mode == modeAdd || m.mode == modeEdit {
+	if m.busy != 0 {
+		b.WriteString("  " + common.MutedStyle.Render("saving…") + "  " + helpEntry("esc", "close"))
+	} else if m.mode == modeAdd || m.mode == modeEdit {
 		b.WriteString("  " + helpEntry("enter", "save") + "  " + helpEntry("esc", "cancel"))
 	} else if m.mode == modeConfirmDelete {
 		// help already rendered above
