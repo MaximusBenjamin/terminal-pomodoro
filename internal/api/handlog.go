@@ -145,7 +145,7 @@ func (c *Client) noteSpans() []Span {
 // never after now.
 func placeWindow(end, now time.Time) (from, until time.Time) {
 	day := EffectiveDate(end)
-	from = time.Date(day.Year(), day.Month(), day.Day(), 4, 0, 0, 0, day.Location())
+	from = time.Date(day.Year(), day.Month(), day.Day(), 4, 0, 0, 0, end.Location())
 	until = from.AddDate(0, 0, 1)
 	if until.After(now) {
 		until = now

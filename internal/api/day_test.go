@@ -8,9 +8,10 @@ import (
 )
 
 // A day begins when the clock shows 4:00, also on the nights the clock changes,
-// as in the database: every minute of 2026.
+// as in the database: every minute of 2026. In Havana and Santiago the clocks
+// jump over midnight.
 func TestStudyDayFollowsTheClock(t *testing.T) {
-	for _, name := range []string{"Europe/Amsterdam", "America/New_York", "Australia/Lord_Howe", "Asia/Kolkata"} {
+	for _, name := range []string{"Europe/Amsterdam", "America/New_York", "Australia/Lord_Howe", "Asia/Kolkata", "America/Havana", "America/Santiago"} {
 		zone, err := time.LoadLocation(name)
 		if err != nil {
 			t.Fatal(err)
