@@ -6,6 +6,9 @@ import (
 	"time"
 )
 
+// PrivacyURL is the page that says what is stored and who can see it.
+const PrivacyURL = "https://tpom.maxbakker.com/privacy"
+
 // HabitSelectedMsg is sent when the user selects a habit.
 type HabitSelectedMsg struct {
 	ID    int

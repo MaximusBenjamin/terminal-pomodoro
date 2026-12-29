@@ -143,3 +143,76 @@ func TestZoneFromPath(t *testing.T) {
 		}
 	}
 }
+
+// The last question: the public board. Enter means no for a new account.
+func TestSetupAsksAboutThePublicBoardLast(t *testing.T) {
+	const question = "Show me on the public board?"
+	for _, c := range []struct {
+		answers string
+		want    bool
+		asked   int
+	}{
+		{"\n", false, 1},
+		{"y\n", true, 1},
+		{"YES\n", true, 1},
+		{"n\n", false, 1},
+		{"no\n", false, 1},
+		{"maybe\ny\n", true, 2},
+		{"maybe", false, 2}, // the input ends
+		{"", false, 1},      // four piped answers, as older instructions give
+	} {
+		f := &fake{profile: api.Profile{Timezone: "Europe/Amsterdam", DailyGoalMinutes: 240}}
+		var out bytes.Buffer
+		if err := Run(f, strings.NewReader("Sofie\nmaths\n3\nUTC\n"+c.answers), &out); err != nil {
+			t.Fatalf("%q: %v", c.answers, err)
+		}
+		if f.saved["listed"] != c.want || f.saved["setup_done"] != true {
+			t.Errorf("%q: saved %v, want listed %v", c.answers, f.saved, c.want)
+		}
+		text := out.String()
+		if strings.Count(text, question) != c.asked || strings.Index(text, question) < strings.Index(text, "Time zone") {
+			t.Errorf("%q: asked wrongly:\n%s", c.answers, text)
+		}
+	}
+}
+
+// For an account that is set up, the default is what it has now, and enter or
+// the end of the input leaves it as it is.
+func TestSetupKeepsAnExistingAccountsBoardChoice(t *testing.T) {
+	name := "Max"
+	for _, listed := range []bool{true, false} {
+		for _, c := range []struct {
+			answer string
+			want   interface{} // nil: not written
+		}{{"", nil}, {"\n", nil}, {"y\n", true}, {"n\n", false}} {
+			f := &fake{
+				profile: api.Profile{DisplayName: &name, Timezone: "UTC", DailyGoalMinutes: 240, SetupDone: true, Listed: listed},
+				habits:  []common.Habit{{ID: 1, Name: "maths"}},
+			}
+			var out bytes.Buffer
+			if err := Run(f, strings.NewReader("\n\nUTC\n"+c.answer), &out); err != nil {
+				t.Fatalf("listed %v, %q: %v", listed, c.answer, err)
+			}
+			if got := f.saved["listed"]; got != c.want {
+				t.Errorf("listed %v, %q: wrote %v, want %v", listed, c.answer, got, c.want)
+			}
+			def := "[no]: "
+			if listed {
+				def = "[yes]: "
+			}
+			if !strings.Contains(out.String(), def) {
+				t.Errorf("listed %v: default %q not shown:\n%s", listed, def, out.String())
+			}
+		}
+	}
+}
+
+// Input that ends before the new question is still an error that saves nothing.
+func TestSetupInputEndingEarlierSavesNothing(t *testing.T) {
+	for _, in := range []string{"", "Sofie\n", "Sofie\nmaths\n", "Sofie\nmaths\n3\n"} {
+		f := &fake{profile: api.Profile{Timezone: "Europe/Amsterdam", DailyGoalMinutes: 240}}
+		if err := Run(f, strings.NewReader(in), &bytes.Buffer{}); err == nil || f.saved != nil || f.added != nil {
+			t.Errorf("%q: %v, saved %v added %v", in, err, f.saved, f.added)
+		}
+	}
+}

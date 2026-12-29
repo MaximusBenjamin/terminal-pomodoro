@@ -26,12 +26,12 @@ type ProfileLoadedMsg struct {
 
 // setting is one value that is saved on its own.
 type setting struct {
-	name    string // "leeway", "minimum" or "counts"
+	name    string // "leeway", "minimum", "listed" or "counts"
 	subject int    // the subject's id, for "counts"
 }
 
 // savedMsg is the server's answer to the writing of a setting. A check mark
-// is 1 or 0.
+// and the public board are 1 or 0.
 type savedMsg struct {
 	setting
 	value int
@@ -54,6 +54,7 @@ type Model struct {
 	// key press never overwrites the stored value with the zero default.
 	streakMin int
 	profileOK bool
+	listed    bool // on the public board; read with the profile
 	width     int
 	height    int
 	notice    string
@@ -68,7 +69,8 @@ type Model struct {
 	// saving holds the settings with a write under way, and for each the
 	// value the server last confirmed.
 	saving map[setting]int
-	// stored is when the server last took a write of each setting.
+	// stored is when the server last took a write of each setting: a read
+	// begun before that is not used.
 	stored map[setting]time.Time
 }
 
@@ -102,15 +104,16 @@ func (m Model) Init() tea.Cmd {
 		}
 		return LeewayLoadedMsg{Leeway: leeway, Asked: asked}
 	}
-	loadProfile := func() tea.Msg {
-		asked := time.Now()
-		p, err := m.client.GetProfile()
-		if err != nil {
-			return nil
-		}
-		return ProfileLoadedMsg{Profile: p, Asked: asked}
+	return tea.Batch(loadLeeway, m.loadProfile)
+}
+
+func (m Model) loadProfile() tea.Msg {
+	asked := time.Now()
+	p, err := m.client.GetProfile()
+	if err != nil {
+		return nil
 	}
-	return tea.Batch(loadLeeway, loadProfile)
+	return ProfileLoadedMsg{Profile: p, Asked: asked}
 }
 
 // Update handles key messages.
@@ -130,6 +133,11 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	case ProfileLoadedMsg:
 		m.profile = msg.Profile
 		m.read(setting{name: "minimum"}, msg.Profile.StreakMinMinutes, msg.Asked)
+		was := m.listed
+		m.read(setting{name: "listed"}, number(msg.Profile.Listed), msg.Asked)
+		if m.listed != was {
+			m.lastErr = "" // "Not saved" was wrong: only the reply was lost
+		}
 		m.profileOK = true
 
 	case common.HabitsLoadedMsg:
@@ -194,6 +202,10 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			}
 		case "p":
 			return m, func() tea.Msg { return common.EditProfileRequestMsg{} }
+		case "v":
+			if m.profileOK && !m.client.Offline() {
+				return m, m.change(setting{name: "listed"}, number(!m.listed))
+			}
 		case "+", "=":
 			if m.settings.LeewayDaysPerWeek < 7 {
 				return m, m.change(setting{name: "leeway"}, m.settings.LeewayDaysPerWeek+1)
@@ -247,6 +259,8 @@ func (m Model) value(k setting) int {
 		return m.settings.LeewayDaysPerWeek
 	case "minimum":
 		return m.streakMin
+	case "listed":
+		return number(m.listed)
 	}
 	for _, h := range m.habits {
 		if h.ID == k.subject {
@@ -262,6 +276,8 @@ func (m *Model) set(k setting, v int) {
 		m.settings.LeewayDaysPerWeek = v
 	case "minimum":
 		m.streakMin = v
+	case "listed":
+		m.listed = v == 1
 	default:
 		for i := range m.habits {
 			if m.habits[i].ID == k.subject {
@@ -308,6 +324,8 @@ func (m Model) write(k setting, v int) tea.Cmd {
 			err = c.SetLeeway(v)
 		case "minimum":
 			err = c.SaveProfile(map[string]interface{}{"streak_min_minutes": v})
+		case "listed":
+			err = c.SaveProfile(map[string]interface{}{"listed": v == 1})
 		default:
 			err = c.SetHabitCountsForStreak(k.subject, v == 1)
 		}
@@ -324,6 +342,12 @@ func (m Model) saved(msg savedMsg) (Model, tea.Cmd) {
 		m.set(k, m.saving[k])
 		delete(m.saving, k)
 		m.lastErr = "Not saved: " + api.Reason(msg.err)
+		if k.name == "listed" {
+			// The server may have it after all, the reply lost: ask, so
+			// that nobody reads "hidden" while they are not.
+			m.stored[k] = time.Now()
+			return m, m.loadProfile
+		}
 		return m, nil
 	}
 	m.stored[k] = time.Now()
@@ -337,8 +361,10 @@ func (m Model) saved(msg savedMsg) (Model, tea.Cmd) {
 		return m, m.write(k, shown)
 	}
 	delete(m.saving, k)
-	if k.name == "leeway" {
-		return m, nil // the app has given Stats the value already
+	if k.name == "leeway" || k.name == "listed" {
+		// The app has given Stats the leeway already; the board is read again
+		// when it is opened, and Stats does not depend on who sees you.
+		return m, nil
 	}
 	return m, func() tea.Msg { return common.StatsRefreshMsg{} }
 }
@@ -346,6 +372,13 @@ func (m Model) saved(msg savedMsg) (Model, tea.Cmd) {
 // Leeway returns the current leeway setting.
 func (m Model) Leeway() int {
 	return m.settings.LeewayDaysPerWeek
+}
+
+// Hidden reports that you are not on the public board: false until that has
+// been read, and while a change of it is under way.
+func (m Model) Hidden() bool {
+	_, busy := m.saving[setting{name: "listed"}]
+	return m.profileOK && !m.listed && !busy
 }
 
 // View renders the settings page. When the window is short, the
@@ -380,6 +413,8 @@ func (m Model) View() string {
 	if m.notice != "" {
 		add(0, common.WarningStyle.Render("  "+m.notice))
 	}
+	// The public board's line, and what it is when even that is too long.
+	boardAt, boardShort := -1, ""
 	goal := ""
 	if m.profileOK {
 		goal = strings.TrimSuffix(fmt.Sprintf("%.2f", float64(m.profile.DailyGoalMinutes)/60), "0")
@@ -396,6 +431,17 @@ func (m Model) View() string {
 			bits = append(bits, goal, m.profile.Timezone)
 		}
 		add(0, indent.Render(accent.Render("You  ")+strings.Join(bits, muted.Render(" · "))+"  "+helpEntry("p", "change")))
+		if m.profileOK {
+			yes, who := "no.", " Only you see your hours."
+			if m.listed {
+				yes, who = "yes.", " Anyone can see your name, hours, subjects and latest sessions."
+			}
+			line := func(text string) string {
+				return indent.Render(accent.Render("On the public board: ") + text + "  " + helpEntry("v", "change"))
+			}
+			boardAt, boardShort = len(top), line(yes)
+			add(0, line(yes+who))
+		}
 	}
 	add(0, indent.Render(accent.Render("Export my data  ")+muted.Render("everything, in files for Excel and others")+"  "+helpEntry("e", "export")))
 	switch {
@@ -465,6 +511,9 @@ func (m Model) View() string {
 	level := 2
 	for level > 0 && height(level)+need+lipgloss.Height(strings.Join(bottom, "\n")) > budget {
 		level--
+	}
+	if boardAt >= 0 && height(level)+need+lipgloss.Height(strings.Join(bottom, "\n")) > budget {
+		top[boardAt].text = boardShort
 	}
 	var lines []string
 	for _, it := range top {

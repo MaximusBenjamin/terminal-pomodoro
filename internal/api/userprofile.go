@@ -8,8 +8,9 @@ import (
 	"unicode"
 )
 
-// UserProfile is one person's profile (user_profile()): what everyone with
-// an account can see of them. Never their daily goal or streak settings.
+// UserProfile is one person's profile (user_profile()): what others can see of
+// them when they are on the public board. Never their daily goal or streak
+// settings.
 // Day keys ("2026-12-15") are effective days (4:00 start) in the person's
 // own time zone.
 type UserProfile struct {

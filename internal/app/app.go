@@ -83,8 +83,8 @@ type Model struct {
 	// updateLine says a newer tpom is out (shown under the tab, always).
 	updateLine string
 	// signIn is set when the app quit to show the sign-in screen; signOut
-	// when it quit to sign out; editProfile to change name, goal and time
-	// zone.
+	// when it quit to sign out; editProfile to change name, goal, time zone
+	// and the public board.
 	signIn      bool
 	signOut     bool
 	editProfile bool
@@ -95,8 +95,7 @@ type Model struct {
 	saveOnQuit bool
 }
 
-// EditProfileRequested reports that the app quit to change name, goal and
-// time zone.
+// EditProfileRequested reports that the app quit to change what setup asked.
 func (m Model) EditProfileRequested() bool { return m.editProfile }
 
 // SessionToSave returns the sessions of a run in progress or not yet saved
@@ -497,12 +496,14 @@ func (m Model) updateActiveTab(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-// updateSettings hands Settings a message, and reloads the stats when the
-// leeway changed: by a key, or put back because it was not saved.
+// updateSettings hands Settings a message, tells the board whether you are on
+// it, and reloads the stats when the leeway changed: by a key, or put back
+// because it was not saved.
 func (m *Model) updateSettings(msg tea.Msg) tea.Cmd {
 	prevLeeway := m.settings.Leeway()
 	var cmd tea.Cmd
 	m.settings, cmd = m.settings.Update(msg)
+	m.board.SetHidden(m.settings.Hidden())
 	if m.settings.Leeway() != prevLeeway {
 		m.stats.SetLeeway(m.settings.Leeway())
 		var statsCmd tea.Cmd

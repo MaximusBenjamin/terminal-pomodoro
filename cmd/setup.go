@@ -11,7 +11,7 @@ import (
 
 var setupCmd = &cobra.Command{
 	Use:   "setup",
-	Short: "Set your name, subjects, daily goal and time zone",
+	Short: "Set your name, subjects, daily goal, time zone and public board",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		c, err := loggedInClient()
 		if err != nil {

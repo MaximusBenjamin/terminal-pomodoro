@@ -1,6 +1,7 @@
 // Package welcome is tpom's first screen when nobody is signed in: sign in,
 // create an account or use tpom offline, then the setup questions (name,
-// subjects, daily goal, time zone), all inside the full-screen app.
+// subjects, daily goal, time zone, public board), all inside the full-screen
+// app.
 package welcome
 
 import (
@@ -73,6 +74,7 @@ const (
 	askSubjects
 	askGoal
 	askTimezone
+	askListed
 )
 
 // Model is the welcome screen.
@@ -132,9 +134,9 @@ func NewSetup(d Deps, c Client) Model {
 // SetNotice shows a message on the first screen, such as "Signed out".
 func (m *Model) SetNotice(text string) { m.greeting = text }
 
-// NewEdit returns the questions again (name, daily goal, time zone; the
-// goal alone offline), with the current answers as defaults, to change them
-// from Settings. Esc on the first one changes nothing.
+// NewEdit returns the questions again (name, daily goal, time zone, public
+// board; the goal alone offline), with the current answers as defaults, to
+// change them from Settings. Esc on the first one changes nothing.
 func NewEdit(d Deps, c Client) Model {
 	m := NewSetup(d, c)
 	m.editing = true
@@ -483,7 +485,7 @@ func (m Model) startSetup(offline bool) (tea.Model, tea.Cmd) {
 	}
 	m.questions = append(m.questions, askGoal)
 	if !offline {
-		m.questions = append(m.questions, askTimezone)
+		m.questions = append(m.questions, askTimezone, askListed)
 	}
 	if m.editing {
 		// Only what Settings cannot change itself; subjects are in Habits.
@@ -535,6 +537,16 @@ func (m *Model) ask() tea.Cmd {
 		m.def = m.answers.Timezone
 		in.Placeholder = "Europe/Amsterdam"
 		in.CharLimit = 60
+	case askListed:
+		on := m.profile.SetupDone && m.profile.Listed
+		if m.answers.Listed != nil {
+			on = *m.answers.Listed
+		}
+		m.def = "no"
+		if on {
+			m.def = "yes"
+		}
+		in.CharLimit = 5
 	}
 	if m.def != "" {
 		in.Placeholder = m.def
@@ -617,6 +629,17 @@ func (m Model) answer() (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.answers.Timezone = v
+	case askListed:
+		on, ok := setup.ParseYesNo(v)
+		if !ok {
+			m.err = "Type y or n."
+			return m, nil
+		}
+		// Enter on a set up account writes nothing: it may have been changed
+		// on another computer meanwhile.
+		if strings.TrimSpace(m.input.Value()) != "" || !m.profile.SetupDone {
+			m.answers.Listed = &on
+		}
 	}
 	m.err = ""
 	keep := m.keepAnswer()
@@ -772,14 +795,14 @@ func (m Model) viewChoose(w, compact int) string {
 	}
 	if compact < 2 {
 		if m.fromOffline {
-			b.WriteString(wrap("Sign in to be on the board with everyone else and use tpom on your phone too. What you studied offline on this computer moves to your account.", w, lipgloss.NewStyle()) + "\n\n")
+			b.WriteString(wrap("Sign in to use tpom on your phone too, and to join the public board if you like. What you studied offline on this computer moves to your account.", w, lipgloss.NewStyle()) + "\n\n")
 		} else {
-			b.WriteString(wrap("A focus timer for studying: it tracks your hours per subject, and ranks everyone who uses it on one board.", w, lipgloss.NewStyle()) + "\n\n")
+			b.WriteString(wrap("A focus timer for studying: it tracks your hours per subject. There is a public board you can join.", w, lipgloss.NewStyle()) + "\n\n")
 		}
 	}
 	options := []struct{ label, key, desc string }{
 		{"Sign in", "s", "I already have an account."},
-		{"Create an account", "c", "Free. Your hours on your phone too. Everyone with an account sees your profile: hours, subjects, sessions."},
+		{"Create an account", "c", "Free. Your hours on your phone too. You choose whether others can see them."},
 		{"Use offline", "o", "No account. Hours stay on this computer; sign in any time."},
 	}
 	if m.fromOffline {
@@ -827,6 +850,9 @@ func (m Model) viewCreds(w int) string {
 	if m.mode == register && m.err == "" {
 		b.WriteString("\n" + wrap("Choose a password of at least 6 characters.", w, muted) + "\n")
 	}
+	if m.mode == register {
+		b.WriteString("\n" + wrap("Privacy: "+common.PrivacyURL, w, muted) + "\n")
+	}
 	if m.err != "" {
 		b.WriteString("\n" + wrap(m.err, w, errStyle) + "\n")
 	}
@@ -858,13 +884,15 @@ func (m Model) viewSetup(w int) string {
 	var q, hint string
 	switch m.questions[m.q] {
 	case askName:
-		q, hint = "Your name", "As everyone with an account sees it on the board and on your profile (hours, subjects, sessions). 1 to 24 characters."
+		q, hint = "Your name", "Shown on the public board if you join it. 1 to 24 characters."
 	case askSubjects:
-		q, hint = "What do you study?", "Your subjects, separated by commas. You choose one when you start the timer. Your profile shows your hours per subject."
+		q, hint = "What do you study?", "Your subjects, separated by commas. You choose one when you start the timer. If you join the public board, others see your hours per subject."
 	case askGoal:
 		q, hint = "Daily goal, in hours", "How long you want to study each day, for example 3 or 2.5. Only you see it."
 	case askTimezone:
 		q, hint = "Time zone", "Your days start at 4:00 here, so a late night still counts for that day."
+	case askListed:
+		q, hint = setup.ListedQuestion+" (y/n)", strings.ReplaceAll(setup.ListedExplain, "\n", " ")
 	}
 	b.WriteString(lipgloss.NewStyle().Bold(true).Render(q) + "\n")
 	if m.def != "" {

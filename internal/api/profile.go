@@ -10,7 +10,8 @@ import (
 )
 
 // Profile is the person's user_settings row: what first-run setup asks for
-// and the streak rule. See migration 20261216000001_profile_settings.
+// and the streak rule. See migration 20261216000001_profile_settings. Listed
+// (20261230000000_listed_and_delete) puts them on the public board.
 type Profile struct {
 	DisplayName      *string `json:"display_name"`
 	Timezone         string  `json:"timezone"`
@@ -18,9 +19,10 @@ type Profile struct {
 	StreakMinMinutes int     `json:"streak_min_minutes"`
 	LeewayPerWeek    int     `json:"leeway_days_per_week"`
 	SetupDone        bool    `json:"setup_done"`
+	Listed           bool    `json:"listed"`
 }
 
-const profileColumns = "display_name,timezone,daily_goal_minutes,streak_min_minutes,leeway_days_per_week,setup_done"
+const profileColumns = "display_name,timezone,daily_goal_minutes,streak_min_minutes,leeway_days_per_week,setup_done,listed"
 
 // GetProfile reads the signed-in user's settings row.
 func (c *Client) GetProfile() (Profile, error) {

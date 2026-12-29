@@ -1,10 +1,11 @@
-// Package setup is tpom's setup questions: name, subjects, daily goal and
-// time zone. Run asks them as plain prompts (tpom setup); the app asks the
-// same in its own screens (package welcome).
+// Package setup is tpom's setup questions: name, subjects, daily goal, time
+// zone and the public board. Run asks them as plain prompts (tpom setup); the
+// app asks the same in its own screens (package welcome).
 package setup
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -25,6 +26,14 @@ type Client interface {
 	ListHabits() ([]common.Habit, error)
 	AddHabit(name, color string) (int, error)
 }
+
+// The question about the public board, asked last.
+const (
+	ListedQuestion = "Show me on the public board?"
+	ListedExplain  = "Anyone on the internet, also without an account,\n" +
+		"can then see your name, hours, subjects and latest sessions.\n" +
+		"You can change this in Settings."
+)
 
 // Needed reports whether first-run setup should run. A read error (offline,
 // or the database not migrated yet) means no: never block the timer on it.
@@ -71,7 +80,7 @@ func Run(c Client, in io.Reader, out io.Writer) error {
 		name = *p.DisplayName
 	}
 	for {
-		v, err := ask("Your name, as friends will see it", name)
+		v, err := ask("Your name (shown on the public board if you join it)", name)
 		if err != nil {
 			return err
 		}
@@ -139,20 +148,49 @@ func Run(c Client, in io.Reader, out io.Writer) error {
 		fmt.Fprintln(out, "  Use a name like Europe/Amsterdam or America/New_York.")
 	}
 
-	if err := Save(c, Answers{Name: name, Subjects: subjects, GoalMinutes: goal, Timezone: tz}); err != nil {
+	// The public board. Enter keeps what a set up account has, and means no for
+	// a new one; so does the end of the input, as instructions that pipe only
+	// the answers above have it.
+	def := "no"
+	if p.SetupDone && p.Listed {
+		def = "yes"
+	}
+	var listed *bool
+	for {
+		v, err := ask(fmt.Sprintf("%s %s (y/n) [%s]", ListedQuestion, ListedExplain, def), "")
+		if errors.Is(err, io.EOF) {
+			fmt.Fprintln(out)
+		} else if err != nil {
+			return err
+		}
+		if v == "" {
+			if !p.SetupDone {
+				listed = new(bool)
+			}
+			break
+		}
+		if on, ok := ParseYesNo(v); ok {
+			listed = &on
+			break
+		}
+		fmt.Fprintln(out, "  Type y or n.")
+	}
+
+	if err := Save(c, Answers{Name: name, Subjects: subjects, GoalMinutes: goal, Timezone: tz, Listed: listed}); err != nil {
 		return err
 	}
 	fmt.Fprintln(out, "All set. Change these any time with: tpom setup")
 	return nil
 }
 
-// Answers are what setup asks. Empty Name and Timezone are not saved (an
-// offline setup does not ask them).
+// Answers are what setup asks. Empty Name and Timezone and a nil Listed are
+// not saved (an offline setup does not ask them).
 type Answers struct {
 	Name        string
 	Subjects    []string
 	GoalMinutes int
 	Timezone    string
+	Listed      *bool // on the public board
 }
 
 // Save adds the subjects that are not there yet and saves the settings,
@@ -167,6 +205,9 @@ func Save(c Client, a Answers) error {
 	}
 	if a.Timezone != "" {
 		fields["timezone"] = a.Timezone
+	}
+	if a.Listed != nil {
+		fields["listed"] = *a.Listed
 	}
 	if err := c.SaveProfile(fields); err != nil {
 		return fmt.Errorf("saving your settings: %w", err)
@@ -238,6 +279,17 @@ func ParseGoalHours(s string) (int, bool) {
 	}
 	m := int(h*60 + 0.5)
 	return m, m >= 15 && m <= 960
+}
+
+// ParseYesNo reads y, yes, n or no.
+func ParseYesNo(s string) (yes, ok bool) {
+	switch strings.ToLower(s) {
+	case "y", "yes":
+		return true, true
+	case "n", "no":
+		return false, true
+	}
+	return false, false
 }
 
 // DetectTimezone returns this computer's IANA time zone name, or "" when it

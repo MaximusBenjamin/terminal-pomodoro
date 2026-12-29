@@ -47,7 +47,7 @@ func rpcError(err error) error {
 }
 
 // BoardMember is one row of the board (everyone_board()): what a user
-// shares with everyone signed in. Days and StreakDays hold hours per
+// shares on the public board. Days and StreakDays hold hours per
 // effective day ("2026-12-15"), for the last 400 days, in the member's own
 // time zone.
 type BoardMember struct {
@@ -69,8 +69,8 @@ type BoardMember struct {
 	LastSeen      *time.Time `json:"last_seen"`
 }
 
-// Board reads everyone's board (everyone_board()): every user who finished
-// setup, and the caller.
+// Board reads the board (everyone_board()): everyone on the public board, and
+// the caller.
 func (c *Client) Board() ([]BoardMember, error) {
 	data, err := c.rpc("everyone_board", map[string]interface{}{})
 	if err != nil {
@@ -89,7 +89,7 @@ var ErrNoBoardPage = errors.New("the server has no board_page")
 
 // BoardPage is one leaderboard as the server ranked it (board_page()).
 type BoardPage struct {
-	Listed        int `json:"listed"`          // everyone, with hours in the period or without
+	Listed        int `json:"listed"`          // all on it, with hours in the period or without
 	People        int `json:"people"`          // ranked: with hours in the period
 	ToNextMinutes int `json:"to_next_minutes"` // to the next rank up; 0 when first or unranked
 	AheadPercent  int `json:"ahead_percent"`   // 0 when the server gives none

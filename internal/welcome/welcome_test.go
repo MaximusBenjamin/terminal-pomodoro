@@ -195,7 +195,7 @@ func TestNewAccountAnswersTheSetupQuestions(t *testing.T) {
 	m = keys(m, "enter")
 	m = keys(m, "ctrl+u")
 	m = typeText(m, "2,5")
-	m = keys(m, "enter", "enter") // goal; keep the detected time zone
+	m = keys(m, "enter", "enter", "enter") // goal; keep the detected time zone and no
 	if m.outcome != Ready {
 		t.Fatalf("not done:\n%s", m.View())
 	}
@@ -319,7 +319,7 @@ func TestB10WelcomeGivesTwelveSubjectsTwelveColours(t *testing.T) {
 	m = typeText(m, "s1,s2,s3,s4,s5,s6,s7,s8")
 	m = keys(m, "enter", "esc", "ctrl+u")
 	m = typeText(m, "s1,s2,s3,s4,s5,s6,s7,s8,s9,s10,s11,s12")
-	m = keys(m, "enter", "enter", "enter")
+	m = keys(m, "enter", "enter", "enter", "enter")
 	if m.outcome != Ready {
 		t.Fatalf("not done:\n%s", m.View())
 	}
@@ -375,7 +375,7 @@ func TestB11WelcomeKeepsAskingAboutALongName(t *testing.T) {
 					m = typeText(m, "maths, "+forty)
 					m = keys(m, "enter", "enter") // subjects, goal
 					if mode == "signed in" {
-						m = keys(m, "enter") // time zone
+						m = keys(m, "enter", "enter") // time zone, public board
 					}
 					if m.outcome != Ready {
 						t.Fatalf("40 characters refused:\n%s", m.View())
@@ -421,7 +421,7 @@ func TestSubjectsAreNotLostWhenSavingFails(t *testing.T) {
 			if !strings.Contains(m.View(), "not saved yet") {
 				t.Errorf("nothing said about the subjects:\n%s", m.View())
 			}
-			m = keys(m, "enter") // goal
+			m = keys(m, "enter", "enter") // goal, time zone
 			for range test.ends - 1 {
 				m = keys(m, "enter")
 				if m.outcome == Ready || f.saved["setup_done"] != nil || !strings.Contains(m.View(), down.Error()) {
@@ -436,5 +436,108 @@ func TestSubjectsAreNotLostWhenSavingFails(t *testing.T) {
 				t.Errorf("subjects %s in colours %v", got, f.colours)
 			}
 		})
+	}
+}
+
+const boardQuestion = "Show me on the public board?"
+
+// toBoardQuestion registers a new account and keeps every answer up to the
+// question about the public board.
+func toBoardQuestion(w *world) Model {
+	m := toSubjects(w)
+	m = typeText(m, "maths")
+	return keys(m, "enter", "enter", "enter") // subjects, goal, time zone
+}
+
+func TestTheLastQuestionIsThePublicBoardAndEnterMeansNo(t *testing.T) {
+	for typed, want := range map[string]bool{"": false, "y": true, "yes": true, "n": false, "no": false} {
+		w := newWorld()
+		m := toBoardQuestion(w)
+		view := strings.Join(strings.Fields(m.View()), " ")
+		if m.outcome == Ready || !strings.Contains(view, boardQuestion) || !strings.Contains(view, "5 of 5") || !strings.Contains(view, "keeps no.") {
+			t.Fatalf("no question about the board:\n%s", m.View())
+		}
+		if typed != "" {
+			m = typeText(m, typed)
+		}
+		m = keys(m, "enter")
+		if m.outcome != Ready || w.account.saved["listed"] != want || w.account.saved["setup_done"] != true {
+			t.Errorf("%q: saved %v, want listed %v", typed, w.account.saved, want)
+		}
+	}
+}
+
+func TestTheBoardQuestionTakesOnlyYesOrNo(t *testing.T) {
+	w := newWorld()
+	m := typeText(toBoardQuestion(w), "maybe")
+	m = keys(m, "enter")
+	if m.outcome == Ready || !strings.Contains(m.View(), "Type y or n.") || w.account.saved["setup_done"] != nil {
+		t.Fatalf("maybe was taken:\n%s", m.View())
+	}
+	m = keys(m, "ctrl+u")
+	m = typeText(m, "y")
+	m = keys(m, "enter")
+	if m.outcome != Ready || w.account.saved["listed"] != true {
+		t.Errorf("saved %v", w.account.saved)
+	}
+}
+
+// Settings (p) on a set up account: the default is what it has now, and enter
+// leaves it alone.
+func TestEditKeepsTheBoardChoice(t *testing.T) {
+	name := "Max"
+	for _, listed := range []bool{true, false} {
+		for typed, want := range map[string]interface{}{"": nil, "y": true, "n": false} {
+			w := newWorld()
+			w.account.profile = api.Profile{DisplayName: &name, Timezone: "UTC", DailyGoalMinutes: 240, SetupDone: true, Listed: listed}
+			m := NewEdit(w.deps(), w.account)
+			m = run(m, m.Init()())
+			m = keys(m, "enter", "enter", "enter") // name, goal, time zone
+			def := "keeps no."
+			if listed {
+				def = "keeps yes."
+			}
+			if view := strings.Join(strings.Fields(m.View()), " "); !strings.Contains(view, boardQuestion) || !strings.Contains(view, def) {
+				t.Fatalf("listed %v: want %q:\n%s", listed, def, m.View())
+			}
+			if typed != "" {
+				m = typeText(m, typed)
+			}
+			m = keys(m, "enter")
+			if got := w.account.saved["listed"]; m.outcome != Ready || got != want {
+				t.Errorf("listed %v, %q: wrote %v, want %v", listed, typed, got, want)
+			}
+		}
+	}
+}
+
+// Every screen says who really sees what, and signing up shows where the
+// privacy page is.
+func TestTextsAboutWhoSeesYou(t *testing.T) {
+	flat := func(m Model) string {
+		return strings.Join(strings.Fields(strings.ReplaceAll(m.View(), "│", " ")), " ")
+	}
+	w := newWorld()
+	first := New(w.deps(), false)
+	for screen, c := range map[string]struct {
+		m    Model
+		want []string
+	}{
+		"first":        {first, []string{"There is a public board you can join.", "You choose whether others can see them."}},
+		"from offline": {New(w.deps(), true), []string{"to join the public board if you like.", "moves to your account."}},
+		"create":       {keys(first, "c"), []string{"Privacy: https://tpom.maxbakker.com/privacy"}},
+		"name":         {keys(typeText(keys(typeText(keys(typeText(keys(first, "c"), "new@tpom.test"), "enter"), "rightpass"), "enter"), "rightpass"), "enter"), []string{"Shown on the public board if you join it. 1 to 24 characters."}},
+		"subjects":     {toSubjects(newWorld()), []string{"If you join the public board, others see your hours per subject."}},
+		"question":     {toBoardQuestion(newWorld()), []string{"Anyone on the internet, also without an account, can then see your name, hours, subjects and latest sessions.", "You can change this in Settings."}},
+	} {
+		view := flat(c.m)
+		for _, s := range c.want {
+			if !strings.Contains(view, s) {
+				t.Errorf("%s: lacks %q:\n%s", screen, s, c.m.View())
+			}
+		}
+		if strings.Contains(view, "with an account sees") || strings.Contains(view, "ranks everyone") || strings.Contains(view, "with everyone else") {
+			t.Errorf("%s: old text:\n%s", screen, c.m.View())
+		}
 	}
 }

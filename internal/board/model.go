@@ -14,7 +14,7 @@ type Client interface {
 	// BoardPage is one leaderboard, ranked by the server (board_page());
 	// api.ErrNoBoardPage when it cannot yet.
 	BoardPage(period string) (api.BoardPage, error)
-	// Board is every user's row (everyone_board()), read then instead.
+	// Board is the rows of everyone_board(), read then instead.
 	Board() ([]api.BoardMember, error)
 	// UserProfile is one person's profile (user_profile()).
 	UserProfile(userID string) (api.UserProfile, error)
@@ -67,8 +67,8 @@ type cached struct {
 	loading bool
 }
 
-// Model is the Board tab: everyone using tpom, ranked; and, when one is
-// opened, a person's profile.
+// Model is the Board tab: the public board, ranked; and, when one is opened,
+// a person's profile.
 type Model struct {
 	client Client
 	width  int
@@ -81,6 +81,7 @@ type Model struct {
 	noticeAt time.Time // notices fade after noticeFor
 	period   Period    // the leaderboard in focus
 	offline  bool      // no account: the tab offers to sign in
+	hidden   bool      // you are not on the public board: your row says so
 
 	selected string // user id of the highlighted row; you, at first
 	hoverSeq int
@@ -121,6 +122,9 @@ func (m Model) IsTyping() bool { return false }
 
 // SetNotice shows a message on the board.
 func (m *Model) SetNotice(text string) { m.notice, m.noticeAt = text, m.now() }
+
+// SetHidden tells the board that nobody else sees your row.
+func (m *Model) SetHidden(hidden bool) { m.hidden = hidden }
 
 // SessionChanged forgets your own profile (a session was just saved or
 // dropped) and reloads the board, and your profile when it is open.

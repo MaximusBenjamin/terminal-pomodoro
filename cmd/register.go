@@ -6,6 +6,7 @@ import (
 	"syscall"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -55,6 +56,7 @@ var registerCmd = &cobra.Command{
 		}
 
 		fmt.Printf("Account created and logged in as %s\n", token.Email)
+		fmt.Println("You are not on the public board unless you choose it.\nPrivacy: " + common.PrivacyURL)
 		reportOfflineMove()
 		return nil
 	},

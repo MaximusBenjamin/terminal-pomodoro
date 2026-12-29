@@ -29,6 +29,7 @@ type server struct {
 	mu          sync.Mutex
 	leeway, min int
 	counts      map[int]bool
+	listed      bool // on the public board
 	mode        string
 }
 
@@ -40,7 +41,11 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprintf(w, `[{"id":1,"name":"Maths","counts_for_streak":%v},{"id":2,"name":"Art","counts_for_streak":%v}]`, s.counts[1], s.counts[2])
 			return
 		}
-		fmt.Fprintf(w, `{"display_name":"Ann","timezone":"UTC","daily_goal_minutes":240,"streak_min_minutes":%d,"leeway_days_per_week":%d,"setup_done":true}`, s.min, s.leeway)
+		listed := ""
+		if strings.Contains(r.URL.Query().Get("select"), "listed") { // only what is asked for
+			listed = fmt.Sprintf(`,"listed":%v`, s.listed)
+		}
+		fmt.Fprintf(w, `{"display_name":"Ann","timezone":"UTC","daily_goal_minutes":240,"streak_min_minutes":%d,"leeway_days_per_week":%d,"setup_done":true%s}`, s.min, s.leeway, listed)
 		return
 	}
 	if s.mode == "503" {
@@ -51,6 +56,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Leeway *int  `json:"leeway_days_per_week"`
 		Min    *int  `json:"streak_min_minutes"`
 		Counts *bool `json:"counts_for_streak"`
+		Listed *bool `json:"listed"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&row)
 	if row.Leeway != nil {
@@ -62,6 +68,9 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if row.Counts != nil {
 		id, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Query().Get("id"), "eq."))
 		s.counts[id] = *row.Counts
+	}
+	if row.Listed != nil {
+		s.listed = *row.Listed
 	}
 	if s.mode == "lost" {
 		panic(http.ErrAbortHandler)
@@ -133,6 +142,21 @@ var saved = []struct {
 		func(s *server) int { return s.min }, func(s *server) { s.min = 195 }},
 	{"check mark", " ", 2, func(m Model) int { return number(m.habits[0].CountsForStreak) },
 		func(s *server) int { return number(s.counts[1]) }, func(s *server) { s.counts[1] = false }},
+	{"public board", "v", 2, shownListed,
+		func(s *server) int { return number(s.listed) }, func(s *server) { s.listed = false }},
+}
+
+// shownListed is what the screen says of the public board: 1 yes, 0 no, -1
+// nothing.
+func shownListed(m Model) int {
+	view := ansi.Strip(m.View())
+	switch {
+	case strings.Contains(view, "On the public board: yes."):
+		return 1
+	case strings.Contains(view, "On the public board: no."):
+		return 0
+	}
+	return -1
 }
 
 func TestSettingsShowWhatIsSaved(t *testing.T) {
@@ -239,6 +263,9 @@ func TestSettingsOffline(t *testing.T) {
 	p, err := c.GetProfile()
 	habits, _ := c.ListHabits()
 	local, _ := Load()
+	if m, cmd := press(m, "v"); cmd != nil || strings.Contains(ansi.Strip(m.View()), "public board") {
+		t.Errorf("offline has a public board switch:\n%s", m.View())
+	}
 	if err != nil || p.LeewayPerWeek != 1 || p.StreakMinMinutes != 15 || habits[0].CountsForStreak || local.LeewayDaysPerWeek != 1 || m.lastErr != "" {
 		t.Errorf("stored %+v %+v %+v %v, message %q", p, habits, local, err, m.lastErr)
 	}
@@ -255,7 +282,7 @@ func TestSettingsGenerated(t *testing.T) {
 	t.Logf("TPOM_TEST_SEED=%d", seed)
 	rng := rand.New(rand.NewSource(seed))
 	m, s := signedInSettings(t)
-	keys := []string{"+", "-", "[", "]", " ", "j", "k"}
+	keys := []string{"+", "-", "[", "]", " ", "j", "k", "v", "v"}
 	rounds, _ := strconv.Atoi(os.Getenv("TPOM_TEST_ROUNDS"))
 	for round := range max(rounds, 200) {
 		var waiting []tea.Cmd // requests not yet made
@@ -274,6 +301,9 @@ func TestSettingsGenerated(t *testing.T) {
 			case n == 4 && !deliverOnly:
 				trace = append(trace, "reload")
 				m = reload(t, m)
+			case n == 9 && !deliverOnly: // a read whose answer comes later
+				trace = append(trace, "read")
+				answers = append(answers, asked(m)...)
 			case n < 8 && len(waiting) > 0:
 				i := rng.Intn(len(waiting))
 				mode := []string{"", "", "503", "lost"}[rng.Intn(4)]
@@ -298,6 +328,10 @@ func TestSettingsGenerated(t *testing.T) {
 		}
 		for len(waiting)+len(answers) > 0 {
 			step(true)
+		}
+		// The public board needs no reload, also after a lost reply.
+		if shownListed(m) != number(s.listed) {
+			t.Fatalf("seed %d round %d: screen says %d, server listed %v\n%s", seed, round, shownListed(m), s.listed, strings.Join(trace, "\n"))
 		}
 		if lost {
 			m = reload(t, m)
@@ -333,11 +367,11 @@ func answer(m Model, msgs []tea.Msg) Model {
 // the server's: not after a write that is then refused, nor after one that was
 // stored since the read began.
 func TestLateReadOfSettings(t *testing.T) {
-	for _, key := range []string{"+", "]", " "} {
+	for _, key := range []string{"+", "]", " ", "v"} {
 		for _, when := range []string{"another device's, write refused", "older than a write, next one refused", "older than a write"} {
 			m, s := signedInSettings(t)
 			if when == "another device's, write refused" {
-				s.leeway, s.min, s.counts[1] = 4, 90, false
+				s.leeway, s.min, s.counts[1], s.listed = 4, 90, false, true
 			}
 			late := asked(m)
 			m, cmd := press(m, key)
@@ -360,9 +394,53 @@ func TestLateReadOfSettings(t *testing.T) {
 				t.Fatal(err)
 			}
 			if m.Leeway() != s.leeway || file.LeewayDaysPerWeek != s.leeway || m.streakMin != s.min ||
-				m.habits[0].CountsForStreak != s.counts[1] {
+				m.habits[0].CountsForStreak != s.counts[1] || shownListed(m) != number(s.listed) {
 				t.Errorf("%q, %s: shows leeway %d (file %d), minimum %d, check %v; the server has %d, %d, %v", key, when,
 					m.Leeway(), file.LeewayDaysPerWeek, m.streakMin, m.habits[0].CountsForStreak, s.leeway, s.min, s.counts[1])
+			}
+		}
+	}
+}
+
+// The switch says nothing and does nothing until the settings are read.
+func TestPublicBoardNotYetRead(t *testing.T) {
+	m, s := signedInSettings(t)
+	m, _ = New(m.client).Update(tea.WindowSizeMsg{Width: 100, Height: 40})
+	m, cmd := press(m, "v")
+	if cmd != nil || shownListed(m) != -1 || s.listed {
+		t.Errorf("before the read: %v, server %v:\n%s", cmd != nil, s.listed, m.View())
+	}
+}
+
+// A reply that got lost: the settings are read again, so the screen does not go
+// on saying that you are hidden while anyone can see you.
+func TestPublicBoardLostReply(t *testing.T) {
+	m, s := signedInSettings(t)
+	s.set("lost")
+	m, cmd := press(m, "v")
+	m = drain(m, cmd)
+	if view := ansi.Strip(m.View()); !s.listed || shownListed(m) != 1 || strings.Contains(view, "Not saved") {
+		t.Errorf("server %v, screen %d:\n%s", s.listed, shownListed(m), view)
+	}
+}
+
+// In a 60 by 20 terminal the switch's explanation goes, not the key hints.
+func TestPublicBoardLineInASmallWindow(t *testing.T) {
+	m, s := signedInSettings(t)
+	for _, listed := range []bool{false, true} {
+		s.listed = listed
+		m = reload(t, m)
+		for _, c := range []struct {
+			height    int
+			explained bool
+		}{{14, false}, {24, true}} {
+			m, _ = m.Update(tea.WindowSizeMsg{Width: 52, Height: c.height})
+			view := ansi.Strip(m.View())
+			text := strings.Join(strings.Fields(view), " ")
+			explained := strings.Contains(text, "Only you see your") || strings.Contains(text, "Anyone can see your")
+			if n := strings.Count(view, "\n") + 1; n > c.height || !strings.Contains(text, "toggle") ||
+				shownListed(m) != number(listed) || explained != c.explained {
+				t.Errorf("listed %v, %d lines of %d:\n%s", listed, n, c.height, view)
 			}
 		}
 	}

@@ -1,4 +1,4 @@
-// Package board is the Board tab: two leaderboards of everyone using tpom,
+// Package board is the Board tab: two leaderboards of the public board,
 // hours this week and hours all time, one at a time, with who is studying
 // right now. A row opens that person's profile. The server ranks
 // (board_page()); a server that cannot yet is ranked for here.

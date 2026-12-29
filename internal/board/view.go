@@ -154,8 +154,8 @@ func wordsStyled(text string, st lipgloss.Style) []string {
 // viewOffline is the tab without an account: what the board is, and how
 // to sign in.
 func (m Model) viewOffline(w int) string {
-	lines := []string{titleStyle.Render("Study with friends"), ""}
-	lines = append(lines, flow(wordsStyled("Everyone using tpom, ranked by hours this week and all time, with a profile for each person.", lipgloss.NewStyle()), " ", min(w, 46))...)
+	lines := []string{titleStyle.Render("The public board"), ""}
+	lines = append(lines, flow(wordsStyled("People who chose to be on it, ranked by hours this week and all time, with a profile for each person.", lipgloss.NewStyle()), " ", min(w, 46))...)
 	lines = append(lines, "")
 	lines = append(lines, flow(wordsStyled("You are using tpom offline. The board needs an account. When you sign in, the hours you studied here come with you.", muted), " ", min(w, 46))...)
 	lines = append(lines, "", help("s", "sign in or create an account"))
@@ -187,6 +187,12 @@ func headline(pg api.BoardPage, p Period) []string {
 	return []string{when}
 }
 
+// What your own row can say beside the gap to the next rank.
+const (
+	toJoin  = "log a session to join"
+	onlyYou = "Only you see this row"
+)
+
 // notes are what the board says to you: beside your row, or on a line
 // under the table.
 func notes(pg api.BoardPage, p Period) (beside, under string) {
@@ -194,7 +200,7 @@ func notes(pg api.BoardPage, p Period) (beside, under string) {
 		switch {
 		case !r.IsMe:
 		case r.Rank == 0:
-			return "log a session to join", ""
+			return toJoin, ""
 		case pg.People == 1 && p == Week:
 			return "", "You are the first one this week."
 		case pg.People == 1:
@@ -226,9 +232,18 @@ func (m Model) viewBoard(w int) string {
 	top = append(top, "")
 
 	beside, note := notes(pg, m.period)
+	if m.hidden {
+		// The gap to the next rank stays beside your row; this then stands
+		// under the board. Logging a session does not make a hidden row join.
+		if beside == "" || beside == toJoin {
+			beside = onlyYou
+		} else {
+			note = onlyYou
+		}
+	}
 	l := planLayout(pg.Rows, w, beside)
 	if beside != "" && !l.beside {
-		note = beside
+		note = strings.TrimSuffix(beside+"\n"+note, "\n")
 	}
 
 	live := m.liveLine(pg.Rows, w)
@@ -253,7 +268,7 @@ func (m Model) viewBoard(w int) string {
 	used := func() int {
 		n := len(top) + len(under()) + len(tail)
 		if note != "" {
-			n++
+			n += lipgloss.Height(note)
 		}
 		return n
 	}
@@ -613,8 +628,10 @@ func renderTable(pg api.BoardPage, l layout, selected string, maxLines int, besi
 	}
 	if under != "" {
 		// Under the names, further left when there is no room for that.
-		indent := max(0, min(l.rankW+1+markW, width-lipgloss.Width(under)))
-		lines = append(lines, strings.Repeat(" ", indent)+muted.Render(under))
+		for _, u := range strings.Split(under, "\n") {
+			indent := max(0, min(l.rankW+1+markW, width-lipgloss.Width(u)))
+			lines = append(lines, strings.Repeat(" ", indent)+muted.Render(u))
+		}
 	}
 	// One width for every line so the centred block keeps its columns.
 	for _, ln := range lines {
