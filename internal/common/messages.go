@@ -10,7 +10,7 @@ import (
 const PrivacyURL = "https://tpom.maxbakker.com/privacy"
 
 // Contact is where someone who cannot sign in writes to.
-const Contact = "OWNER: contact"
+const Contact = "mail@maxbakker.com"
 
 // ForgotPassword is the help after a wrong password.
 const ForgotPassword = "Forgot it? If you are still signed in on another computer, set a new one there: " +

@@ -13,8 +13,8 @@ opens the leaderboard):
   now, and the ranking for this week (first), all time or today, 50 rows at a time
   with a search by name. People without time in the period come last, by name. Its JSON is also the
   access point for friends' own widgets (see [Leaderboard JSON](#leaderboard-json-for-widgets)).
-- `/privacy`: what tpom stores and who sees it. `npm test` fails while the page
-  still has an `OWNER:` marker, so fill those in before deploying.
+- `/privacy`: what tpom stores and who sees it, who runs tpom and how to reach
+  them.
 
 It reads the stats endpoint (`supabase/functions/stats`), which returns totals
 and, of single sessions, only the latest one. Visitors cannot read the database tables directly

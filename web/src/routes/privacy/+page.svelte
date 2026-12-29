@@ -15,10 +15,17 @@
 
 	<section class="card">
 		<h2>Who runs it</h2>
-		<p>tpom is run by OWNER: name.</p>
-		<p>For questions, or about your data, write to OWNER: contact address.</p>
-		<p>Why tpom may keep your data: OWNER: legal basis.</p>
-		<p>Minimum age to make an account: OWNER: minimum age.</p>
+		<p>tpom is run by Maximus Bakker.</p>
+		<p>
+			For questions, or about your data, write to
+			<a href="mailto:mail@maxbakker.com">mail@maxbakker.com</a>.
+		</p>
+		<p>
+			tpom keeps your account data because it is needed to provide the service you signed up for. If
+			you chose to join the public board, being on it rests on your consent, which you can withdraw
+			at any time in Settings.
+		</p>
+		<p>You must be at least 16 to make an account.</p>
 	</section>
 
 	<section class="card">
@@ -86,9 +93,9 @@
 			</li>
 		</ul>
 		<p>
-			Exports and some other files tpom made stay on your computers; delete those yourself. Deleted
-			data stays in backups of the database until they are removed, after OWNER: how long backups
-			are kept.
+			Exports and some other files tpom made stay on your computers; delete those yourself. Backups
+			of the database still hold deleted data for a while; those copies are gone after at most 30
+			days.
 		</p>
 	</section>
 
