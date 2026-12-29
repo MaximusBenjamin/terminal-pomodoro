@@ -1,17 +1,20 @@
 # tpom-web
 
-Public pages for [tpom](../). A read-only SvelteKit SPA with two pages:
+Public pages for [tpom](../). A read-only SvelteKit SPA with three pages (`/`
+opens the leaderboard):
 
-- `/<handle>`: one member's profile (everyone who finished setup has one): what they study right
+- `/<handle>`: the profile of one person who chose to be on the board: what they study right
   now, totals, current and longest streak, average per day and best day, a year
   heatmap, this week per day split by subject, and hours per subject (today,
   this week, all time). Never daily goals, todos, notes or the time zone. Board
   names link here when
   the person has a handle; the page links back to `/board`.
-- `/board`: the public leaderboard of everyone who finished setup: who is studying
+- `/board`: the public leaderboard of everyone who chose to be on the board: who is studying
   now, and the ranking for this week (first), all time or today, 50 rows at a time
   with a search by name. People without time in the period come last, by name. Its JSON is also the
   access point for friends' own widgets (see [Leaderboard JSON](#leaderboard-json-for-widgets)).
+- `/privacy`: what tpom stores and who sees it. `npm test` fails while the page
+  still has an `OWNER:` marker, so fill those in before deploying.
 
 It reads the stats endpoint (`supabase/functions/stats`), which returns totals
 and, of single sessions, only the latest one. Visitors cannot read the database tables directly
@@ -23,11 +26,11 @@ every 30 seconds and runs the live clock locally in between.
 1. Apply the migrations and deploy the `stats` function.
 2. For the leaderboard: apply `20261221000000_public_leaderboard.sql` and
    `20261221000001_everyone_listed.sql`. Then, in this order: apply
-   `20261228000000_board_everyone.sql`, deploy the `board` function, deploy
-   this site.
-   There is nothing to switch on: everyone who finished setup is listed and
-   has a public handle, made from their display name when setup is done
-   (`maximus`, then `maximus-2` for a second one).
+   `20261228000000_board_everyone.sql`, deploy the `board` function, apply
+   `20261230000000_listed_and_delete.sql`, deploy this site.
+   Listed are only people who chose to be on the board (`v` on the app's
+   Settings tab). Each gets a public handle then, made from their display name
+   (`maximus`, then `maximus-2` for a second one), and keeps it when they hide.
 
 ## Develop
 
@@ -35,7 +38,7 @@ every 30 seconds and runs the live clock locally in between.
 npm install
 npm run dev          # http://localhost:5173/maximus, http://localhost:5173/board
 npm run check        # svelte-check; run once first on a fresh checkout (creates .svelte-kit)
-npm test             # stats parity and leaderboard ranking tests (vitest)
+npm test             # stats parity, ranking and page tests (vitest)
 npm run build        # static build -> ./build
 ../supabase/tests/run-sql-tests.sh   # leaderboard privacy tests (Docker, throwaway Postgres)
 ```
@@ -47,7 +50,6 @@ via env (see `.env.example`):
 
 - `VITE_STATS_TZ` — not used by the public page any more: the endpoint uses
   each person's own time zone (`user_settings.timezone`).
-- `VITE_DEFAULT_HANDLE` — handle the root path `/` redirects to.
 
 ## Deploy (Cloudflare Pages)
 
@@ -58,18 +60,21 @@ via env (see `.env.example`):
 
 ## URLs
 
+- `/` — opens `/board`
+- `/privacy` — what is stored and who sees it
 - `/<handle>` — full dashboard (e.g. `/maximus`)
 - `/<handle>?obs=1` — transparent background for an OBS browser source
 - `/<handle>?widget=now&obs=1` — just the live "working now" card, for overlays
 - `/board` — the public leaderboard
 - `/board?view=now|today|week|all` — one card only, the first 50 rows (add `&obs=1` for overlays)
 
-A public handle named `board` would be hidden by the leaderboard page.
+No handle can be `board` or `privacy`, which would be hidden by those pages.
 
 ## JSON API
 
 A Supabase Edge Function (`supabase/functions/stats`) serves the same data as
-CORS-enabled JSON for external connectors, to anyone, without a login:
+CORS-enabled JSON for external connectors, to anyone, without a login, about
+people who chose to be on the board (`404` for anyone else):
 
 ```
 GET https://<project>.supabase.co/functions/v1/stats?handle=maximus
@@ -98,7 +103,7 @@ GET https://dqnvsgtksqhbrmqchlds.supabase.co/functions/v1/board
 - `503` with `{"error": "read failed"}` when the database could not be read:
   keep showing what you had.
 
-Everyone who finished setup is in it; half-made accounts never are. It shows
+Only people who chose to be on the board are in it. It shows
 their display name, their public handle, hours per day for their last 7 days, all-time hours, their
 current streak, and since when their running timer runs. Never sessions,
 subject names, todos, time zones or user ids.
@@ -156,7 +161,7 @@ others follow without a rank, by name. The database ranks
 {
   "generatedAt": "2026-12-17T12:00:00.123456+00:00",
   "period": "week",
-  "listed": 214,     // everyone who finished setup
+  "listed": 214,     // everyone who chose to be on the board
   "ranked": 189,     // those with time in the period
   "top": 2292,       // the leader's minutes
   "matches": 189,    // rows there are: everyone, or all that match `find`

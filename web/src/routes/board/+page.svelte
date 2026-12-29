@@ -259,6 +259,7 @@
 		<footer class="muted">
 			updates every 30&nbsp;s · running timers count · days start at 4&nbsp;AM in each person's time zone
 			· <a href={BOARD_URL}>JSON</a> for your own widget
+			<span class="privacy">· <a href="/privacy">privacy</a></span>
 		</footer>
 	</main>
 {/if}

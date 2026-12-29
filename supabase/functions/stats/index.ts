@@ -6,7 +6,7 @@
 // privacy rules: subject names, totals and the latest session; no daily goal).
 //
 // Resolves the handle to a user_id via the user_id_for_handle RPC (which only
-// returns members who finished setup), then reads that user's data with the service role and
+// returns people who chose to be on the board), then reads that user's data with the service role and
 // computes the same stats the website shows. Requires verify_jwt = false (see
 // supabase/config.toml) so plain unauthenticated GETs work.
 

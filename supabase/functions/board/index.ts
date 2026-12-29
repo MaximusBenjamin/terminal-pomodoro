@@ -8,7 +8,7 @@
 // Reads the database at request time: public_leaderboard() for the whole board,
 // public_board_page() for one page (both in migration
 // 20261228000000_board_everyone.sql, which must be applied first). Both list
-// everyone who finished setup. Replies may be cached for 5 seconds.
+// everyone who chose to be on the board. Replies may be cached for 5 seconds.
 // Requires verify_jwt = false (supabase/config.toml): plain GETs, no key.
 
 import { createClient } from 'npm:@supabase/supabase-js@2';

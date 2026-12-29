@@ -32,6 +32,10 @@ body.obs html {
 	background: transparent;
 }
 
+body.obs .privacy {
+	display: none;
+}
+
 a {
 	color: var(--accent);
 	text-decoration: none;

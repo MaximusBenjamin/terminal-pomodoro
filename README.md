@@ -17,12 +17,12 @@ A minimalist pomodoro timer for the terminal, built with Go. Lazygit-style TUI w
 - **Timer** - Countdown with adjustable duration, pause/resume, overtime tracking, "Still studying?" check
 - **Todo** - Daily plain-text todo list that resets at the 4 AM day boundary; past days are kept and navigable read-only
 - **Habits** - Track time across your own subjects; archiving a habit keeps its hours
-- **Board** - Everyone using tpom ranked by hours this week and all time, with who is studying right now; open anyone's profile
+- **Board** - People who chose to be on the public board, ranked by hours this week and all time, with who is studying right now; open their profiles (you always see your own row)
 - **Stats** - Your own profile, laid out like everyone's on the Board: level, totals, streak, the week by subject (page back with ←/→), a year-long heatmap, badges and latest sessions; works offline too
 - **Log** - View, add, edit, and delete sessions with natural language input
 - **Cloud Sync** - Supabase backend with real-time sync across devices
 - **iPhone widgets without sideloading** - Home and lock screen widgets via the free Scriptable app ([widgets/scriptable](widgets/scriptable/README.md))
-- **Public leaderboard** - Everyone who set up an account is on a web board at `/board` that anyone can open, with open JSON for your own widgets ([web](web/README.md#leaderboard-json-for-widgets))
+- **Public leaderboard** - If you choose it, you are on a web board at `/board` that anyone can open, with open JSON for your own widgets ([web](web/README.md#leaderboard-json-for-widgets))
 - **Dark theme** - Tokyo Night inspired color palette
 
 ## Install
@@ -73,26 +73,28 @@ go build -o tpom .
 tpom
 ```
 
-The first time, tpom asks whether to sign in, create an account or use it offline, then sets you up: your name (as friends see it), your subjects, a daily goal and your time zone (days start at 4 AM there). Change them later in Settings (`p`) or with `tpom setup`. `tpom login` and `tpom register` do the same from the command line.
+The first time, tpom asks whether to sign in, create an account or use it offline, then sets you up: your name (shown on the public board if you join it), your subjects, a daily goal, your time zone (days start at 4 AM there) and, last, whether to show you on the public board: no, unless you answer yes. Change them later on the Settings tab or with `tpom setup`. `tpom login` and `tpom register` do the same from the command line.
 
 **Offline** keeps your subjects, sessions, todos and settings in `~/.pomo/offline.json` on this computer; everything but the Board works. To sign in later, press `s` on the Board or Settings tab. What you studied offline then moves to your account (the file is kept as `offline-uploaded-<date>.json`).
 
 ### The board
 
-Everyone with a tpom account who finished setup is on one **Board**, ranked by hours this week and all time, and has a **profile** that every signed-in user can open: name, when they joined, hours per day (a heatmap since their first day), hours per subject and per hour of the day, streak and longest streak, badges, their latest sessions, and what they are studying right now.
+You are on the public **Board** only if you choose to be: setup asks, and pressing enter means no. Accounts made before tpom asked are on it already. To change your answer, press `v` on the Settings tab. Hiding works at once; a web page that is already open can show old data for up to a minute.
 
-The board is **public on the web** too. There is no opt-in, and anyone, without an account, can see:
+While you are on the board, anyone, without an account, can see:
 
 - on the leaderboard (`/board`): your name, hours today, this week and all time, hours per day for your last 7 days, your streak, and whether a timer is running and since when
 - on your page (`/<handle>`, made from your name) and its JSON: totals, hours per day over the past year, hours per subject by name, streak and leeway days, the running or paused timer with its subject, and your latest session (subject, length and when it ended)
 
-Daily goals stay private, and so do your todos, time zone and email. Offline use is never listed. (tpom is meant for a few friends; there are no groups.)
+People signed in to tpom can also open your **profile** in the app: when you joined, hours per day (a heatmap since your first day), hours per subject and per hour of the day, streak and longest streak, badges, your last ten sessions, and what you are studying right now.
 
-To sign out, press `o` in Settings, or:
+While you are not on the board, visitors and other users see none of this; you still see your own row and profile. Your daily goal, todos and email are never shown to others. Offline use is never listed. What tpom stores and where is on the [privacy page](https://tpom.maxbakker.com/privacy).
 
-```bash
-tpom logout
-```
+### Your account
+
+- **Sign out:** press `o` in Settings, or run `tpom logout`.
+- **New password:** press `n` in Settings (at least 6 characters). Your other computers then have to sign in again. Forgot it? If you are still signed in on another computer, set a new one there; otherwise write to the address on the [privacy page](https://tpom.maxbakker.com/privacy) from your account's address.
+- **Delete your account:** press `x` in Settings and type your email address. Your account, sessions, subjects, todos and settings are removed for good; you can [export them](#your-data) first. Exports and some other files on your computers stay.
 
 ## Usage
 

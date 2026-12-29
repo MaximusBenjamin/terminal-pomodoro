@@ -5,6 +5,9 @@ Home-screen and lock-screen widgets for tpom that never expire. They run in
 Store app, so there is no sideloading, no 7-day re-signing and no paid Apple
 developer account.
 
+The widgets read your public page, so you must be on the public board: in tpom,
+on the Settings tab, press `v`. While you are not, the answer is `not found`.
+
 What they show:
 
 - today's hours against a daily goal (bar or ring, turns green at the goal)
@@ -108,7 +111,7 @@ The script makes one plain `GET` to the stats endpoint,
 `https://dqnvsgtksqhbrmqchlds.supabase.co/functions/v1/stats?handle=maximus`
 (the Supabase Edge Function `stats`, the same one the web dashboard and the
 knowledge hub read). No key is stored on the phone: the endpoint only answers
-for members who finished setup, and it
+for people on the public board, and it
 is read-only.
 
 The last good response is cached in Scriptable's local documents folder. When
@@ -130,7 +133,9 @@ shared streak code counts a run of pure leeway days as a streak).
   is probably paused (free projects pause after a week without activity).
   Restore it in the Supabase dashboard; the widget recovers on its next
   refresh.
-- **`not found`**: the handle is wrong.
+- **`not found`**: the handle is wrong, or that person is not on the public board
+  (`v` on the Settings tab). A widget that has numbers already keeps showing the
+  last ones, marked `offline HH:MM`.
 - **A paused timer that never goes away**: tpom still has a paused timer.
   Stop or reset it in tpom (`s` or `r`) and the widget clears.
 

@@ -13,5 +13,3 @@ export const SUPABASE_ANON_KEY =
 	'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRxbnZzZ3Rrc3FoYnJtcWNobGRzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzUxNjQxNDMsImV4cCI6MjA5MDc0MDE0M30.ew7OMJlZQDdpi1d7Mfe6s7kcA6wuNtAIZxFGNdVBxjw';
 
 export const STATS_TZ = import.meta.env.VITE_STATS_TZ ?? 'Europe/Amsterdam';
-
-export const DEFAULT_HANDLE = import.meta.env.VITE_DEFAULT_HANDLE ?? 'maximus';

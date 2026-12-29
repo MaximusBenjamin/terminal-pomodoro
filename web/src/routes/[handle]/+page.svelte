@@ -109,6 +109,7 @@
 
 			<footer class="muted">
 				updates every 30&nbsp;s · days start at 4&nbsp;AM in their time zone
+				<span class="privacy">· <a href="/privacy">privacy</a></span>
 			</footer>
 		</main>
 	{/if}
