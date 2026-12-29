@@ -11,8 +11,10 @@ migrations="$here/../migrations"
 image="${PG_IMAGE:-postgres:17-alpine}"
 name="tpom-sqltest-$$"
 
-docker run -d --rm --name "$name" -e POSTGRES_PASSWORD=test "$image" -c wal_level=logical >/dev/null
-trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+# The files are mounted for the test that applies a migration again (\i).
+docker run -d --rm --name "$name" -e POSTGRES_PASSWORD=test -v "$here/..:/supabase:ro" \
+  "$image" -c wal_level=logical >/dev/null
+trap 'docker rm -f -v "$name" >/dev/null 2>&1 || true' EXIT
 
 for _ in $(seq 1 60); do
   docker exec "$name" pg_isready -U postgres -q 2>/dev/null && break

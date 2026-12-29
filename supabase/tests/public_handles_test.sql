@@ -9,7 +9,7 @@ insert into t_u(key) values ('a'),('b'),('c'),('d'),('e'),('f'),('g');
 insert into auth.users (id, email) select id, key || '@example.com' from t_u;
 
 create function pg_temp.setup(k text, name text) returns text language sql as $$
-  update public.user_settings s set display_name = name, setup_done = true
+  update public.user_settings s set display_name = name, setup_done = true, listed = true
   from t_u where t_u.key = k and s.user_id = t_u.id
   returning s.public_handle
 $$;
@@ -74,7 +74,7 @@ end $$;
 insert into auth.users (id, email) values ('00000000-0000-0000-0000-0000000000aa', 'rls@example.com');
 select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000aa', true);
 set local role authenticated;
-update public.user_settings set display_name = 'Hiroki', setup_done = true
+update public.user_settings set display_name = 'Hiroki', setup_done = true, listed = true
 where user_id = '00000000-0000-0000-0000-0000000000aa';
 reset role;
 do $$

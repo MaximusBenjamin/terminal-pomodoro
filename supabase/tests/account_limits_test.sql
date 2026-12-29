@@ -15,7 +15,7 @@ language plpgsql as $$
 declare uid uuid := gen_random_uuid();
 begin
   insert into auth.users (id, email) values (uid, uid || '@example.com');
-  update public.user_settings set display_name = name, timezone = tz, setup_done = true where user_id = uid;
+  update public.user_settings set display_name = name, timezone = tz, setup_done = true, listed = true where user_id = uid;
   return uid;
 end $$;
 

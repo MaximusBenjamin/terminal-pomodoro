@@ -40,7 +40,7 @@ returns uuid language plpgsql as $$
 declare uid uuid := gen_random_uuid(); hid bigint;
 begin
   insert into auth.users (id, email) values (uid, uid || '@example.com');
-  update public.user_settings set display_name = name, timezone = tz, setup_done = setup
+  update public.user_settings set display_name = name, timezone = tz, setup_done = setup, listed = true
   where user_id = uid;
   insert into public.habits (user_id, name) values (uid, 'maths') returning id into hid;
   insert into public.sessions (user_id, habit_id, planned_minutes, actual_seconds, start_time)

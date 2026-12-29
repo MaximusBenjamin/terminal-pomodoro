@@ -24,7 +24,8 @@ from t_people;
 update public.user_settings s
 set display_name = initcap(p.key),
     timezone     = p.tz,
-    setup_done   = p.key not in ('carol', 'frank')
+    setup_done   = p.key not in ('carol', 'frank'),
+    listed       = true
 from t_people p
 where s.user_id = p.id and p.key <> 'frank';
 
@@ -63,8 +64,8 @@ begin
   end if;
 end $$;
 
--- 2. Finishing setup lists you at once, with no flag to set.
-update public.user_settings set display_name = 'Frank', setup_done = true
+-- 2. Finishing setup as a listed person shows you at once.
+update public.user_settings set display_name = 'Frank', setup_done = true, listed = true
 where user_id = (select id from t_people where key = 'frank');
 do $$
 begin

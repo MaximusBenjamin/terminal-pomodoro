@@ -22,6 +22,12 @@ as $$
   select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid;
 $$;
 
+-- The sign-in service's log, which holds email addresses.
+create table auth.audit_log_entries (
+  id      uuid primary key,
+  payload json
+);
+
 create publication supabase_realtime;
 
 grant usage on schema public to anon, authenticated, service_role;
