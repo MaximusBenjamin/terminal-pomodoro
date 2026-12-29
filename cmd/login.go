@@ -6,6 +6,7 @@ import (
 	"syscall"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -37,7 +38,7 @@ var loginCmd = &cobra.Command{
 		fmt.Println("Logging in...")
 		token, err := api.Login(email, password)
 		if err != nil {
-			return fmt.Errorf("login failed: %w", err)
+			return loginFailed(cmd, err)
 		}
 
 		if err := api.SaveAuth(token); err != nil {
@@ -53,4 +54,13 @@ var loginCmd = &cobra.Command{
 func init() {
 	loginCmd.Flags().StringP("email", "e", "", "Email address")
 	rootCmd.AddCommand(loginCmd)
+}
+
+// loginFailed is what tpom login says when signing in failed.
+func loginFailed(cmd *cobra.Command, err error) error {
+	if !api.WrongPassword(err) {
+		return fmt.Errorf("login failed: %w", err)
+	}
+	cmd.SilenceUsage = true // nothing was typed wrong on the command line
+	return fmt.Errorf("Wrong email or password.\n%s", common.ForgotPassword)
 }

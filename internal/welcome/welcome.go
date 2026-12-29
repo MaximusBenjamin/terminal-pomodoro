@@ -439,8 +439,12 @@ func friendlyAuthError(err error, registering bool) string {
 	text := err.Error()
 	low := strings.ToLower(text)
 	switch {
-	case strings.Contains(low, "invalid login credentials") || strings.Contains(low, "invalid_grant"):
-		return "Wrong email or password. Try again, or press esc to create an account."
+	case api.WrongPassword(err):
+		wrong := "Wrong email or password. Try again, or press esc to create an account."
+		if registering {
+			return wrong
+		}
+		return wrong + "\n" + common.ForgotPassword
 	case strings.Contains(low, "already registered") || strings.Contains(low, "already been registered") || strings.Contains(low, "user_already_exists"):
 		return "There is already an account with this email. Press esc and choose Sign in."
 	case strings.Contains(low, "email not confirmed"):

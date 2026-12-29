@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
+	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/lipgloss"
 )
 
@@ -66,6 +67,10 @@ type Model struct {
 	exporting bool
 	exported  api.Exported
 	exportErr error
+	// password is the form for a new one; changing is set while it is sent,
+	// and changed once the server has it.
+	password          passwordForm
+	changing, changed bool
 	// saving holds the settings with a write under way, and for each the
 	// value the server last confirmed.
 	saving map[setting]int
@@ -80,8 +85,9 @@ type exportedMsg struct {
 	err  error
 }
 
-// IsConfirming reports whether Settings waits for an answer (sign out?).
-func (m Model) IsConfirming() bool { return m.confirmSignOut }
+// IsConfirming reports whether Settings waits for an answer: sign out?, or a
+// new password being typed.
+func (m Model) IsConfirming() bool { return m.confirmSignOut || m.password.open }
 
 // SetNotice shows a message under the account line.
 func (m *Model) SetNotice(text string) { m.notice = text }
@@ -174,8 +180,17 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	case exportedMsg:
 		m.exporting, m.exported, m.exportErr = false, msg.made, msg.err
 
+	case passwordSetMsg:
+		m.changing, m.changed = false, msg.err == nil
+		if msg.err != nil {
+			m.notice = api.PasswordFailure(msg.err)
+		}
+
 	case tea.KeyMsg:
-		m.notice, m.lastErr = "", ""
+		m.notice, m.lastErr, m.changed = "", "", false
+		if m.password.open {
+			return m.typePassword(msg)
+		}
 		if m.confirmSignOut {
 			m.confirmSignOut = false
 			if msg.String() == "y" {
@@ -191,6 +206,11 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		case "o":
 			if !m.client.Offline() {
 				m.confirmSignOut = true
+			}
+		case "n":
+			if !m.client.Offline() && !m.changing {
+				m.password = newPasswordForm()
+				return m, textinput.Blink
 			}
 		case "e":
 			if !m.exporting {
@@ -239,6 +259,13 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 				h := m.habits[m.cursor]
 				return m, m.change(setting{"counts", h.ID}, number(!h.CountsForStreak))
 			}
+		}
+
+	default: // the field's cursor blinks
+		if m.password.open {
+			var cmd tea.Cmd
+			m.password.fields[m.password.focus], cmd = m.password.fields[m.password.focus].Update(msg)
+			return m, cmd
 		}
 	}
 	return m, nil
@@ -385,15 +412,20 @@ func (m Model) Hidden() bool {
 // explanations and blank lines go first, then the subject list scrolls
 // around the selected one; the key hints always show.
 func (m Model) View() string {
+	if m.password.open {
+		return m.passwordView()
+	}
 	muted, accent, key := common.MutedStyle, common.AccentStyle, common.HelpKeyStyle
 	w := max(20, m.width)
 	// item is one line; level says when it goes: 2 explanations, 1 blank lines.
+	// short is what it says when the page is still too long.
 	type item struct {
 		text  string
 		level int
+		short string
 	}
 	var top []item
-	add := func(level int, text string) { top = append(top, item{text, level}) }
+	add := func(level int, text string) { top = append(top, item{text: text, level: level}) }
 	explain := func(text string) {
 		add(2, lipgloss.NewStyle().Width(w).PaddingLeft(2).Render(muted.Render(text)))
 	}
@@ -405,16 +437,21 @@ func (m Model) View() string {
 		add(0, indent.Render(accent.Render("Account  ")+muted.Render("offline, hours on this computer only")+"  "+helpEntry("s", "sign in")))
 	} else {
 		add(0, indent.Render(accent.Render("Account  ")+m.client.Email()+"  "+helpEntry("o", "sign out")))
+		add(0, indent.Render("         "+helpEntry("n", "new password")))
+	}
+	switch {
+	case m.changing:
+		add(0, indent.Render(common.WarningStyle.Render("Setting the new password…")))
+	case m.changed:
+		add(0, indent.Render(common.SuccessStyle.Render("New password set. Other computers have to sign in again.")))
 	}
 	if m.confirmSignOut {
 		add(0, indent.Render(common.WarningStyle.Render("Sign out of "+m.client.Email()+"? Your hours stay in the account.")))
 		add(0, indent.Render(helpEntry("y", "sign out")+"  "+helpEntry("other key", "stay")))
 	}
 	if m.notice != "" {
-		add(0, common.WarningStyle.Render("  "+m.notice))
+		add(0, indent.Render(common.WarningStyle.Render(m.notice)))
 	}
-	// The public board's line, and what it is when even that is too long.
-	boardAt, boardShort := -1, ""
 	goal := ""
 	if m.profileOK {
 		goal = strings.TrimSuffix(fmt.Sprintf("%.2f", float64(m.profile.DailyGoalMinutes)/60), "0")
@@ -439,11 +476,12 @@ func (m Model) View() string {
 			line := func(text string) string {
 				return indent.Render(accent.Render("On the public board: ") + text + "  " + helpEntry("v", "change"))
 			}
-			boardAt, boardShort = len(top), line(yes)
 			add(0, line(yes+who))
+			top[len(top)-1].short = line(yes)
 		}
 	}
 	add(0, indent.Render(accent.Render("Export my data  ")+muted.Render("everything, in files for Excel and others")+"  "+helpEntry("e", "export")))
+	top[len(top)-1].short = indent.Render(accent.Render("Export my data  ") + helpEntry("e", "export"))
 	switch {
 	case m.exporting:
 		add(0, indent.Render(common.WarningStyle.Render("Exporting your data…")))
@@ -512,8 +550,10 @@ func (m Model) View() string {
 	for level > 0 && height(level)+need+lipgloss.Height(strings.Join(bottom, "\n")) > budget {
 		level--
 	}
-	if boardAt >= 0 && height(level)+need+lipgloss.Height(strings.Join(bottom, "\n")) > budget {
-		top[boardAt].text = boardShort
+	for i := range top {
+		if top[i].short != "" && height(level)+need+lipgloss.Height(strings.Join(bottom, "\n")) > budget {
+			top[i].text = top[i].short
+		}
 	}
 	var lines []string
 	for _, it := range top {

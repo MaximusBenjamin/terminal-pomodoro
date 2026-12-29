@@ -9,6 +9,13 @@ import (
 // PrivacyURL is the page that says what is stored and who can see it.
 const PrivacyURL = "https://tpom.maxbakker.com/privacy"
 
+// Contact is where someone who cannot sign in writes to.
+const Contact = "OWNER: contact"
+
+// ForgotPassword is the help after a wrong password.
+const ForgotPassword = "Forgot it? If you are still signed in on another computer, set a new one there: " +
+	"Settings, n. Otherwise write to " + Contact + " from your account's address."
+
 // HabitSelectedMsg is sent when the user selects a habit.
 type HabitSelectedMsg struct {
 	ID    int

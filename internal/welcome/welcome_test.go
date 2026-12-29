@@ -9,6 +9,7 @@ import (
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type fakeClient struct {
@@ -539,5 +540,26 @@ func TestTextsAboutWhoSeesYou(t *testing.T) {
 		if strings.Contains(view, "with an account sees") || strings.Contains(view, "ranks everyone") || strings.Contains(view, "with everyone else") {
 			t.Errorf("%s: old text:\n%s", screen, c.m.View())
 		}
+	}
+}
+
+// Somebody locked out is told what to do, after a wrong password only.
+func TestWrongPasswordSaysWhatToDoWhenForgotten(t *testing.T) {
+	w := newWorld()
+	for _, size := range []tea.WindowSizeMsg{{Width: 80, Height: 24}, {Width: 60, Height: 20}} {
+		m := keys(run(New(w.deps(), false), size), "s")
+		m = typeText(m, "alex@tpom.test")
+		m = keys(m, "enter")
+		m = typeText(m, "nope")
+		m = keys(m, "enter")
+		text := strings.Join(strings.Fields(strings.ReplaceAll(ansi.Strip(m.View()), "│", "")), " ")
+		for _, want := range []string{"Wrong email or password.", "Forgot it?", "Settings, n.", common.Contact, "from your account's address.", "esc back"} {
+			if !strings.Contains(text, strings.Join(strings.Fields(want), " ")) {
+				t.Errorf("%dx%d: no %q in:\n%s", size.Width, size.Height, want, m.View())
+			}
+		}
+	}
+	if got := friendlyAuthError(errors.New("signup request failed: dial tcp"), true); strings.Contains(got, "Forgot") {
+		t.Errorf("registering: %q", got)
 	}
 }
