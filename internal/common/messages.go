@@ -256,5 +256,9 @@ type SignInRequestMsg struct{}
 // questions again.
 type EditProfileRequestMsg struct{}
 
+// DeleteAccountMsg asks the app to delete the account: its email address was
+// typed on the delete page.
+type DeleteAccountMsg struct{}
+
 // SignOutRequestMsg asks the app to sign out and show the first screen.
 type SignOutRequestMsg struct{}

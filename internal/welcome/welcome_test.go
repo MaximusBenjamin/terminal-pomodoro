@@ -563,3 +563,18 @@ func TestWrongPasswordSaysWhatToDoWhenForgotten(t *testing.T) {
 		t.Errorf("registering: %q", got)
 	}
 }
+
+// A long message on the first screen leaves every choice and the keys in view.
+func TestALongGreetingKeepsTheChoices(t *testing.T) {
+	m := New(newWorld().deps(), false)
+	m.SetNotice("Your account is deleted.\nKept on this computer:\n  ~/tpom-export-* (2)\n" +
+		"  ~/.pomo/offline-uploaded-20261001-120000.json\n  ~/.pomo/pomo.db\n  ~/.pomo/offline-not-moved-2026-12-29.json")
+	for _, size := range []tea.WindowSizeMsg{{Width: 80, Height: 24}, {Width: 60, Height: 20}} {
+		view := ansi.Strip(run(m, size).View())
+		for _, want := range []string{"Your account is deleted.", "offline-not-moved-2026-12-29.json", "Sign in", "Create an account", "Use offline", "q quit"} {
+			if !strings.Contains(view, want) {
+				t.Errorf("%dx%d: no %q:\n%s", size.Width, size.Height, want, view)
+			}
+		}
+	}
+}

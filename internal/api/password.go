@@ -11,18 +11,7 @@ import (
 // SetPassword gives the signed-in account a new password. The server then ends
 // every other sign-in of it. PasswordFailure says what a failure means.
 func (c *Client) SetPassword(password string) error {
-	send := func() error {
-		_, err := c.doRequest("PUT", "/auth/v1/user", map[string]string{"password": password}, nil)
-		return err
-	}
-	access, _ := c.tokens()
-	err := send()
-	// To an old sign-in this server answers 403, not the 401 that renews it.
-	if code, _ := authRefusal(err); code == "bad_jwt" || code == "session_not_found" {
-		if err = c.renew(access); err == nil {
-			err = send()
-		}
-	}
+	_, err := c.doRequest("PUT", "/auth/v1/user", map[string]string{"password": password}, nil)
 	return err
 }
 

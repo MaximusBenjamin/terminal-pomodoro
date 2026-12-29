@@ -567,3 +567,31 @@ func TestExportOfflineDamaged(t *testing.T) {
 		t.Errorf("exported to %s", made.Path)
 	}
 }
+
+// An export begins at the sign-in server, which answers 403 and not 401 to an
+// old sign-in: it is renewed all the same.
+func TestExportWithAnOldSignIn(t *testing.T) {
+	c, s, _ := exportClient(t)
+	renewed := "new." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"user-a"}`)) + ".x"
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/auth/v1/token":
+			fmt.Fprintf(w, `{"access_token":%q,"refresh_token":"r2"}`, renewed)
+		case r.URL.Path == "/auth/v1/user" && r.Header.Get("Authorization") != "Bearer "+renewed:
+			w.WriteHeader(403)
+			fmt.Fprint(w, `{"code":403,"error_code":"bad_jwt","msg":"invalid JWT: token is expired"}`)
+		default:
+			s.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(old.Close)
+	t.Setenv(EnvSupabaseURL, old.URL) // the sign-in is renewed there too
+	c.baseURL, c.refreshToken = old.URL, "r1"
+	token, _ := c.tokens()
+	if err := SaveAuth(AuthToken{AccessToken: token, RefreshToken: "r1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Export(t.TempDir()); err != nil {
+		t.Error(err)
+	}
+}

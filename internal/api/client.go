@@ -193,7 +193,7 @@ func (c *Client) doRequestHeader(method, path string, body interface{}, headers 
 	status, data, header, err := c.roundTrip(method, path, payload, headers, access)
 	// An old access token is renewed and the request tried again. The token
 	// another window saved can be old too: hence a second round.
-	for try := 0; try < 2 && err == nil && status == 401 && refresh != ""; try++ {
+	for try := 0; try < 2 && err == nil && oldSignIn(status, data) && refresh != ""; try++ {
 		if err := c.renew(access); err != nil {
 			return nil, nil, err
 		}
@@ -207,6 +207,13 @@ func (c *Client) doRequestHeader(method, path string, body interface{}, headers 
 		return nil, nil, &APIError{Status: status, Body: string(data)}
 	}
 	return data, header, nil
+}
+
+// oldSignIn reports whether a reply refuses the access token. The database
+// says 401 to that, the sign-in server 403.
+func oldSignIn(status int, reply []byte) bool {
+	code, _ := authRefusal(&APIError{status, string(reply)})
+	return status == 401 || status == 403 && (code == "bad_jwt" || code == "session_not_found")
 }
 
 // roundTrip sends one request and reads the reply.

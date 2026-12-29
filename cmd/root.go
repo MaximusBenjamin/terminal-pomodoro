@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -137,6 +138,18 @@ func runApp() error {
 		signal.Stop(hup)
 		close(hup)
 		am, _ := finalModel.(app.Model)
+		// A deleted account has no session to save and no live status to clear:
+		// its files go, and the first screen says so.
+		if am.Deleted() {
+			am.Close()
+			text := deletedText(c.RemoveDeletedAccount())
+			if api.IsLoggedIn() || api.HasOfflineData() { // no first screen would follow
+				fmt.Println(text)
+				return nil
+			}
+			greeting = text
+			continue
+		}
 		unsaved := toSave(am)
 		// Bubble Tea does not flush pending commands after tea.Quit, so if the
 		// user quit mid-run, the published live_state is cleared here, after
@@ -166,6 +179,28 @@ func runApp() error {
 		}
 		wantSignIn, tab = true, am.Tab()
 	}
+}
+
+// deletedText is what the first screen says after the account was deleted:
+// what stays on this computer, and what could not be removed.
+func deletedText(kept, left []string) string {
+	text := "Your account is deleted."
+	home, _ := os.UserHomeDir()
+	list := func(title string, paths []string) {
+		if len(paths) == 0 {
+			return
+		}
+		text += "\n" + title
+		for _, p := range paths {
+			if rest, ok := strings.CutPrefix(p, home+string(os.PathSeparator)); ok && home != "" {
+				p = filepath.Join("~", rest)
+			}
+			text += "\n  " + p
+		}
+	}
+	list("Kept on this computer:", kept)
+	list("Could not be removed, delete it yourself:", left)
+	return text
 }
 
 // endError is what to report of the way Bubble Tea ended: nothing for SIGINT,

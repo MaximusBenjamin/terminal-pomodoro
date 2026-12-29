@@ -757,8 +757,8 @@ func (m Model) View() string {
 	}
 	avail := max(1, m.height-4)
 	// A short window: first the gaps between the options go, then the
-	// introduction.
-	for level := 1; m.screen == chooseScreen && level <= 2 && lipgloss.Height(body) > avail; level++ {
+	// introduction, then what each option means.
+	for level := 1; m.screen == chooseScreen && level <= 3 && lipgloss.Height(body) > avail; level++ {
 		body = m.viewChoose(w, level)
 	}
 	body = lipgloss.NewStyle().Width(w).MaxHeight(avail).Render(body)
@@ -790,7 +790,7 @@ func keyHelp(items []string, w int) string {
 }
 
 // viewChoose is the first screen; compact 1 drops the gaps between the
-// options, 2 also the introduction.
+// options, 2 also the introduction, 3 also what they mean.
 func (m Model) viewChoose(w, compact int) string {
 	var b strings.Builder
 	b.WriteString(titleStyle.Render("tpom") + "\n\n")
@@ -818,7 +818,9 @@ func (m Model) viewChoose(w, compact int) string {
 			marker, label = accent.Render("›")+" ", accent.Bold(true).Render(o.label)
 		}
 		b.WriteString(marker + label + "  " + common.HelpKeyStyle.Render(o.key) + "\n")
-		b.WriteString(lipgloss.NewStyle().PaddingLeft(2).Render(wrap(o.desc, w-2, muted)) + "\n")
+		if compact < 3 {
+			b.WriteString(lipgloss.NewStyle().PaddingLeft(2).Render(wrap(o.desc, w-2, muted)) + "\n")
+		}
 		if i < len(options)-1 && compact == 0 {
 			b.WriteString("\n")
 		}

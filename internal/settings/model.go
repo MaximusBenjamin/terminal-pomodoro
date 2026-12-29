@@ -71,6 +71,7 @@ type Model struct {
 	// and changed once the server has it.
 	password          passwordForm
 	changing, changed bool
+	deletion          deletePage
 	// saving holds the settings with a write under way, and for each the
 	// value the server last confirmed.
 	saving map[setting]int
@@ -86,8 +87,8 @@ type exportedMsg struct {
 }
 
 // IsConfirming reports whether Settings waits for an answer: sign out?, or a
-// new password being typed.
-func (m Model) IsConfirming() bool { return m.confirmSignOut || m.password.open }
+// page of its own being typed into.
+func (m Model) IsConfirming() bool { return m.confirmSignOut || m.password.open || m.deletion.open }
 
 // SetNotice shows a message under the account line.
 func (m *Model) SetNotice(text string) { m.notice = text }
@@ -191,6 +192,9 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		if m.password.open {
 			return m.typePassword(msg)
 		}
+		if m.deletion.open {
+			return m.typeDelete(msg)
+		}
 		if m.confirmSignOut {
 			m.confirmSignOut = false
 			if msg.String() == "y" {
@@ -212,14 +216,14 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 				m.password = newPasswordForm()
 				return m, textinput.Blink
 			}
-		case "e":
-			if !m.exporting {
-				m.exporting = true
-				return m, func() tea.Msg {
-					made, err := m.client.Export("")
-					return exportedMsg{made, err}
-				}
+		case "x":
+			if !m.client.Offline() {
+				m.deletion = newDeletePage()
+				return m, textinput.Blink
 			}
+		case "e":
+			cmd := m.export()
+			return m, cmd
 		case "p":
 			return m, func() tea.Msg { return common.EditProfileRequestMsg{} }
 		case "v":
@@ -261,14 +265,30 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			}
 		}
 
-	default: // the field's cursor blinks
-		if m.password.open {
-			var cmd tea.Cmd
+	default: // the cursor of a field blinks
+		var cmd tea.Cmd
+		switch {
+		case m.password.open:
 			m.password.fields[m.password.focus], cmd = m.password.fields[m.password.focus].Update(msg)
-			return m, cmd
+		case m.deletion.open:
+			m.deletion.email, cmd = m.deletion.email.Update(msg)
 		}
+		return m, cmd
 	}
 	return m, nil
+}
+
+// export writes this person's data to files, unless that is under way.
+func (m *Model) export() tea.Cmd {
+	if m.exporting {
+		return nil
+	}
+	m.exporting = true
+	c := m.client
+	return func() tea.Msg {
+		made, err := c.Export("")
+		return exportedMsg{made, err}
+	}
 }
 
 func number(b bool) int {
@@ -415,6 +435,9 @@ func (m Model) View() string {
 	if m.password.open {
 		return m.passwordView()
 	}
+	if m.deletion.open {
+		return m.deleteView()
+	}
 	muted, accent, key := common.MutedStyle, common.AccentStyle, common.HelpKeyStyle
 	w := max(20, m.width)
 	// item is one line; level says when it goes: 2 explanations, 1 blank lines.
@@ -437,7 +460,7 @@ func (m Model) View() string {
 		add(0, indent.Render(accent.Render("Account  ")+muted.Render("offline, hours on this computer only")+"  "+helpEntry("s", "sign in")))
 	} else {
 		add(0, indent.Render(accent.Render("Account  ")+m.client.Email()+"  "+helpEntry("o", "sign out")))
-		add(0, indent.Render("         "+helpEntry("n", "new password")))
+		add(0, indent.Render("         "+helpEntry("n", "new password")+"  "+helpEntry("x", "delete account")))
 	}
 	switch {
 	case m.changing:
@@ -482,16 +505,8 @@ func (m Model) View() string {
 	}
 	add(0, indent.Render(accent.Render("Export my data  ")+muted.Render("everything, in files for Excel and others")+"  "+helpEntry("e", "export")))
 	top[len(top)-1].short = indent.Render(accent.Render("Export my data  ") + helpEntry("e", "export"))
-	switch {
-	case m.exporting:
-		add(0, indent.Render(common.WarningStyle.Render("Exporting your data…")))
-	case m.exportErr != nil:
-		add(0, indent.Render(common.WarningStyle.Render("Not exported: "+m.exportErr.Error())))
-	case m.exported.Path != "":
-		add(0, indent.Render(common.SuccessStyle.Render("Your data is in "+m.exported.Path)))
-		if warning := m.exported.Warning(); warning != "" {
-			add(0, indent.Render(common.WarningStyle.Render(warning)))
-		}
+	for _, text := range m.exportLines(indent) {
+		add(0, text)
 	}
 	add(1, "")
 
@@ -598,6 +613,23 @@ func (m Model) View() string {
 		}
 	}
 	return strings.Join(append(lines, bottom...), "\n")
+}
+
+// exportLines is what the last export came to, or that one is under way.
+func (m Model) exportLines(indent lipgloss.Style) []string {
+	switch {
+	case m.exporting:
+		return []string{indent.Render(common.WarningStyle.Render("Exporting your data…"))}
+	case m.exportErr != nil:
+		return []string{indent.Render(common.WarningStyle.Render("Not exported: " + m.exportErr.Error()))}
+	case m.exported.Path != "":
+		lines := []string{indent.Render(common.SuccessStyle.Render("Your data is in " + m.exported.Path))}
+		if warning := m.exported.Warning(); warning != "" {
+			lines = append(lines, indent.Render(common.WarningStyle.Render(warning)))
+		}
+		return lines
+	}
+	return nil
 }
 
 func helpEntry(key, desc string) string {

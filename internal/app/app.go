@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -19,6 +20,9 @@ import (
 )
 
 const numTabs = 7
+
+// accountDeletedMsg is the server's answer to deleting the account.
+type accountDeletedMsg struct{ err error }
 
 // statsPollInterval is how often the terminal re-reads sessions/log/todos in the
 // background, so data created on another device (phone/web) surfaces without a
@@ -93,6 +97,11 @@ type Model struct {
 	dropSession bool
 	// saveOnQuit is set when the person chose to save and quit.
 	saveOnQuit bool
+	// deleted is set when the app quit because the account is deleted.
+	// unlockTimer frees the running timer's lock, held while it is deleted so
+	// that no window starts one.
+	deleted     bool
+	unlockTimer func()
 }
 
 // EditProfileRequested reports that the app quit to change what setup asked.
@@ -115,7 +124,21 @@ func (m *Model) SavingOnQuit(sessions []api.NewSession) { m.timer.Saving(session
 func (m *Model) DiscardOnQuit()                         { m.timer.Forget() }
 
 // Close lets go of the timer's locks, once tpom is done with this window.
-func (m *Model) Close() { m.timer.Close() }
+func (m *Model) Close() {
+	m.timer.Close()
+	m.freeTimer()
+}
+
+func (m *Model) freeTimer() {
+	if m.unlockTimer != nil {
+		m.unlockTimer()
+		m.unlockTimer = nil
+	}
+}
+
+// Deleted reports that the app quit because the account is deleted: what this
+// computer holds of it is then to be removed.
+func (m Model) Deleted() bool { return m.deleted }
 
 // SaveRequested reports that the person chose "save and quit": the session
 // is saved however short it is.
@@ -270,6 +293,33 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.signIn = true
 		return m, tea.Quit
+
+	case common.DeleteAccountMsg:
+		var unlock func()
+		free := !m.timer.IsActive() && !m.timer.IsConfirming()
+		if free {
+			unlock, free = m.client.LockRunning()
+		}
+		if !free {
+			m.settings.DeleteFailed("Stop the timer first.")
+			return m, nil
+		}
+		m.unlockTimer = unlock
+		c := m.client
+		return m, func() tea.Msg { return accountDeletedMsg{c.DeleteAccount()} }
+
+	case accountDeletedMsg:
+		if msg.err == nil {
+			m.deleted = true
+			return m, tea.Quit
+		}
+		m.freeTimer()
+		text := msg.err.Error()
+		if !errors.Is(msg.err, api.ErrDeleteUnknown) {
+			text = "Could not delete your account: " + text
+		}
+		m.settings.DeleteFailed(text)
+		return m, nil
 
 	case tea.KeyMsg:
 		if len(m.overlaps) > 0 {
