@@ -17,12 +17,12 @@ A minimalist pomodoro timer for the terminal, built with Go. Lazygit-style TUI w
 - **Timer** - Countdown with adjustable duration, pause/resume, overtime tracking, "Still studying?" check
 - **Todo** - Daily plain-text todo list that resets at the 4 AM day boundary; past days are kept and navigable read-only
 - **Habits** - Track time across your own subjects; archiving a habit keeps its hours
-- **Board** - People who chose to be on the public board, ranked by hours this week and all time, with who is studying right now; open their profiles (you always see your own row)
+- **Board** - People on the public board, ranked by hours this week and all time, with who is studying right now; open their profiles (you always see your own row)
 - **Stats** - Your own profile, laid out like everyone's on the Board: level, totals, streak, the week by subject (page back with ←/→), a year-long heatmap, badges and latest sessions; works offline too
 - **Log** - View, add, edit, and delete sessions with natural language input
 - **Cloud Sync** - Supabase backend with real-time sync across devices
 - **iPhone widgets without sideloading** - Home and lock screen widgets via the free Scriptable app ([widgets/scriptable](widgets/scriptable/README.md))
-- **Public leaderboard** - If you choose it, you are on a web board at `/board` that anyone can open, with open JSON for your own widgets ([web](web/README.md#leaderboard-json-for-widgets))
+- **Public leaderboard** - The board is also a web page at `/board` that anyone can open, with open JSON for your own widgets ([web](web/README.md#leaderboard-json-for-widgets)); you can [stay off it](#the-board)
 - **Dark theme** - Tokyo Night inspired color palette
 
 ## Install
@@ -73,13 +73,13 @@ go build -o tpom .
 tpom
 ```
 
-The first time, tpom asks whether to sign in, create an account or use it offline, then sets you up: your name (shown on the public board if you join it), your subjects, a daily goal, your time zone (days start at 4 AM there) and, last, whether to show you on the public board: no, unless you answer yes. Change them later on the Settings tab or with `tpom setup`. `tpom login` and `tpom register` do the same from the command line.
+The first time, tpom asks whether to sign in, create an account or use it offline, then sets you up: your name (shown on the public board if you join it), your subjects, a daily goal, your time zone (days start at 4 AM there) and, last, whether to show you on the public board: yes, unless you answer no. Change them later on the Settings tab or with `tpom setup`. `tpom login` and `tpom register` do the same from the command line.
 
 **Offline** keeps your subjects, sessions, todos and settings in `~/.pomo/offline.json` on this computer; everything but the Board works. To sign in later, press `s` on the Board or Settings tab. What you studied offline then moves to your account (the file is kept as `offline-uploaded-<date>.json`).
 
 ### The board
 
-You are on the public **Board** only if you choose to be: setup asks, and pressing enter means no. Accounts made before tpom asked are on it already. To change your answer, press `v` on the Settings tab. Hiding works at once; a web page that is already open can show old data for up to a minute.
+Setup asks whether to show you on the public **Board**, with yes filled in: pressing enter puts you on it, `n` keeps you off. Accounts made before tpom asked are on it already. To change your answer, press `v` on the Settings tab. Hiding works at once; a web page that is already open can show old data for up to a minute.
 
 While you are on the board, anyone, without an account, can see:
 

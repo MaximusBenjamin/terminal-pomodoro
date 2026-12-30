@@ -56,7 +56,7 @@ var registerCmd = &cobra.Command{
 		}
 
 		fmt.Printf("Account created and logged in as %s\n", token.Email)
-		fmt.Println("You are not on the public board unless you choose it.\nPrivacy: " + common.PrivacyURL)
+		fmt.Println("Setup asks whether to show you on the public board: enter means yes, or answer n.\nPrivacy: " + common.PrivacyURL)
 		reportOfflineMove()
 		return nil
 	},

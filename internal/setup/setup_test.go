@@ -146,7 +146,8 @@ func TestZoneFromPath(t *testing.T) {
 	}
 }
 
-// The last question: the public board. Enter means no for a new account.
+// The last question: the public board. Enter means yes for a new account, the
+// end of the input no.
 func TestSetupAsksAboutThePublicBoardLast(t *testing.T) {
 	const question = "Show me on the public board?"
 	for _, c := range []struct {
@@ -154,7 +155,7 @@ func TestSetupAsksAboutThePublicBoardLast(t *testing.T) {
 		want    bool
 		asked   int
 	}{
-		{"\n", false, 1},
+		{"\n", true, 1},
 		{"y\n", true, 1},
 		{"YES\n", true, 1},
 		{"n\n", false, 1},
@@ -172,7 +173,8 @@ func TestSetupAsksAboutThePublicBoardLast(t *testing.T) {
 			t.Errorf("%q: saved %v, want listed %v", c.answers, f.saved, c.want)
 		}
 		text := out.String()
-		if strings.Count(text, question) != c.asked || strings.Index(text, question) < strings.Index(text, "Time zone") {
+		if strings.Count(text, question) != c.asked || strings.Index(text, question) < strings.Index(text, "Time zone") ||
+			!strings.Contains(text, "(y/n) [yes]: ") {
 			t.Errorf("%q: asked wrongly:\n%s", c.answers, text)
 		}
 	}

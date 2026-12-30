@@ -1,6 +1,6 @@
 // The public /<handle> page reads the stats endpoint
 // (supabase/functions/stats), which returns only totals for a person who
-// chose to be on the board. Visitors cannot read raw tables any more (migration
+// is on the public board. Visitors cannot read raw tables any more (migration
 // 20261216000003_close_public_raw_tables), so there is no Realtime here: the
 // page polls, and between polls the running clock is advanced locally.
 

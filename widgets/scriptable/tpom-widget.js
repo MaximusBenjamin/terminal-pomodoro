@@ -3,7 +3,7 @@
 // Shows today's hours against a daily goal, the streak, the week, per-category
 // progress and the live timer. Reads the public stats endpoint
 // (supabase/functions/stats): a plain GET with no key at all, so nothing secret
-// lives on the phone. Only the opt-in public profile is readable there.
+// lives on the phone. Only profiles on the public board are readable there.
 //
 // Sizes: small, medium, large (home screen) and circular, rectangular, inline
 // (lock screen). Install steps: widgets/scriptable/README.md.

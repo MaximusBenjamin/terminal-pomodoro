@@ -547,7 +547,7 @@ func (m *Model) ask() tea.Cmd {
 		in.Placeholder = "Europe/Amsterdam"
 		in.CharLimit = 60
 	case askListed:
-		on := m.profile.SetupDone && m.profile.Listed
+		on := !m.profile.SetupDone || m.profile.Listed
 		if m.answers.Listed != nil {
 			on = *m.answers.Listed
 		}

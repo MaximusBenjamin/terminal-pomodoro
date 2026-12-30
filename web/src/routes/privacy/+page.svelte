@@ -9,7 +9,7 @@
 	</header>
 
 	<p>
-		tpom is a study timer with a public board you can choose to join. This page is about tpom with an
+		tpom is a study timer built around a shared public leaderboard. This page is about tpom with an
 		account. Used offline, without one, it keeps your hours on your own computer.
 	</p>
 
@@ -21,9 +21,11 @@
 			<a href="mailto:mail@maxbakker.com">mail@maxbakker.com</a>.
 		</p>
 		<p>
-			tpom keeps your account data because it is needed to provide the service you signed up for. If
-			you chose to join the public board, being on it rests on your consent, which you can withdraw
-			at any time in Settings.
+			tpom keeps your account data because it is needed to provide the service you signed up for.
+			Being on the public board rests on legitimate interest: tpom is a study timer built around a
+			shared leaderboard. You have the right to object: <kbd>v</kbd> on the Settings tab takes you
+			off the board at once, or write to
+			<a href="mailto:mail@maxbakker.com">mail@maxbakker.com</a>.
 		</p>
 		<p>You must be at least 16 to make an account.</p>
 	</section>
@@ -63,15 +65,19 @@
 	<section class="card">
 		<h2>Who sees it</h2>
 		<p>
-			<strong>If you join the public board,</strong> anyone on the internet, also without an account,
+			<strong>If you are on the public board,</strong> anyone on the internet, also without an account,
 			sees your name, hours, subjects, latest session, streak and whether you study now. People
 			signed in to tpom also see when you joined, at what times of day you study and your last ten
 			sessions.
 		</p>
 		<p>
-			<strong>If you do not,</strong> other users and visitors see none of this. A new account is not
-			on the board until you say so. An account older than this choice is on it until you take it
-			off.
+			<strong>If you are not,</strong> other users and visitors see none of this.
+		</p>
+		<p>
+			Sign-up in tpom asks whether to show you on the public board, with yes already filled in:
+			pressing enter puts you on it, and you can answer no. <kbd>v</kbd> on the Settings tab hides
+			you at once. A new account is not on the board before the question is answered. An account
+			older than this choice is on it until you take it off.
 		</p>
 		<p>Your email address, to-dos and daily goal are never shown to others.</p>
 		<p>Whoever runs tpom can see what is stored.</p>

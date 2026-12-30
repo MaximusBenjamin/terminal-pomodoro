@@ -205,12 +205,12 @@ func TestNewAccountAnswersTheSetupQuestions(t *testing.T) {
 	m = keys(m, "enter")
 	m = keys(m, "ctrl+u")
 	m = typeText(m, "2,5")
-	m = keys(m, "enter", "enter", "enter") // goal; keep the detected time zone and no
+	m = keys(m, "enter", "enter", "enter") // goal; keep the detected time zone and yes
 	if m.outcome != Ready {
 		t.Fatalf("not done:\n%s", m.View())
 	}
 	f := w.account
-	if f.saved["display_name"] != "Nina" || f.saved["daily_goal_minutes"] != 150 || f.saved["timezone"] != "Asia/Tokyo" || f.saved["setup_done"] != true {
+	if f.saved["display_name"] != "Nina" || f.saved["daily_goal_minutes"] != 150 || f.saved["timezone"] != "Asia/Tokyo" || f.saved["listed"] != true || f.saved["setup_done"] != true {
 		t.Errorf("saved %v", f.saved)
 	}
 	if strings.Join(f.added, ",") != "maths,chemistry" {
@@ -459,20 +459,30 @@ func toBoardQuestion(w *world) Model {
 	return keys(m, "enter", "enter", "enter") // subjects, goal, time zone
 }
 
-func TestTheLastQuestionIsThePublicBoardAndEnterMeansNo(t *testing.T) {
-	for typed, want := range map[string]bool{"": false, "y": true, "yes": true, "n": false, "no": false} {
-		w := newWorld()
-		m := toBoardQuestion(w)
-		view := strings.Join(strings.Fields(m.View()), " ")
-		if m.outcome == Ready || !strings.Contains(view, boardQuestion) || !strings.Contains(view, "5 of 5") || !strings.Contains(view, "keeps no.") {
-			t.Fatalf("no question about the board:\n%s", m.View())
-		}
-		if typed != "" {
-			m = typeText(m, typed)
-		}
-		m = keys(m, "enter")
-		if m.outcome != Ready || w.account.saved["listed"] != want || w.account.saved["setup_done"] != true {
-			t.Errorf("%q: saved %v, want listed %v", typed, w.account.saved, want)
+// flat is the screen as running text, without the box around it.
+func flat(m Model) string {
+	return strings.Join(strings.Fields(strings.ReplaceAll(m.View(), "│", " ")), " ")
+}
+
+// The sizes the screens are checked at.
+var boardSizes = []tea.WindowSizeMsg{{Width: 80, Height: 24}, {Width: 60, Height: 20}}
+
+func TestTheLastQuestionIsThePublicBoardAndEnterMeansYes(t *testing.T) {
+	for _, size := range boardSizes {
+		for typed, want := range map[string]bool{"": true, "y": true, "yes": true, "n": false, "no": false} {
+			w := newWorld()
+			m := run(toBoardQuestion(w), size)
+			view := flat(m)
+			if m.outcome == Ready || !strings.Contains(view, boardQuestion) || !strings.Contains(view, "5 of 5") || !strings.Contains(view, "Enter keeps yes.") {
+				t.Fatalf("%v: no question about the board:\n%s", size, m.View())
+			}
+			if typed != "" {
+				m = typeText(m, typed)
+			}
+			m = keys(m, "enter")
+			if m.outcome != Ready || w.account.saved["listed"] != want || w.account.saved["setup_done"] != true {
+				t.Errorf("%v %q: saved %v, want listed %v", size, typed, w.account.saved, want)
+			}
 		}
 	}
 }
@@ -496,26 +506,28 @@ func TestTheBoardQuestionTakesOnlyYesOrNo(t *testing.T) {
 // leaves it alone.
 func TestEditKeepsTheBoardChoice(t *testing.T) {
 	name := "Max"
-	for _, listed := range []bool{true, false} {
-		for typed, want := range map[string]interface{}{"": nil, "y": true, "n": false} {
-			w := newWorld()
-			w.account.profile = api.Profile{DisplayName: &name, Timezone: "UTC", DailyGoalMinutes: 240, SetupDone: true, Listed: listed}
-			m := NewEdit(w.deps(), w.account)
-			m = run(m, m.Init()())
-			m = keys(m, "enter", "enter", "enter") // name, goal, time zone
-			def := "keeps no."
-			if listed {
-				def = "keeps yes."
-			}
-			if view := strings.Join(strings.Fields(m.View()), " "); !strings.Contains(view, boardQuestion) || !strings.Contains(view, def) {
-				t.Fatalf("listed %v: want %q:\n%s", listed, def, m.View())
-			}
-			if typed != "" {
-				m = typeText(m, typed)
-			}
-			m = keys(m, "enter")
-			if got := w.account.saved["listed"]; m.outcome != Ready || got != want {
-				t.Errorf("listed %v, %q: wrote %v, want %v", listed, typed, got, want)
+	for _, size := range boardSizes {
+		for _, listed := range []bool{true, false} {
+			for typed, want := range map[string]interface{}{"": nil, "y": true, "n": false} {
+				w := newWorld()
+				w.account.profile = api.Profile{DisplayName: &name, Timezone: "UTC", DailyGoalMinutes: 240, SetupDone: true, Listed: listed}
+				m := NewEdit(w.deps(), w.account)
+				m = run(run(m, size), m.Init()())
+				m = keys(m, "enter", "enter", "enter") // name, goal, time zone
+				def := "keeps no."
+				if listed {
+					def = "keeps yes."
+				}
+				if view := flat(m); !strings.Contains(view, boardQuestion) || !strings.Contains(view, def) {
+					t.Fatalf("%v listed %v: want %q:\n%s", size, listed, def, m.View())
+				}
+				if typed != "" {
+					m = typeText(m, typed)
+				}
+				m = keys(m, "enter")
+				if got := w.account.saved["listed"]; m.outcome != Ready || got != want {
+					t.Errorf("%v listed %v, %q: wrote %v, want %v", size, listed, typed, got, want)
+				}
 			}
 		}
 	}
@@ -534,7 +546,7 @@ func TestBoardQuestionAfterAFailedSave(t *testing.T) {
 	m = run(m, m.Init()())
 	m = typeText(keys(m, "enter", "enter", "enter"), "y") // name, goal, time zone
 	m = keys(m, "enter")
-	view := strings.Join(strings.Fields(strings.ReplaceAll(m.View(), "│", " ")), " ")
+	view := flat(m)
 	if m.outcome == Ready || strings.Contains(view, "keeps no") || !strings.Contains(view, "does not know whether this changed who sees you") ||
 		!strings.Contains(view, "ctrl+c quit") {
 		t.Fatalf("after a lost reply:\n%s", m.View())
@@ -553,9 +565,6 @@ func TestBoardQuestionAfterAFailedSave(t *testing.T) {
 // Every screen says who really sees what, and signing up shows where the
 // privacy page is.
 func TestTextsAboutWhoSeesYou(t *testing.T) {
-	flat := func(m Model) string {
-		return strings.Join(strings.Fields(strings.ReplaceAll(m.View(), "│", " ")), " ")
-	}
 	w := newWorld()
 	first := New(w.deps(), false)
 	for screen, c := range map[string]struct {

@@ -1,6 +1,6 @@
 # Install and set up tpom (instructions for an AI coding agent)
 
-tpom is a terminal pomodoro / study timer with a public board people can choose to join, synced through an account. Follow these steps in order. Run commands yourself where marked **You**; stop and hand over where marked **User**.
+tpom is a terminal pomodoro / study timer with a public leaderboard, synced through an account. Follow these steps in order. Run commands yourself where marked **You**; stop and hand over where marked **User**.
 
 ## Rules
 
@@ -61,7 +61,7 @@ Then run `tpom --version`. It must print a version.
 
 ## 3. Sign in or create an account
 
-tpom has one shared service. A new account is not on the public board unless its owner says yes in step 4; then anyone on the internet, also without an account, can see their name, hours, subjects and latest sessions. Tell the user this before they create an account. What is stored: https://tpom.maxbakker.com/privacy
+tpom has one shared service. Setup (step 4, or the first run of the app) asks a new account whether to be on the public board, with yes filled in; on it, anyone on the internet, also without an account, can see their name, hours, subjects and latest sessions. Tell the user this before they create an account. What is stored: https://tpom.maxbakker.com/privacy
 
 **You:** ask the user which applies:
 
@@ -94,22 +94,22 @@ Right after signing in, setup is still needed. `tpom setup` asks five questions 
 | Subjects | What they study, comma separated, e.g. `maths, biology` | at least one |
 | Daily goal in hours | Private to them | 0.25 to 16, e.g. `3` or `2.5` |
 | Time zone | Their IANA zone; days start at 4:00 AM there | e.g. `Europe/Amsterdam`; pressing enter keeps the detected one |
-| Show me on the public board? | Whether anyone on the internet may see their name, hours, subjects and latest sessions | `yes` or `no`; enter means no. **Ask them, and never choose yes for them** |
+| Show me on the public board? | Whether anyone on the internet may see their name, hours, subjects and latest sessions | `yes` or `no`; enter means yes, input that ends before this question means no. **Ask them and pass their answer; never answer for them** |
 
-**You:** run, with the answers substituted (one line per answer, in this order; leave the time zone line empty to keep the detected one; the last line stays `'no'` unless the user said yes, then `'yes'`):
+**You:** run, with the answers substituted (one line per answer, in this order; leave the time zone line empty to keep the detected one; the last line is the user's own answer, `'yes'` or `'no'`):
 
 ```bash
-printf '%s\n' 'NAME' 'SUBJECT1, SUBJECT2' 'GOAL_HOURS' '' 'no' | tpom setup
+printf '%s\n' 'NAME' 'SUBJECT1, SUBJECT2' 'GOAL_HOURS' '' 'YES_OR_NO' | tpom setup
 ```
 
 **Windows** (PowerShell). The first line makes non-ASCII names (accents, other scripts) arrive intact:
 
 ```powershell
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-'NAME', 'SUBJECT1, SUBJECT2', 'GOAL_HOURS', '', 'no' | tpom setup
+'NAME', 'SUBJECT1, SUBJECT2', 'GOAL_HOURS', '', 'YES_OR_NO' | tpom setup
 ```
 
-Notes: a new account has no subjects, so all five prompts appear in this order. tpom v0.10.2 and older asks only the first four, ignores the fifth line and leaves a new account off the board; if the user said yes, update tpom first (`brew upgrade tpom` or `tpom update`). It ends with `All set.` If it says `not logged in` (the lines after it are usage text; ignore them), go back to step 3. If it says `Use 1 to 24 characters`, `Enter hours...` or `Use a name like Europe/Amsterdam`, an answer was invalid: fix it and rerun. Pass names via quoting as above; do not interpolate untrusted text into the shell.
+Notes: a new account has no subjects, so all five prompts appear in this order. Never send the fifth line empty: that means yes. tpom v0.10.2 and older asks only the first four, ignores the fifth line and leaves a new account off the board; if the user said yes, update tpom first (`brew upgrade tpom` or `tpom update`). It ends with `All set.` If it says `not logged in` (the lines after it are usage text; ignore them), go back to step 3. If it says `Use 1 to 24 characters`, `Enter hours...` or `Use a name like Europe/Amsterdam`, an answer was invalid: fix it and rerun. Pass names via quoting as above; do not interpolate untrusted text into the shell.
 
 The user can also skip this step: running `tpom` once asks the same questions inside the app.
 

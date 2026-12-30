@@ -148,12 +148,12 @@ func Run(c Client, in io.Reader, out io.Writer) error {
 		fmt.Fprintln(out, "  Use a name like Europe/Amsterdam or America/New_York.")
 	}
 
-	// The public board. Enter keeps what a set up account has, and means no for
-	// a new one; so does the end of the input, as instructions that pipe only
-	// the answers above have it.
-	def := "no"
-	if p.SetupDone && p.Listed {
-		def = "yes"
+	// The public board. Enter keeps what a set up account has, and means yes for
+	// a new one. The end of the input means no for a new one: nobody was asked,
+	// as with instructions that pipe only the answers above.
+	def := "yes"
+	if p.SetupDone && !p.Listed {
+		def = "no"
 	}
 	var listed *bool
 	for {
@@ -165,7 +165,8 @@ func Run(c Client, in io.Reader, out io.Writer) error {
 		}
 		if v == "" {
 			if !p.SetupDone {
-				listed = new(bool)
+				enter := err == nil // not the end of the input
+				listed = &enter
 			}
 			break
 		}

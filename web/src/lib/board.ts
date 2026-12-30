@@ -7,7 +7,7 @@
 // Framework-free: the endpoint uses it to build its replies, the /board page
 // takes its types from it, and widgets may copy it.
 
-/** One row as public_leaderboard() returns it (everyone who chose to be on the board). */
+/** One row as public_leaderboard() returns it (everyone on the public board). */
 export interface BoardRow {
 	display_name: string;
 	handle: string | null;
@@ -199,7 +199,7 @@ export interface PageRow {
 export interface BoardPage {
 	generatedAt: string;
 	period: Period;
-	/** Everyone who chose to be on the board. */
+	/** Everyone on the public board. */
 	listed: number;
 	/** Those with time in the period. */
 	ranked: number;
