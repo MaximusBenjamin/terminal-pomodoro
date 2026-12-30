@@ -170,24 +170,41 @@ func toEditedZone(t *testing.T, w *world, size tea.WindowSizeMsg) Model {
 	return m
 }
 
-// From Settings the zone is asked: enter or auto is this computer's, anything
-// else what was typed.
+// Going through Settings to change the goal keeps the saved zone, whatever zone
+// the computer is in, also after going back to the question.
+func TestChangingTheGoalKeepsTheZone(t *testing.T) {
+	for _, here := range []string{"", "Asia/Tokyo", "Europe/Amsterdam", "Etc/GMT-1", "UTC"} {
+		for _, saved := range []string{"Asia/Tokyo", "America/New_York", "Etc/GMT+5", "UTC"} {
+			onComputer(t, here, strings.HasPrefix(here, "Etc/"))
+			w := newWorld()
+			name := "Max"
+			w.account.profile = api.Profile{DisplayName: &name, Timezone: saved, DailyGoalMinutes: 240, SetupDone: true}
+			m := NewEdit(w.deps(), w.account)
+			m = run(m, m.Init()())
+			m = keys(typeText(keys(m, "enter"), "3"), "enter") // name, goal
+			m = keys(m, "enter", "esc", "enter", "enter")      // zone, back, zone, board
+			if m.outcome != Ready || w.account.saved["timezone"] != saved || w.account.saved["daily_goal_minutes"] != 180 {
+				t.Errorf("computer %q, zone %q: saved %v", here, saved, w.account.saved)
+			}
+		}
+	}
+}
+
+// From Settings the zone is asked: auto is this computer's, anything else what
+// was typed, and enter keeps the saved one.
 func TestEditingTheZone(t *testing.T) {
 	for _, size := range boardSizes {
-		for typed, want := range map[string]string{"": "Europe/Amsterdam", "auto": "Europe/Amsterdam", "Tokyo": "Asia/Tokyo", "london": "Europe/London", "utc+2": "Etc/GMT-2"} {
+		for typed, want := range map[string]string{"auto": "Europe/Amsterdam", "Tokyo": "Asia/Tokyo", "london": "Europe/London", "utc+2": "Etc/GMT-2"} {
 			onComputer(t, "Europe/Amsterdam", false)
 			w := newWorld()
 			m := toEditedZone(t, w, size)
 			view := flat(m)
-			for _, s := range []string{"Enter or auto: this computer's, Europe/Amsterdam.", "Saved now: Asia/Tokyo.", "ctrl+c quit"} {
+			for _, s := range []string{"Enter keeps Asia/Tokyo.", "Type auto for this computer's, Europe/Amsterdam.", "ctrl+c quit"} {
 				if !strings.Contains(view, s) {
 					t.Fatalf("%v: no %q:\n%s", size, s, m.View())
 				}
 			}
-			if typed != "" {
-				m = typeText(m, typed)
-			}
-			m = keys(m, "enter")
+			m = keys(typeText(m, typed), "enter")
 			if !strings.Contains(flat(m), "Time zone: "+setup.ZoneLabel(want)+".") {
 				t.Errorf("%v %q: not said:\n%s", size, typed, m.View())
 			}
@@ -204,7 +221,7 @@ func TestEditingTheZone(t *testing.T) {
 	}
 }
 
-// A computer that cannot tell leaves the saved zone as the default.
+// A computer that cannot tell does not offer auto.
 func TestEditingTheZoneOnAComputerThatCannotTell(t *testing.T) {
 	onComputer(t, "", false)
 	w := newWorld()

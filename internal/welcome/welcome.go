@@ -556,9 +556,6 @@ func (m *Model) ask() tea.Cmd {
 		in.CharLimit = 5
 	case askTimezone:
 		m.def = m.answers.Timezone
-		if m.offersComputerZone() {
-			m.def = m.here
-		}
 		in.Placeholder = "london, new york or GMT+1"
 		in.CharLimit = 60
 	case askListed:
@@ -588,10 +585,6 @@ func (m Model) shownDefault() string {
 	}
 	return m.def
 }
-
-// offersComputerZone reports that enter on the time zone question takes the
-// computer's zone: in Settings, until the question has been answered.
-func (m Model) offersComputerZone() bool { return m.editing && !m.zoneTyped && m.here != "" }
 
 // zoneTaken reports that the computer's zone was taken without asking.
 func (m Model) zoneTaken() bool { return !m.offline && !slices.Contains(m.questions, askTimezone) }
@@ -949,14 +942,11 @@ func (m Model) viewSetup(w int) string {
 		q, hint = setup.ListedQuestion+" (y/n)", strings.ReplaceAll(setup.ListedExplain, "\n", " ")
 	}
 	b.WriteString(lipgloss.NewStyle().Bold(true).Render(q) + "\n")
-	switch {
-	case m.questions[m.q] == askTimezone && m.offersComputerZone():
-		hint += " Enter or auto: this computer's, " + setup.ZoneLabel(m.here) + "."
-		if now := m.answers.Timezone; now != m.here {
-			hint += " Saved now: " + setup.ZoneLabel(now) + "."
-		}
-	case m.def != "":
+	if m.def != "" {
 		hint += " Enter keeps " + m.shownDefault() + "."
+	}
+	if m.questions[m.q] == askTimezone && m.editing && m.here != "" {
+		hint += " Type auto for this computer's, " + setup.ZoneLabel(m.here) + "."
 	}
 	b.WriteString(wrap(hint, w, muted) + "\n\n")
 	in := m.input
