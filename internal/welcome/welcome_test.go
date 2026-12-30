@@ -10,6 +10,7 @@ import (
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/setup"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -457,6 +458,81 @@ func toBoardQuestion(w *world) Model {
 	m := toSubjects(w)
 	m = typeText(m, "maths")
 	return keys(m, "enter", "enter") // subjects, goal
+}
+
+// The first question of a sign-up says that the account is there already, with
+// the keys in view. Later questions, Settings and offline do not.
+func TestSignUpSaysTheAccountIsMade(t *testing.T) {
+	for _, size := range boardSizes {
+		w := newWorld()
+		m := keys(typeText(keys(run(New(w.deps(), false), size), "c"), "new@tpom.test"), "enter")
+		m = keys(typeText(keys(typeText(m, "rightpass"), "enter"), "rightpass"), "enter")
+		if view := flat(m); !strings.Contains(view, setup.AccountMade) || !strings.Contains(view, "Your name") || !strings.Contains(view, "ctrl+c quit") {
+			t.Fatalf("%v: first question:\n%s", size, m.View())
+		}
+		m = keys(typeText(m, "Nina"), "enter")
+		if strings.Contains(flat(m), setup.AccountMade) {
+			t.Errorf("%v: said again:\n%s", size, m.View())
+		}
+	}
+	name := "Max"
+	w := newWorld()
+	w.account.profile = api.Profile{DisplayName: &name, DailyGoalMinutes: 240, SetupDone: true}
+	edit := NewEdit(w.deps(), w.account)
+	for where, m := range map[string]Model{"Settings": run(edit, edit.Init()()), "offline": keys(New(w.deps(), false), "o")} {
+		if strings.Contains(flat(m), setup.AccountMade) {
+			t.Errorf("%s:\n%s", where, m.View())
+		}
+	}
+}
+
+// Leaving a sign-up, on the first question or a later one, keeps the account:
+// signing in comes back to the questions, and nothing puts the person on the
+// public board before the last one is answered.
+func TestLeavingSignUpAndSigningInAgain(t *testing.T) {
+	for _, answered := range [][]string{nil, {"Nina", "maths"}} {
+		w := newWorld()
+		m := keys(typeText(keys(New(w.deps(), false), "c"), "new@tpom.test"), "enter")
+		m = keys(typeText(keys(typeText(m, "rightpass"), "enter"), "rightpass"), "enter")
+		notListed := func() {
+			t.Helper()
+			if w.account.saved["listed"] != nil || w.account.saved["setup_done"] != nil {
+				t.Fatalf("after %v: saved %v", answered, w.account.saved)
+			}
+		}
+		for _, a := range answered {
+			m = keys(typeText(m, a), "enter")
+			notListed()
+			if a == "Nina" {
+				w.account.profile.DisplayName = &a // what the server has now
+			}
+		}
+		if m = keys(m, "ctrl+c"); m.outcome != Quit {
+			t.Fatalf("outcome %d", m.outcome)
+		}
+		notListed()
+
+		m = keys(typeText(keys(New(w.deps(), false), "s"), "new@tpom.test"), "enter")
+		m = keys(typeText(m, "rightpass"), "enter")
+		// Subjects added before leaving are not asked again.
+		questions := "1 of 4"
+		if answered != nil {
+			questions = "1 of 3"
+		}
+		if m.outcome == Ready || !strings.Contains(m.View(), questions) {
+			t.Fatalf("after %v, signing in again:\n%s", answered, m.View())
+		}
+		if answered == nil {
+			m = keys(typeText(m, "Nina"), "enter")
+			m = typeText(m, "maths")
+		}
+		m = keys(m, "enter", "enter") // name and goal, or subjects and goal
+		notListed()
+		m = keys(m, "enter")
+		if m.outcome != Ready || w.account.saved["listed"] != true || w.account.saved["setup_done"] != true {
+			t.Errorf("after %v, finished: outcome %d saved %v", answered, m.outcome, w.account.saved)
+		}
+	}
 }
 
 // flat is the screen as running text, without the box around it.

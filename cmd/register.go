@@ -7,6 +7,7 @@ import (
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/setup"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -56,6 +57,7 @@ var registerCmd = &cobra.Command{
 		}
 
 		fmt.Printf("Account created and logged in as %s\n", token.Email)
+		fmt.Println(setup.AccountMade)
 		fmt.Println("Setup asks whether to show you on the public board: enter means yes, or answer n.\nPrivacy: " + common.PrivacyURL)
 		reportOfflineMove()
 		return nil

@@ -925,6 +925,9 @@ func (m Model) viewSetup(w int) string {
 	if m.notice != "" && m.q == 0 {
 		b.WriteString(wrap(m.notice, w, okStyle) + "\n\n")
 	}
+	if m.q == 0 && !m.editing && !m.offline {
+		b.WriteString(wrap(setup.AccountMade, w, muted) + "\n\n")
+	}
 	if m.zoneTyped && m.err == "" && m.q > 0 && m.questions[m.q-1] == askTimezone {
 		b.WriteString(wrap(setup.ZoneUnderstood(m.answers.Timezone), w, okStyle) + "\n\n")
 	}

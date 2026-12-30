@@ -35,6 +35,10 @@ const (
 		"You can change this in Settings."
 )
 
+// AccountMade tells somebody signing up that leaving the questions does not
+// undo the account.
+const AccountMade = "Your account is made. If you stop here, sign in later to finish."
+
 // Needed reports whether first-run setup should run. A read error (offline,
 // or the database not migrated yet) means no: never block the timer on it.
 func Needed(c Client) bool {

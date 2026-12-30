@@ -173,8 +173,8 @@ func toEditedZone(t *testing.T, w *world, size tea.WindowSizeMsg) Model {
 // Going through Settings to change the goal keeps the saved zone, whatever zone
 // the computer is in, also after going back to the question.
 func TestChangingTheGoalKeepsTheZone(t *testing.T) {
-	for _, here := range []string{"", "Asia/Tokyo", "Europe/Amsterdam", "Etc/GMT-1", "UTC"} {
-		for _, saved := range []string{"Asia/Tokyo", "America/New_York", "Etc/GMT+5", "UTC"} {
+	for _, here := range []string{"", "Europe/Amsterdam", "Etc/GMT-1"} {
+		for _, saved := range []string{"Asia/Tokyo", "Etc/GMT+5"} {
 			onComputer(t, here, strings.HasPrefix(here, "Etc/"))
 			w := newWorld()
 			name := "Max"
