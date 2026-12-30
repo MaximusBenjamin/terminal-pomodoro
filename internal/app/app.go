@@ -315,7 +315,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.freeTimer()
 		text := msg.err.Error()
-		if !errors.Is(msg.err, api.ErrDeleteUnknown) {
+		if !errors.Is(msg.err, api.ErrDeleteUnknown) && !errors.Is(msg.err, api.ErrDeleteSignedOut) {
 			text = "Could not delete your account: " + text
 		}
 		m.settings.DeleteFailed(text)

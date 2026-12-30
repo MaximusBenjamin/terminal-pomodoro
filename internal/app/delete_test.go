@@ -34,13 +34,17 @@ func TestDeleteAccountFromSettings(t *testing.T) {
 			w.Write([]byte(`{"display_name":"Ann","timezone":"UTC","daily_goal_minutes":240,"setup_done":true}`))
 			return
 		}
+		if r.URL.Path == "/auth/v1/token" { // the sign-in cannot be renewed
+			w.WriteHeader(400)
+			return
+		}
 		w.Write([]byte(`[]`))
 	}))
 	t.Cleanup(srv.Close)
 	testhome.New(t)
 	t.Setenv(api.EnvSupabaseURL, srv.URL)
 	t.Setenv(api.EnvSupabaseAnonKey, "made-up-key")
-	if err := api.SaveAuth(api.AuthToken{AccessToken: "x.eyJzdWIiOiJ1c2VyLWEifQ.x", Email: "a@example.com"}); err != nil {
+	if err := api.SaveAuth(api.AuthToken{AccessToken: "x.eyJzdWIiOiJ1c2VyLWEifQ.x", RefreshToken: "spent", Email: "a@example.com"}); err != nil {
 		t.Fatal(err)
 	}
 	c, err := api.NewClient()
@@ -128,6 +132,14 @@ func TestDeleteAccountFromSettings(t *testing.T) {
 	am = m.(Model)
 	if view := ansi.Strip(am.View()); am.Deleted() || !strings.Contains(strings.Join(strings.Fields(view), " "), "does not know whether your account was deleted") {
 		t.Errorf("no answer:\n%s", view)
+	}
+
+	// A sign-in that cannot be renewed: perhaps because the account is gone.
+	status.Store(401)
+	m = ask(keys(m, "esc"))
+	am = m.(Model)
+	if view := strings.Join(strings.Fields(ansi.Strip(am.View())), " "); am.Deleted() || strings.Contains(view, "Could not delete") || !strings.Contains(view, "cannot tell whether your account") {
+		t.Errorf("sign-in over:\n%s", am.View())
 	}
 
 	status.Store(204)

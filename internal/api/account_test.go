@@ -157,6 +157,21 @@ func TestDeleteAccountReplies(t *testing.T) {
 	}
 }
 
+// After a lost reply the account may be gone, and then the sign-in can no
+// longer be renewed: that does not say the account is still there.
+func TestDeleteAccountSignInOver(t *testing.T) {
+	c, h := newDeletedHome(t) // its server refuses every renewal
+	c.refreshToken = "spent"
+	if err := SaveAuth(AuthToken{AccessToken: c.authToken, RefreshToken: "spent"}); err != nil {
+		t.Fatal(err)
+	}
+	h.replies = func(w http.ResponseWriter) { w.WriteHeader(401) }
+	err := c.DeleteAccount()
+	if err == nil || !strings.Contains(err.Error(), "cannot tell whether your account was deleted") {
+		t.Errorf("got %v", err)
+	}
+}
+
 // A second try after a lost reply is answered 204 too, and finishes.
 func TestDeleteAccountTriedAgain(t *testing.T) {
 	c, h := newDeletedHome(t)

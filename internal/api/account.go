@@ -14,6 +14,11 @@ import (
 // ErrDeleteUnknown means no answer says whether the account is still there.
 var ErrDeleteUnknown = errors.New("tpom does not know whether your account was deleted. Try again.")
 
+// ErrDeleteSignedOut means the sign-in ended before the server could be asked.
+// That also happens to an account that was deleted, its reply lost.
+var ErrDeleteSignedOut = errors.New("Your sign-in has ended, so tpom cannot tell whether your account was deleted. " +
+	"Run tpom login: if it still lets you in, delete again.")
+
 // DeleteAccount deletes the signed-in account and everything the server holds
 // of it. Nothing on this computer is touched (see RemoveDeletedAccount). It may
 // be tried again after ErrDeleteUnknown.
@@ -27,6 +32,8 @@ func (c *Client) DeleteAccount() error {
 	case err == nil, errors.As(err, &apiErr) && apiErr.Status >= 500,
 		errors.Is(err, errNoConnection), errors.As(err, &netErr), errors.Is(err, io.ErrUnexpectedEOF):
 		return ErrDeleteUnknown
+	case errors.Is(err, errSessionExpired):
+		return ErrDeleteSignedOut
 	}
 	return rpcError(err)
 }
