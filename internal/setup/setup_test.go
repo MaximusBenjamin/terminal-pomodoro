@@ -41,7 +41,7 @@ func TestNewAccountSetup(t *testing.T) {
 		"",                     // time zone: keep detected Asia/Tokyo
 	}, "\n") + "\n"
 	var out bytes.Buffer
-	if err := Run(f, strings.NewReader(in), &out); err != nil {
+	if err := Run(f, strings.NewReader(in), &out, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Join(f.added, ","); got != "maths,Biology" {
@@ -63,7 +63,7 @@ func TestExistingUserKeepsHabits(t *testing.T) {
 		habits:  []common.Habit{{ID: 1, Name: "maths"}},
 	}
 	var out bytes.Buffer
-	if err := Run(f, strings.NewReader("\n\nEurope/Amsterdam\n\n"), &out); err != nil {
+	if err := Run(f, strings.NewReader("\n\nEurope/Amsterdam\n\n"), &out, false); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.added) != 0 || f.saved["display_name"] != "Max" || f.saved["daily_goal_minutes"] != 240 || f.joined != "" {
@@ -77,7 +77,7 @@ func TestExistingUserKeepsHabits(t *testing.T) {
 func TestB10SetupGivesTwelveSubjectsTwelveColours(t *testing.T) {
 	f := &fake{profile: api.Profile{Timezone: "Europe/Amsterdam", DailyGoalMinutes: 240}}
 	in := "Sofie\ns1,s2,s3,s4,s5,s6,s7,s8,s9,s10,s11,s12\n\n\n"
-	if err := Run(f, strings.NewReader(in), &bytes.Buffer{}); err != nil {
+	if err := Run(f, strings.NewReader(in), &bytes.Buffer{}, false); err != nil {
 		t.Fatal(err)
 	}
 	seen := map[string]bool{}
@@ -106,7 +106,7 @@ func TestB11SetupKeepsAskingAboutALongName(t *testing.T) {
 			// Leaving at the question saves nothing.
 			f := &fake{profile: profile}
 			var out bytes.Buffer
-			if err := Run(f, strings.NewReader("Sofie\nmaths, "+long+"\n"), &out); err == nil {
+			if err := Run(f, strings.NewReader("Sofie\nmaths, "+long+"\n"), &out, false); err == nil {
 				t.Errorf("setup went past the subjects:\n%s", out.String())
 			}
 			if len(f.added) != 0 || f.saved != nil {
@@ -123,7 +123,7 @@ func TestB11SetupKeepsAskingAboutALongName(t *testing.T) {
 			forty := string(r[:40])
 			f = &fake{profile: profile}
 			in := "Sofie\nmaths, " + long + "\nmaths, " + forty + "\n\n\n"
-			if err := Run(f, strings.NewReader(in), &bytes.Buffer{}); err != nil {
+			if err := Run(f, strings.NewReader(in), &bytes.Buffer{}, false); err != nil {
 				t.Fatal(err)
 			}
 			if got := strings.Join(f.added, "|"); got != "maths|"+forty {
@@ -166,7 +166,7 @@ func TestSetupAsksAboutThePublicBoardLast(t *testing.T) {
 	} {
 		f := &fake{profile: api.Profile{Timezone: "Europe/Amsterdam", DailyGoalMinutes: 240}}
 		var out bytes.Buffer
-		if err := Run(f, strings.NewReader("Sofie\nmaths\n3\nUTC\n"+c.answers), &out); err != nil {
+		if err := Run(f, strings.NewReader("Sofie\nmaths\n3\nUTC\n"+c.answers), &out, false); err != nil {
 			t.Fatalf("%q: %v", c.answers, err)
 		}
 		if f.saved["listed"] != c.want || f.saved["setup_done"] != true {
@@ -194,7 +194,7 @@ func TestSetupKeepsAnExistingAccountsBoardChoice(t *testing.T) {
 				habits:  []common.Habit{{ID: 1, Name: "maths"}},
 			}
 			var out bytes.Buffer
-			if err := Run(f, strings.NewReader("\n\nUTC\n"+c.answer), &out); err != nil {
+			if err := Run(f, strings.NewReader("\n\nUTC\n"+c.answer), &out, false); err != nil {
 				t.Fatalf("listed %v, %q: %v", listed, c.answer, err)
 			}
 			if got := f.saved["listed"]; got != c.want {
@@ -223,7 +223,7 @@ func TestSetupSaysWhenTheBoardChoiceIsNotKnown(t *testing.T) {
 			saveErr: errors.New("EOF"),
 		}
 		var out bytes.Buffer
-		err := Run(f, strings.NewReader("\n\nUTC\n"+answer), &out)
+		err := Run(f, strings.NewReader("\n\nUTC\n"+answer), &out, false)
 		if err == nil || strings.Contains(err.Error(), unknown) != written || strings.Contains(out.String(), "All set") {
 			t.Errorf("%q: %v\n%s", answer, err, out.String())
 		}
@@ -234,8 +234,125 @@ func TestSetupSaysWhenTheBoardChoiceIsNotKnown(t *testing.T) {
 func TestSetupInputEndingEarlierSavesNothing(t *testing.T) {
 	for _, in := range []string{"", "Sofie\n", "Sofie\nmaths\n", "Sofie\nmaths\n3\n"} {
 		f := &fake{profile: api.Profile{Timezone: "Europe/Amsterdam", DailyGoalMinutes: 240}}
-		if err := Run(f, strings.NewReader(in), &bytes.Buffer{}); err == nil || f.saved != nil || f.added != nil {
+		if err := Run(f, strings.NewReader(in), &bytes.Buffer{}, false); err == nil || f.saved != nil || f.added != nil {
 			t.Errorf("%q: %v, saved %v added %v", in, err, f.saved, f.added)
+		}
+	}
+}
+
+// onComputer puts the test on a computer whose zone is tz.
+func onComputer(t *testing.T, tz string, fromClock bool) {
+	t.Helper()
+	was := ComputerZone
+	ComputerZone = func() (string, bool) { return tz, fromClock }
+	t.Cleanup(func() { ComputerZone = was })
+}
+
+// At a terminal a new account gets the computer's zone without being asked,
+// and is told so at the end.
+func TestSetupAtATerminalTakesTheComputersZone(t *testing.T) {
+	for _, c := range []struct {
+		tz        string
+		fromClock bool
+		said      string
+	}{
+		{"Asia/Tokyo", false, "Time zone: Asia/Tokyo, from this computer. Change it in Settings."},
+		{"Etc/GMT+3", true, "Time zone: UTC-3 (no summer time), from this computer's clock. Change it in Settings."},
+	} {
+		onComputer(t, c.tz, c.fromClock)
+		f := &fake{profile: api.Profile{Timezone: "Europe/Amsterdam", DailyGoalMinutes: 240}}
+		var out bytes.Buffer
+		if err := Run(f, strings.NewReader("Sofie\nmaths\n3\nn\n"), &out, true); err != nil {
+			t.Fatal(err)
+		}
+		if f.saved["timezone"] != c.tz || f.saved["listed"] != false || f.saved["setup_done"] != true {
+			t.Errorf("saved %v", f.saved)
+		}
+		text := out.String()
+		if strings.Contains(text, "Time zone (") || !strings.Contains(text, c.said) || !strings.Contains(text, "days start at 4:00") {
+			t.Errorf("output:\n%s", text)
+		}
+	}
+}
+
+// Piped input answers line by line, as the published instructions do: every
+// question is asked, in the same order, so that no answer moves to the public
+// board question, where an empty line means yes.
+func TestSetupWithPipedInputAsksEveryQuestion(t *testing.T) {
+	onComputer(t, "Asia/Tokyo", false)
+	for in, want := range map[string]struct {
+		tz     string
+		listed bool
+	}{
+		"Sofie\nmaths\n3\n\nno\n":              {"Asia/Tokyo", false},
+		"Sofie\nmaths\n3\nEurope/London\nno\n": {"Europe/London", false},
+		"Sofie\nmaths\n3\n\n":                  {"Asia/Tokyo", false}, // no fifth answer
+		"Sofie\nmaths\n3\n\nyes\n":             {"Asia/Tokyo", true},
+	} {
+		f := &fake{profile: api.Profile{Timezone: "Europe/Amsterdam", DailyGoalMinutes: 240}}
+		var out bytes.Buffer
+		if err := Run(f, strings.NewReader(in), &out, false); err != nil {
+			t.Fatalf("%q: %v", in, err)
+		}
+		if f.saved["timezone"] != want.tz || f.saved["listed"] != want.listed {
+			t.Errorf("%q: saved %v", in, f.saved)
+		}
+		text, at := out.String(), -1
+		for _, q := range []string{"Your name", "What do you study?", "Daily goal", "Time zone (", "Show me on the public board?"} {
+			i := strings.Index(text, q)
+			if i <= at {
+				t.Fatalf("%q: %q missing or out of order:\n%s", in, q, text)
+			}
+			at = i
+		}
+	}
+}
+
+func TestSetupAtATerminalAsksWhenTheZoneIsNotKnown(t *testing.T) {
+	onComputer(t, "", false)
+	f := &fake{profile: api.Profile{Timezone: "Europe/Amsterdam", DailyGoalMinutes: 240}}
+	var out bytes.Buffer
+	if err := Run(f, strings.NewReader("Sofie\nmaths\n3\nauto\nAustralia\ngmt+1\nn\n"), &out, true); err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	for _, want := range []string{"[Europe/Amsterdam]: ", "cannot be read", "Australia has more than one time zone: type a city, such as sydney",
+		"Time zone: UTC+1. A fixed offset has no summer time."} {
+		if !strings.Contains(text, want) {
+			t.Errorf("no %q in:\n%s", want, text)
+		}
+	}
+	if f.saved["timezone"] != "Etc/GMT-1" || strings.Contains(text, "from this computer") {
+		t.Errorf("saved %v:\n%s", f.saved, text)
+	}
+}
+
+// Running setup again on a set up account asks, with the saved zone as
+// default, at a terminal and piped; auto is this computer's.
+func TestSetupAgainKeepsTheSavedZone(t *testing.T) {
+	onComputer(t, "Europe/Amsterdam", false)
+	name := "Max"
+	for _, terminal := range []bool{true, false} {
+		for _, c := range []struct{ saved, typed, want, shown string }{
+			{"Asia/Tokyo", "", "Asia/Tokyo", "[Asia/Tokyo]: "},
+			{"Etc/GMT-1", "", "Etc/GMT-1", "[UTC+1]: "},
+			{"Etc/GMT-1", "UTC+1", "Etc/GMT-1", "[UTC+1]: "},
+			{"Asia/Tokyo", "auto", "Europe/Amsterdam", "[Asia/Tokyo]: "},
+			{"Asia/Tokyo", "united kingdom", "Europe/London", "[Asia/Tokyo]: "},
+		} {
+			f := &fake{
+				profile: api.Profile{DisplayName: &name, Timezone: c.saved, DailyGoalMinutes: 240, SetupDone: true},
+				habits:  []common.Habit{{ID: 1, Name: "maths"}},
+			}
+			var out bytes.Buffer
+			if err := Run(f, strings.NewReader("\n\n"+c.typed+"\n\n"), &out, terminal); err != nil {
+				t.Fatal(err)
+			}
+			text := out.String()
+			if f.saved["timezone"] != c.want || !strings.Contains(text, c.shown) ||
+				!strings.Contains(text, "auto: this computer's, Europe/Amsterdam") || strings.Contains(text, "from this computer") {
+				t.Errorf("terminal %v, saved %s, typed %q: saved %v:\n%s", terminal, c.saved, c.typed, f.saved, text)
+			}
 		}
 	}
 }

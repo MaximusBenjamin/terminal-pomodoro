@@ -73,7 +73,7 @@ go build -o tpom .
 tpom
 ```
 
-The first time, tpom asks whether to sign in, create an account or use it offline, then sets you up: your name (shown on the public board if you join it), your subjects, a daily goal, your time zone (days start at 4 AM there) and, last, whether to show you on the public board: yes, unless you answer no. Change them later on the Settings tab or with `tpom setup`. `tpom login` and `tpom register` do the same from the command line.
+The first time, tpom asks whether to sign in, create an account or use it offline, then sets you up: your name (shown on the public board if you join it), your subjects, a daily goal and, last, whether to show you on the public board: yes, unless you answer no. Your time zone (days start at 4 AM there) is taken from your computer; setup asks for it only when the computer cannot tell (and `tpom setup` also when its input is piped). Change these later on the Settings tab or with `tpom setup`. Where you type a time zone, a city (`london`), a country with one time zone (`uk`), an offset (`GMT+1`, which has no summer time) or `auto` for your computer's all work. `tpom login` and `tpom register` do the same from the command line.
 
 **Offline** keeps your subjects, sessions, todos and settings in `~/.pomo/offline.json` on this computer; everything but the Board works. To sign in later, press `s` on the Board or Settings tab. What you studied offline then moves to your account (the file is kept as `offline-uploaded-<date>.json`).
 

@@ -7,6 +7,7 @@ import (
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/setup"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 var setupCmd = &cobra.Command{
@@ -17,7 +18,7 @@ var setupCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		return setup.Run(c, os.Stdin, os.Stdout)
+		return setup.Run(c, os.Stdin, os.Stdout, term.IsTerminal(int(os.Stdin.Fd())))
 	},
 }
 

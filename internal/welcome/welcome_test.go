@@ -205,7 +205,7 @@ func TestNewAccountAnswersTheSetupQuestions(t *testing.T) {
 	m = keys(m, "enter")
 	m = keys(m, "ctrl+u")
 	m = typeText(m, "2,5")
-	m = keys(m, "enter", "enter", "enter") // goal; keep the detected time zone and yes
+	m = keys(m, "enter", "enter") // goal; keep yes
 	if m.outcome != Ready {
 		t.Fatalf("not done:\n%s", m.View())
 	}
@@ -329,7 +329,7 @@ func TestB10WelcomeGivesTwelveSubjectsTwelveColours(t *testing.T) {
 	m = typeText(m, "s1,s2,s3,s4,s5,s6,s7,s8")
 	m = keys(m, "enter", "esc", "ctrl+u")
 	m = typeText(m, "s1,s2,s3,s4,s5,s6,s7,s8,s9,s10,s11,s12")
-	m = keys(m, "enter", "enter", "enter", "enter")
+	m = keys(m, "enter", "enter", "enter")
 	if m.outcome != Ready {
 		t.Fatalf("not done:\n%s", m.View())
 	}
@@ -385,7 +385,7 @@ func TestB11WelcomeKeepsAskingAboutALongName(t *testing.T) {
 					m = typeText(m, "maths, "+forty)
 					m = keys(m, "enter", "enter") // subjects, goal
 					if mode == "signed in" {
-						m = keys(m, "enter", "enter") // time zone, public board
+						m = keys(m, "enter") // public board
 					}
 					if m.outcome != Ready {
 						t.Fatalf("40 characters refused:\n%s", m.View())
@@ -431,7 +431,7 @@ func TestSubjectsAreNotLostWhenSavingFails(t *testing.T) {
 			if !strings.Contains(m.View(), "not saved yet") {
 				t.Errorf("nothing said about the subjects:\n%s", m.View())
 			}
-			m = keys(m, "enter", "enter") // goal, time zone
+			m = keys(m, "enter") // goal
 			for range test.ends - 1 {
 				m = keys(m, "enter")
 				if m.outcome == Ready || f.saved["setup_done"] != nil || !strings.Contains(m.View(), down.Error()) {
@@ -456,7 +456,7 @@ const boardQuestion = "Show me on the public board?"
 func toBoardQuestion(w *world) Model {
 	m := toSubjects(w)
 	m = typeText(m, "maths")
-	return keys(m, "enter", "enter", "enter") // subjects, goal, time zone
+	return keys(m, "enter", "enter") // subjects, goal
 }
 
 // flat is the screen as running text, without the box around it.
@@ -473,7 +473,7 @@ func TestTheLastQuestionIsThePublicBoardAndEnterMeansYes(t *testing.T) {
 			w := newWorld()
 			m := run(toBoardQuestion(w), size)
 			view := flat(m)
-			if m.outcome == Ready || !strings.Contains(view, boardQuestion) || !strings.Contains(view, "5 of 5") || !strings.Contains(view, "Enter keeps yes.") {
+			if m.outcome == Ready || !strings.Contains(view, boardQuestion) || !strings.Contains(view, "4 of 4") || !strings.Contains(view, "Enter keeps yes.") {
 				t.Fatalf("%v: no question about the board:\n%s", size, m.View())
 			}
 			if typed != "" {

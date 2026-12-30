@@ -43,8 +43,10 @@ func Needed(c Client) bool {
 }
 
 // Run asks the setup questions on in/out and saves the answers. Enter keeps
-// the shown default.
-func Run(c Client, in io.Reader, out io.Writer) error {
+// the shown default. terminal says that in is a person typing, who is not asked
+// for the time zone of a new account when the computer knows it; piped input
+// answers every question in order, so there all of them are asked.
+func Run(c Client, in io.Reader, out io.Writer, terminal bool) error {
 	p, err := c.GetProfile()
 	if err != nil {
 		return fmt.Errorf("reading your settings: %w", err)
@@ -120,7 +122,7 @@ func Run(c Client, in io.Reader, out io.Writer) error {
 		goal = 240
 	}
 	for {
-		v, err := ask("Daily goal in hours", strconv.FormatFloat(float64(goal)/60, 'f', -1, 64))
+		v, err := ask("Daily goal in hours (days start at 4:00)", strconv.FormatFloat(float64(goal)/60, 'f', -1, 64))
 		if err != nil {
 			return err
 		}
@@ -132,20 +134,35 @@ func Run(c Client, in io.Reader, out io.Writer) error {
 	}
 
 	// Time zone
-	tz := DetectTimezone()
-	if tz == "" {
-		tz = p.Timezone
-	}
-	for {
-		v, err := ask("Time zone (days start at 4:00 there)", tz)
-		if err != nil {
-			return err
+	here, fromClock := ComputerZone()
+	tz := here
+	taken := terminal && !p.SetupDone && here != ""
+	if !taken {
+		// A set up account keeps its own, a new one gets the computer's.
+		if p.SetupDone || tz == "" {
+			tz = p.Timezone
 		}
-		if _, err := time.LoadLocation(v); err == nil && v != "" && v != "Local" {
-			tz = v
+		question := "Time zone (city, country or GMT+1; days start at 4:00 there)"
+		if p.SetupDone && here != "" {
+			question = fmt.Sprintf("Time zone (city, country or GMT+1; auto: this computer's, %s; days start at 4:00 there)", ZoneLabel(here))
+		}
+		for {
+			v, err := ask(question, ZoneLabel(tz))
+			if err != nil {
+				return err
+			}
+			if v == ZoneLabel(tz) && tz != "" {
+				break
+			}
+			typed, err := ParseZone(v)
+			if err != nil {
+				fmt.Fprintln(out, "  "+err.Error())
+				continue
+			}
+			tz = typed
+			fmt.Fprintln(out, "  "+ZoneUnderstood(tz))
 			break
 		}
-		fmt.Fprintln(out, "  Use a name like Europe/Amsterdam or America/New_York.")
 	}
 
 	// The public board. Enter keeps what a set up account has, and means yes for
@@ -179,6 +196,9 @@ func Run(c Client, in io.Reader, out io.Writer) error {
 
 	if err := Save(c, Answers{Name: name, Subjects: subjects, GoalMinutes: goal, Timezone: tz, Listed: listed}); err != nil {
 		return err
+	}
+	if taken {
+		fmt.Fprintln(out, ZoneTaken(tz, fromClock))
 	}
 	fmt.Fprintln(out, "All set. Change these any time with: tpom setup")
 	return nil
@@ -305,7 +325,8 @@ func ParseYesNo(s string) (yes, ok bool) {
 // cannot tell: $TZ if it names a zone, otherwise the system's own setting
 // (the /etc/localtime link on macOS and most Linux, the registry on Windows).
 func DetectTimezone() string {
-	if tz := strings.TrimPrefix(os.Getenv("TZ"), ":"); tz != "" {
+	// The server refuses these two, though they load here.
+	if tz := strings.TrimPrefix(os.Getenv("TZ"), ":"); tz != "" && tz != "localtime" && tz != "posixrules" {
 		if _, err := time.LoadLocation(tz); err == nil {
 			return tz
 		}

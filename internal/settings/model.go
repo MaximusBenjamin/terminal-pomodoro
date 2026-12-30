@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/setup"
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -549,7 +550,7 @@ func (m Model) View() string {
 			bits = append(bits, *m.profile.DisplayName)
 		}
 		if goal != "" {
-			bits = append(bits, goal, m.profile.Timezone)
+			bits = append(bits, goal, setup.ZoneLabel(m.profile.Timezone))
 		}
 		add(0, indent.Render(accent.Render("You  ")+strings.Join(bits, muted.Render(" · "))+"  "+helpEntry("p", "change")))
 		if m.profileOK {

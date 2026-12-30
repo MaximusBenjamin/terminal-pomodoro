@@ -86,7 +86,7 @@ If the user is told to confirm their email (error "Email not confirmed"), they o
 
 Only for a **new account** (`tpom register`). If the user signed in to an existing account, it is already set up: skip to step 5. (If unsure, ask the user whether this account has been used before.)
 
-Right after signing in, setup is still needed. `tpom setup` asks five questions as plain prompts. Ask the user these first, then answer them yourself by piping, so you never hold a password:
+Right after signing in, setup is still needed. `tpom setup`, with its input piped as below, asks five questions as plain prompts. Ask the user these first, then answer them yourself by piping, so you never hold a password:
 
 | Question | What to ask the user | Rules |
 |---|---|---|
@@ -109,9 +109,9 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 'NAME', 'SUBJECT1, SUBJECT2', 'GOAL_HOURS', '', 'YES_OR_NO' | tpom setup
 ```
 
-Notes: a new account has no subjects, so all five prompts appear in this order. Never send the fifth line empty: that means yes. tpom v0.10.2 and older asks only the first four, ignores the fifth line and leaves a new account off the board; if the user said yes, update tpom first (`brew upgrade tpom` or `tpom update`). It ends with `All set.` If it says `not logged in` (the lines after it are usage text; ignore them), go back to step 3. If it says `Use 1 to 24 characters`, `Enter hours...` or `Use a name like Europe/Amsterdam`, an answer was invalid: fix it and rerun. Pass names via quoting as above; do not interpolate untrusted text into the shell.
+Notes: a new account has no subjects, so all five prompts appear in this order. Never send the fifth line empty: that means yes. tpom v0.10.2 and older asks only the first four, ignores the fifth line and leaves a new account off the board; if the user said yes, update tpom first (`brew upgrade tpom` or `tpom update`). It ends with `All set.` If it says `not logged in` (the lines after it are usage text; ignore them), go back to step 3. If it says `Use 1 to 24 characters`, `Enter hours...`, `Use a name like Europe/Amsterdam`, `Not a time zone tpom knows` or `has more than one time zone`, an answer was invalid: fix it and rerun. Pass names via quoting as above; do not interpolate untrusted text into the shell.
 
-The user can also skip this step: running `tpom` once asks the same questions inside the app.
+The user can also skip this step: running `tpom` once asks the same questions inside the app, except the time zone, which it takes from the computer.
 
 ## 5. Verify
 

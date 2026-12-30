@@ -1,15 +1,15 @@
 // Package welcome is tpom's first screen when nobody is signed in: sign in,
 // create an account or use tpom offline, then the setup questions (name,
-// subjects, daily goal, time zone, public board), all inside the full-screen
-// app.
+// subjects, daily goal, public board, and the time zone when the computer does
+// not know it or it is being changed), all inside the full-screen app.
 package welcome
 
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
@@ -102,6 +102,9 @@ type Model struct {
 	input     textinput.Model
 	def       string // the current question's default: enter on an empty field takes it
 	answers   setup.Answers
+	here      string // the computer's time zone, "" when it cannot tell
+	fromClock bool   // here is only the clock's offset
+	zoneTyped bool   // the time zone question has been answered
 	// adding is held while subjects are added to the account: when they are
 	// answered, and again at the end for those that failed.
 	adding *sync.Mutex
@@ -243,6 +246,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.client = msg.client
 		m.outcome = Ready
+		if m.zoneTaken() {
+			m.notice = strings.TrimSpace(m.notice + "\n" + setup.ZoneTaken(m.answers.Timezone, m.fromClock))
+		}
 		return m, tea.Quit
 
 	case tea.KeyMsg:
@@ -493,8 +499,14 @@ func (m Model) startSetup(offline bool) (tea.Model, tea.Cmd) {
 		m.questions = append(m.questions, askSubjects)
 	}
 	m.questions = append(m.questions, askGoal)
+	m.here, m.fromClock = setup.ComputerZone()
+	m.zoneTyped = false
 	if !offline {
-		m.questions = append(m.questions, askTimezone, askListed)
+		// A new account gets the computer's zone without being asked.
+		if m.editing || m.here == "" {
+			m.questions = append(m.questions, askTimezone)
+		}
+		m.questions = append(m.questions, askListed)
 	}
 	if m.editing {
 		// Only what Settings cannot change itself; subjects are in Habits.
@@ -510,7 +522,7 @@ func (m Model) startSetup(offline bool) (tea.Model, tea.Cmd) {
 	if goal == 0 {
 		goal = 240
 	}
-	tz := setup.DetectTimezone()
+	tz := m.here
 	if tz == "" || (m.editing && m.profile.Timezone != "") {
 		tz = m.profile.Timezone
 	}
@@ -544,7 +556,10 @@ func (m *Model) ask() tea.Cmd {
 		in.CharLimit = 5
 	case askTimezone:
 		m.def = m.answers.Timezone
-		in.Placeholder = "Europe/Amsterdam"
+		if m.offersComputerZone() {
+			m.def = m.here
+		}
+		in.Placeholder = "london, new york or GMT+1"
 		in.CharLimit = 60
 	case askListed:
 		on := !m.profile.SetupDone || m.profile.Listed
@@ -558,13 +573,28 @@ func (m *Model) ask() tea.Cmd {
 		in.CharLimit = 5
 	}
 	if m.def != "" {
-		in.Placeholder = m.def
+		in.Placeholder = m.shownDefault()
 	}
 	in.CursorEnd()
 	in.Focus()
 	m.input = in
 	return textinput.Blink
 }
+
+// shownDefault is the current question's default as it is shown.
+func (m Model) shownDefault() string {
+	if m.questions[m.q] == askTimezone {
+		return setup.ZoneLabel(m.def)
+	}
+	return m.def
+}
+
+// offersComputerZone reports that enter on the time zone question takes the
+// computer's zone: in Settings, until the question has been answered.
+func (m Model) offersComputerZone() bool { return m.editing && !m.zoneTyped && m.here != "" }
+
+// zoneTaken reports that the computer's zone was taken without asking.
+func (m Model) zoneTaken() bool { return !m.offline && !slices.Contains(m.questions, askTimezone) }
 
 func (m Model) updateSetup(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
@@ -633,11 +663,16 @@ func (m Model) answer() (tea.Model, tea.Cmd) {
 		}
 		m.answers.GoalMinutes = goal
 	case askTimezone:
-		if _, err := time.LoadLocation(v); err != nil || v == "" || v == "Local" {
-			m.err = "Use a name like Europe/Amsterdam or America/New_York."
-			return m, nil
+		// The default is a zone already; what was typed has to be read.
+		if typed := strings.TrimSpace(m.input.Value()); typed != "" || v == "" {
+			tz, err := setup.ParseZone(typed)
+			if err != nil {
+				m.err = err.Error()
+				return m, nil
+			}
+			v = tz
 		}
-		m.answers.Timezone = v
+		m.answers.Timezone, m.zoneTyped = v, true
 	case askListed:
 		on, ok := setup.ParseYesNo(v)
 		if !ok {
@@ -676,6 +711,11 @@ func (m Model) keepAnswer() tea.Cmd {
 		field["display_name"] = m.answers.Name
 	case askGoal:
 		field["daily_goal_minutes"] = m.answers.GoalMinutes
+		if m.zoneTaken() {
+			// Not asked: saved here, so that it is there whoever quits at the
+			// question after this one.
+			field["timezone"] = m.answers.Timezone
+		}
 	case askTimezone:
 		field["timezone"] = m.answers.Timezone
 	default:
@@ -892,6 +932,9 @@ func (m Model) viewSetup(w int) string {
 	if m.notice != "" && m.q == 0 {
 		b.WriteString(wrap(m.notice, w, okStyle) + "\n\n")
 	}
+	if m.zoneTyped && m.err == "" && m.q > 0 && m.questions[m.q-1] == askTimezone {
+		b.WriteString(wrap(setup.ZoneUnderstood(m.answers.Timezone), w, okStyle) + "\n\n")
+	}
 	var q, hint string
 	switch m.questions[m.q] {
 	case askName:
@@ -899,15 +942,21 @@ func (m Model) viewSetup(w int) string {
 	case askSubjects:
 		q, hint = "What do you study?", "Your subjects, separated by commas. You choose one when you start the timer. If you join the public board, others see your hours per subject."
 	case askGoal:
-		q, hint = "Daily goal, in hours", "How long you want to study each day, for example 3 or 2.5. Only you see it."
+		q, hint = "Daily goal, in hours", "How long you want to study each day, for example 3 or 2.5. Only you see it. Days start at 4:00."
 	case askTimezone:
-		q, hint = "Time zone", "Your days start at 4:00 here, so a late night still counts for that day."
+		q, hint = "Time zone", "Days start at 4:00 there. Type a city, a country or GMT+1."
 	case askListed:
 		q, hint = setup.ListedQuestion+" (y/n)", strings.ReplaceAll(setup.ListedExplain, "\n", " ")
 	}
 	b.WriteString(lipgloss.NewStyle().Bold(true).Render(q) + "\n")
-	if m.def != "" {
-		hint += " Enter keeps " + m.def + "."
+	switch {
+	case m.questions[m.q] == askTimezone && m.offersComputerZone():
+		hint += " Enter or auto: this computer's, " + setup.ZoneLabel(m.here) + "."
+		if now := m.answers.Timezone; now != m.here {
+			hint += " Saved now: " + setup.ZoneLabel(now) + "."
+		}
+	case m.def != "":
+		hint += " Enter keeps " + m.shownDefault() + "."
 	}
 	b.WriteString(wrap(hint, w, muted) + "\n\n")
 	in := m.input
