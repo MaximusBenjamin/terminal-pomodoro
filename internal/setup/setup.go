@@ -193,6 +193,10 @@ type Answers struct {
 	Listed      *bool // on the public board
 }
 
+// ErrListedUnknown is in the error of a save that wrote the choice about the
+// public board and got no good answer: the server may have it, the reply lost.
+var ErrListedUnknown = errors.New("tpom does not know whether this changed who sees you: check in Settings")
+
 // Save adds the subjects that are not there yet and saves the settings,
 // marking setup done.
 func Save(c Client, a Answers) error {
@@ -210,6 +214,10 @@ func Save(c Client, a Answers) error {
 		fields["listed"] = *a.Listed
 	}
 	if err := c.SaveProfile(fields); err != nil {
+		if a.Listed != nil {
+			// The short reason: the whole one pushes the keys off a small screen.
+			return fmt.Errorf("saving your settings: %s\n%w", api.Reason(err), ErrListedUnknown)
+		}
 		return fmt.Errorf("saving your settings: %w", err)
 	}
 	return nil

@@ -194,6 +194,9 @@ func TestSettingsShowWhatIsSaved(t *testing.T) {
 
 		// Quick presses with a slow server: one request at a time.
 		for _, second := range []string{"", "503"} {
+			if c.key == "v" { // not pressed again while it saves: see below
+				continue
+			}
 			t.Run(c.name+"/quick "+second, func(t *testing.T) {
 				m, s := signedInSettings(t)
 				m, first := press(m, c.key)
@@ -434,7 +437,7 @@ func TestPublicBoardReadAgain(t *testing.T) {
 	m, s := signedInSettings(t)
 	m, _ = m.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
 	claims := func() bool {
-		return m.Hidden() || strings.Contains(ansi.Strip(m.View()), "Only you see your hours")
+		return m.Choice() == common.Hidden || strings.Contains(ansi.Strip(m.View()), "Only you see your hours")
 	}
 	if !claims() {
 		t.Fatalf("hidden, and not said:\n%s", m.View())
@@ -473,7 +476,9 @@ func TestPublicBoardReadAgain(t *testing.T) {
 
 // Over random presses, openings, background reads, changes on another computer,
 // failures and replies in any order: "no" is only on the screen when the server
-// has said it in answer to something asked since the tab was last opened.
+// has said it in answer to something asked since the tab was last opened;
+// neither "yes" nor "no" while a change is unanswered, nor after one without a
+// good answer until a read asked after that is answered.
 func TestPublicBoardNeverClaimsUnreadGenerated(t *testing.T) {
 	seed := time.Now().UnixNano()
 	if v := os.Getenv("TPOM_TEST_SEED"); v != "" {
@@ -496,12 +501,18 @@ func TestPublicBoardNeverClaimsUnreadGenerated(t *testing.T) {
 		var replies []reply
 		var trace []string
 		opened, saidAt := 0, 0 // the step of the last opening, and of the newest "no" heard
+		sending := false       // a change is not yet answered
+		failedAt := 0          // the step a change without a good answer was heard of
 		step := func(i int, quiet bool) {
 			switch n := rng.Intn(14); {
 			case n < 2 && !quiet:
 				trace = append(trace, "press v")
 				var cmd tea.Cmd
 				if m, cmd = press(m, "v"); cmd != nil {
+					if sending {
+						t.Fatalf("seed %d round %d: a second change while one is under way\n%s", seed, round, strings.Join(trace, "\n"))
+					}
+					sending = true
 					waiting = append(waiting, cmd)
 				}
 			case n < 4 && !quiet:
@@ -538,15 +549,28 @@ func TestPublicBoardNeverClaimsUnreadGenerated(t *testing.T) {
 				if r.hidden {
 					saidAt = max(saidAt, r.at)
 				}
+				switch msg := r.msg.(type) {
+				case savedMsg:
+					sending, failedAt = false, 0
+					if msg.err != nil {
+						failedAt = i
+					}
+				case ProfileLoadedMsg:
+					if !sending && r.at > failedAt {
+						failedAt = 0
+					}
+				}
 				var cmd tea.Cmd
 				if m, cmd = m.Update(r.msg); cmd != nil {
 					waiting = append(waiting, cmd)
 				}
 			}
-			// While a change is on its way the switch shows what was pressed.
-			_, sending := m.saving[setting{name: "listed"}]
-			if (m.Hidden() || !sending && shownListed(m) == 0) && saidAt < opened {
+			hidden := m.Choice() == common.Hidden || shownListed(m) == 0
+			if hidden && saidAt < opened {
 				t.Fatalf("seed %d round %d: claims hidden, opened at step %d, last heard at %d\n%s", seed, round, opened, saidAt, strings.Join(trace, "\n"))
+			}
+			if (sending || failedAt > 0) && (hidden || shownListed(m) != -1 || m.Choice() == common.Listed) {
+				t.Fatalf("seed %d round %d: claims while unanswered %v or unread since step %d\n%s\n%s", seed, round, sending, failedAt, m.View(), strings.Join(trace, "\n"))
 			}
 		}
 		i := 1
@@ -561,7 +585,7 @@ func TestPublicBoardNeverClaimsUnreadGenerated(t *testing.T) {
 		}
 		// Opened once more with the server answering: the screen says what it has.
 		m = drain(m, m.Reread())
-		if shownListed(m) != number(s.listed) || m.Hidden() == s.listed {
+		if shownListed(m) != number(s.listed) || (m.Choice() == common.Hidden) == s.listed {
 			t.Fatalf("seed %d round %d: screen %d, server listed %v\n%s", seed, round, shownListed(m), s.listed, strings.Join(trace, "\n"))
 		}
 	}

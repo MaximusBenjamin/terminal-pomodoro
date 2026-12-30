@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 )
 
 const hiddenText = "Only you see this row"
@@ -31,7 +33,7 @@ func TestHiddenRowSaysOnlyYouSeeIt(t *testing.T) {
 		if strings.Contains(plain(), hiddenText) {
 			t.Errorf("%s: says it before the settings are read:\n%s", name, plain())
 		}
-		m.SetHidden(true)
+		m.SetChoice(common.Hidden)
 		v := plain()
 		if strings.Count(v, hiddenText) != 1 {
 			t.Errorf("%s: lacks %q:\n%s", name, hiddenText, v)
@@ -51,10 +53,46 @@ func TestHiddenRowSaysOnlyYouSeeIt(t *testing.T) {
 				t.Errorf("%s: beside your row %v, want %v:\n%s", name, !c.beside, c.beside, v)
 			}
 		}
-		m.SetHidden(false)
+		m.SetChoice(common.Listed)
 		if strings.Contains(plain(), hiddenText) {
 			t.Errorf("%s: listed and still says it:\n%s", name, plain())
 		}
+	}
+}
+
+// Not known whether you are on the board: the note says so where "Only you see
+// this row" or how to join stood, and the table stays as it is.
+func TestBoardNoteWhileNotKnown(t *testing.T) {
+	sameNote := strings.NewReplacer(hiddenText, "NOTE", "log a session to join", "NOTE",
+		"checking who sees you", "NOTE", "who sees you: unknown", "NOTE")
+	for _, size := range [][2]int{{80, 24}, {60, 20}, {40, 20}} {
+		for _, mine := range []int{0, 1, 3, 12} {
+			for _, was := range []common.Choice{common.Hidden, common.Listed} {
+				m := board(t, &fakeClient{members: crowd(45, mine)}, size[0], size[1])
+				m.SetChoice(was)
+				before := screen(t, m)
+				note := was == common.Hidden || mine == 0
+				for choice, text := range map[common.Choice]string{common.Checking: "checking who sees you", common.Unchecked: "who sees you: unknown"} {
+					m.SetChoice(choice)
+					got := screen(t, m)
+					if strings.Contains(got, text) != note || strings.Contains(got, hiddenText) || strings.Contains(got, "log a session") ||
+						sameNote.Replace(got) != sameNote.Replace(before) {
+						t.Errorf("%v, place %d, was %v, now %v:\n%s\nwas:\n%s", size, mine, was, choice, got, before)
+					}
+				}
+				if m.SetChoice(was); screen(t, m) != before {
+					t.Errorf("%v, place %d: not back to:\n%s", size, mine, before)
+				}
+			}
+		}
+	}
+	// Nothing read yet: whoever is not known to be on the board is not told how
+	// to join it.
+	m := New(&fakeClient{members: crowd(5, 0)})
+	m.width, m.height = 74, 18
+	m, _ = m.Update(m.load()())
+	if v := m.View(); strings.Contains(v, "log a session") || !strings.Contains(v, "checking who sees you") {
+		t.Errorf("before the settings are read:\n%s", v)
 	}
 }
 

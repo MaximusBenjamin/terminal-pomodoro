@@ -28,6 +28,8 @@ type ProfileLoadedMsg struct {
 // profileFailedMsg says a read of the profile, begun at asked, got no answer.
 type profileFailedMsg struct{ asked time.Time }
 
+const couldNotCheck = "could not check."
+
 // setting is one value that is saved on its own.
 type setting struct {
 	name    string // "leeway", "minimum", "listed" or "counts"
@@ -84,6 +86,9 @@ type Model struct {
 	// unread is what stands for "no" while the server has not said it: a read
 	// is under way or failed. "Hidden" is never claimed meanwhile.
 	unread string
+	// unsaved is a change of the public board that got no good answer and has
+	// not been read back: the server may have it or not.
+	unsaved *savedMsg
 }
 
 // exportedMsg is what an export came to.
@@ -162,15 +167,19 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		// after it, and says nothing. An older answer comes too late.
 		if m.read(k, number(msg.Profile.Listed), msg.Asked) && !sending {
 			m.unread, m.stored[k] = "", msg.Asked
-		}
-		if m.listed != was {
-			m.lastErr = "" // "Not saved" was wrong: only the reply was lost
+			if m.listed != was {
+				m.lastErr = "" // "Not saved" was wrong: the server has it now
+			}
+			if f := m.unsaved; f != nil && number(m.listed) != f.value {
+				m.lastErr = "Not saved: " + api.Reason(f.err)
+			}
+			m.unsaved = nil
 		}
 		m.profileOK = true
 
 	case profileFailedMsg:
 		if k := (setting{name: "listed"}); !msg.asked.Before(m.stored[k]) {
-			m.unread, m.stored[k] = "could not check.", msg.asked
+			m.unread, m.stored[k] = couldNotCheck, msg.asked
 		}
 
 	case common.HabitsLoadedMsg:
@@ -251,9 +260,12 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			cmd := m.export()
 			return m, cmd
 		case "p":
-			return m, func() tea.Msg { return common.EditProfileRequestMsg{} }
+			// The questions would show the choice from before the change.
+			if !m.sending() {
+				return m, func() tea.Msg { return common.EditProfileRequestMsg{} }
+			}
 		case "v":
-			if m.profileOK && !m.client.Offline() && (m.listed || m.unread == "") {
+			if m.profileOK && !m.client.Offline() && !m.sending() && (m.listed || m.unread == "") {
 				return m, m.change(setting{name: "listed"}, number(!m.listed))
 			}
 		case "+", "=":
@@ -414,16 +426,20 @@ func (m Model) saved(msg savedMsg) (Model, tea.Cmd) {
 	if msg.err != nil {
 		m.set(k, m.saving[k])
 		delete(m.saving, k)
-		m.lastErr = "Not saved: " + api.Reason(msg.err)
 		if k.name == "listed" {
-			// The server may have it after all, the reply lost: ask, so
-			// that nobody reads "hidden" while they are not.
+			// The server may have it after all, the reply lost: ask before
+			// saying either.
+			m.unsaved = &msg
 			cmd := m.Reread()
 			return m, cmd
 		}
+		m.lastErr = "Not saved: " + api.Reason(msg.err)
 		return m, nil
 	}
 	m.stored[k] = time.Now()
+	if k.name == "listed" {
+		m.unsaved = nil
+	}
 	if k.name == "leeway" {
 		confirmed := m.settings
 		confirmed.LeewayDaysPerWeek = msg.value
@@ -451,11 +467,26 @@ func (m Model) Leeway() int {
 	return m.settings.LeewayDaysPerWeek
 }
 
-// Hidden reports that you are not on the public board: false until that has
-// been read, while it is read again or changed, and when it could not be.
-func (m Model) Hidden() bool {
+// sending reports that a change of the public board is not yet answered.
+func (m Model) sending() bool {
 	_, busy := m.saving[setting{name: "listed"}]
-	return m.profileOK && !m.listed && !busy && m.unread == ""
+	return busy
+}
+
+// Choice is whether you are on the public board, as far as the server has said:
+// neither is claimed while it is read or changed, or when it could not be read.
+func (m Model) Choice() common.Choice {
+	switch {
+	case m.sending():
+		return common.Checking
+	case m.unread == couldNotCheck:
+		return common.Unchecked
+	case m.unread != "" || !m.profileOK:
+		return common.Checking
+	case m.listed:
+		return common.Listed
+	}
+	return common.Hidden
 }
 
 // View renders the settings page. When the window is short, the
@@ -524,10 +555,16 @@ func (m Model) View() string {
 		if m.profileOK {
 			yes, who, keys := "no.", " Only you see your hours.", "  "+helpEntry("v", "change")
 			switch {
+			case m.sending():
+				yes, who, keys = "saving…", "", ""
+			// After a change without a good answer "yes" is not known either.
+			case m.unread != "" && (!m.listed || m.unsaved != nil):
+				yes, who, keys = m.unread, "", ""
+				if m.listed {
+					keys = "  " + helpEntry("v", "hide")
+				}
 			case m.listed:
 				yes, who = "yes.", " Anyone can see your name, hours, subjects and latest sessions."
-			case m.unread != "":
-				yes, who, keys = m.unread, "", ""
 			}
 			line := func(text string) string {
 				return indent.Render(accent.Render("On the public board: ") + text + keys)

@@ -262,3 +262,13 @@ type DeleteAccountMsg struct{}
 
 // SignOutRequestMsg asks the app to sign out and show the first screen.
 type SignOutRequestMsg struct{}
+
+// Choice is whether you are on the public board, as far as tpom knows.
+type Choice int
+
+const (
+	Checking  Choice = iota // not known yet: being read or saved
+	Unchecked               // the last read failed
+	Listed                  // on it
+	Hidden                  // not on it
+)

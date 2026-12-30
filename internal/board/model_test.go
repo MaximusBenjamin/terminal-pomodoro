@@ -108,6 +108,7 @@ func loaded(f *fakeClient) Model {
 	m := New(f)
 	m.width, m.height = 100, 30
 	m.now = func() time.Time { return now }
+	m.SetChoice(common.Listed)
 	m, _ = m.Update(m.load()())
 	return m
 }

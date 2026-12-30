@@ -5,6 +5,7 @@
 package welcome
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -234,6 +235,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.busy = false
 		if msg.err != nil {
 			m.err = msg.err.Error()
+			if errors.Is(msg.err, setup.ErrListedUnknown) {
+				// "Enter keeps no." may no longer be so: y or n is typed again.
+				m.def, m.input.Placeholder = "", ""
+			}
 			return m, nil
 		}
 		m.client = msg.client

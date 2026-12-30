@@ -81,7 +81,8 @@ type Model struct {
 	noticeAt time.Time // notices fade after noticeFor
 	period   Period    // the leaderboard in focus
 	offline  bool      // no account: the tab offers to sign in
-	hidden   bool      // you are not on the public board: your row says so
+	choice   common.Choice
+	hidden   bool // the last known choice was not to be on the public board
 
 	selected string // user id of the highlighted row; you, at first
 	hoverSeq int
@@ -123,8 +124,14 @@ func (m Model) IsTyping() bool { return false }
 // SetNotice shows a message on the board.
 func (m *Model) SetNotice(text string) { m.notice, m.noticeAt = text, m.now() }
 
-// SetHidden tells the board that nobody else sees your row.
-func (m *Model) SetHidden(hidden bool) { m.hidden = hidden }
+// SetChoice tells the board whether you are on the public board, as far as
+// that is known.
+func (m *Model) SetChoice(c common.Choice) {
+	m.choice = c
+	if c == common.Listed || c == common.Hidden {
+		m.hidden = c == common.Hidden
+	}
+}
 
 // SessionChanged forgets your own profile (a session was just saved or
 // dropped) and reloads the board, and your profile when it is open.

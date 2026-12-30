@@ -2,6 +2,7 @@ package setup
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 
@@ -16,11 +17,12 @@ type fake struct {
 	added   []string
 	colours []string
 	joined  string
+	saveErr error
 }
 
 func (f *fake) GetProfile() (api.Profile, error)           { return f.profile, nil }
 func (f *fake) ListHabits() ([]common.Habit, error)        { return f.habits, nil }
-func (f *fake) SaveProfile(m map[string]interface{}) error { f.saved = m; return nil }
+func (f *fake) SaveProfile(m map[string]interface{}) error { f.saved = m; return f.saveErr }
 func (f *fake) AddHabit(name, colour string) (int, error) {
 	f.added = append(f.added, name)
 	f.colours = append(f.colours, colour)
@@ -203,6 +205,25 @@ func TestSetupKeepsAnExistingAccountsBoardChoice(t *testing.T) {
 			if !strings.Contains(out.String(), def) {
 				t.Errorf("listed %v: default %q not shown:\n%s", listed, def, out.String())
 			}
+		}
+	}
+}
+
+// A save that writes the choice about the board and gets no good answer says
+// that it may have changed; one that leaves the choice alone does not.
+func TestSetupSaysWhenTheBoardChoiceIsNotKnown(t *testing.T) {
+	const unknown = "does not know whether this changed who sees you"
+	name := "Max"
+	for answer, written := range map[string]bool{"y\n": true, "n\n": true, "\n": false} {
+		f := &fake{
+			profile: api.Profile{DisplayName: &name, Timezone: "UTC", DailyGoalMinutes: 240, SetupDone: true},
+			habits:  []common.Habit{{ID: 1, Name: "maths"}},
+			saveErr: errors.New("EOF"),
+		}
+		var out bytes.Buffer
+		err := Run(f, strings.NewReader("\n\nUTC\n"+answer), &out)
+		if err == nil || strings.Contains(err.Error(), unknown) != written || strings.Contains(out.String(), "All set") {
+			t.Errorf("%q: %v\n%s", answer, err, out.String())
 		}
 	}
 }

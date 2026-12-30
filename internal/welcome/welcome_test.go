@@ -1,7 +1,9 @@
 package welcome
 
 import (
+	"context"
 	"errors"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +24,7 @@ type fakeClient struct {
 	addErr  func(try int) error // of a try to add a subject, from 1
 	stored  bool                // a failed try stored the subject after all
 	tries   int
+	saveErr error // of a save that marks setup done
 }
 
 func (f *fakeClient) Offline() bool                    { return f.offline }
@@ -30,7 +33,13 @@ func (f *fakeClient) GetProfile() (api.Profile, error) { return f.profile, nil }
 func (f *fakeClient) ListHabits() ([]common.Habit, error) {
 	return f.habits, nil
 }
-func (f *fakeClient) SaveProfile(m map[string]interface{}) error { f.saved = m; return nil }
+func (f *fakeClient) SaveProfile(m map[string]interface{}) error {
+	f.saved = m
+	if m["setup_done"] == true {
+		return f.saveErr
+	}
+	return nil
+}
 func (f *fakeClient) AddHabit(name, colour string) (int, error) {
 	f.tries++
 	var err error
@@ -509,6 +518,35 @@ func TestEditKeepsTheBoardChoice(t *testing.T) {
 				t.Errorf("listed %v, %q: wrote %v, want %v", listed, typed, got, want)
 			}
 		}
+	}
+}
+
+// A save without a good answer may have stored the choice about the board: the
+// screen says so, offers no default, and takes no empty answer.
+func TestBoardQuestionAfterAFailedSave(t *testing.T) {
+	name := "Max"
+	w := newWorld()
+	w.account.profile = api.Profile{DisplayName: &name, Timezone: "UTC", DailyGoalMinutes: 240, SetupDone: true}
+	// No answer: the choice may be stored all the same.
+	w.account.saveErr = &url.Error{Op: "Patch", URL: "https://abcdefghijklmnopqrst.supabase.co/rest/v1/user_settings?user_id=eq.00000000-0000-0000-0000-000000000000", Err: context.DeadlineExceeded}
+	m := NewEdit(w.deps(), w.account)
+	m = run(m, tea.WindowSizeMsg{Width: 60, Height: 20})
+	m = run(m, m.Init()())
+	m = typeText(keys(m, "enter", "enter", "enter"), "y") // name, goal, time zone
+	m = keys(m, "enter")
+	view := strings.Join(strings.Fields(strings.ReplaceAll(m.View(), "│", " ")), " ")
+	if m.outcome == Ready || strings.Contains(view, "keeps no") || !strings.Contains(view, "does not know whether this changed who sees you") ||
+		!strings.Contains(view, "ctrl+c quit") {
+		t.Fatalf("after a lost reply:\n%s", m.View())
+	}
+	w.account.saveErr, w.account.saved = nil, nil
+	m = keys(m, "ctrl+u", "enter")
+	if m.outcome == Ready || w.account.saved != nil || !strings.Contains(m.View(), "Type y or n.") {
+		t.Fatalf("empty answer: saved %v:\n%s", w.account.saved, m.View())
+	}
+	m = keys(typeText(m, "n"), "enter")
+	if m.outcome != Ready || w.account.saved["listed"] != false {
+		t.Errorf("saved %v", w.account.saved)
 	}
 }
 

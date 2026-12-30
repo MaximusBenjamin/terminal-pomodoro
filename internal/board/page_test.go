@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/testhome"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -87,6 +88,7 @@ func board(t *testing.T, c Client, width, height int) Model {
 	t.Helper()
 	m := New(c)
 	m.width, m.height = width-6, height-6
+	m.SetChoice(common.Listed)
 	m, _ = m.Update(m.load()())
 	return m
 }

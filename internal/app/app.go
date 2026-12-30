@@ -504,10 +504,10 @@ func (m *Model) setTab(t common.Tab) {
 }
 
 // reread reads again whether you are on the public board; until the answer is
-// in, the Board does not say that only you see your row.
+// in, the Board does not say that only you see your row, nor how to join.
 func (m *Model) reread() tea.Cmd {
 	cmd := m.settings.Reread()
-	m.board.SetHidden(m.settings.Hidden())
+	m.board.SetChoice(m.settings.Choice())
 	return cmd
 }
 
@@ -568,7 +568,7 @@ func (m *Model) updateSettings(msg tea.Msg) tea.Cmd {
 	prevLeeway := m.settings.Leeway()
 	var cmd tea.Cmd
 	m.settings, cmd = m.settings.Update(msg)
-	m.board.SetHidden(m.settings.Hidden())
+	m.board.SetChoice(m.settings.Choice())
 	if m.settings.Leeway() != prevLeeway {
 		m.stats.SetLeeway(m.settings.Leeway())
 		var statsCmd tea.Cmd

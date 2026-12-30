@@ -187,10 +187,13 @@ func headline(pg api.BoardPage, p Period) []string {
 	return []string{when}
 }
 
-// What your own row can say beside the gap to the next rank.
+// What your own row can say beside the gap to the next rank. All are as wide,
+// so that the table stays as it is when one takes the place of another.
 const (
-	toJoin  = "log a session to join"
-	onlyYou = "Only you see this row"
+	toJoin    = "log a session to join"
+	onlyYou   = "Only you see this row"
+	checking  = "checking who sees you"
+	unchecked = "who sees you: unknown"
 )
 
 // notes are what the board says to you: beside your row, or on a line
@@ -232,13 +235,25 @@ func (m Model) viewBoard(w int) string {
 	top = append(top, "")
 
 	beside, note := notes(pg, m.period)
-	if m.hidden {
+	// Who sees your row. While that is not known, it says neither that only
+	// you do nor how to join, in the place where one of the two was.
+	who := ""
+	switch {
+	case m.choice == common.Hidden:
+		who = onlyYou
+	case m.choice == common.Listed || !m.hidden && beside != toJoin:
+	case m.choice == common.Unchecked:
+		who = unchecked
+	default:
+		who = checking
+	}
+	if who != "" {
 		// The gap to the next rank stays beside your row; this then stands
 		// under the board. Logging a session does not make a hidden row join.
 		if beside == "" || beside == toJoin {
-			beside = onlyYou
+			beside = who
 		} else {
-			note = onlyYou
+			note = who
 		}
 	}
 	l := planLayout(pg.Rows, w, beside)
