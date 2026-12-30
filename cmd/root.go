@@ -436,8 +436,11 @@ func welcomeDeps() welcome.Deps {
 			}
 			return c, notice, nil
 		},
-		Offline: func() (welcome.Client, error) { return api.NewOfflineClient() },
-		SignOut: api.Logout,
+		Offline:     func() (welcome.Client, error) { return api.NewOfflineClient() },
+		SignOut:     api.Logout,
+		SendCode:    api.SendResetCode,
+		CheckCode:   api.VerifyResetCode,
+		SetPassword: api.SetResetPassword,
 	}
 }
 

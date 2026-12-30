@@ -12,9 +12,18 @@ const PrivacyURL = "https://tpom.maxbakker.com/privacy"
 // Contact is where someone who cannot sign in writes to.
 const Contact = "mail@maxbakker.com"
 
-// ForgotPassword is the help after a wrong password.
-const ForgotPassword = "Forgot it? If you are still signed in on another computer, set a new one there: " +
-	"Settings, n. Otherwise write to " + Contact + " from your account's address."
+// What follows a wrong password: in the app and after tpom login.
+const (
+	ForgotPasswordKey     = "Forgot your password? Press ctrl+f to get a code by mail."
+	ForgotPasswordCommand = "Forgot your password? Run: tpom reset-password"
+)
+
+// NoMail is for when the server cannot mail the code for a new password.
+const NoMail = "tpom cannot send mail right now, so no code was sent. Set a new password on a " +
+	"computer still signed in (Settings, n), or write to " + Contact + " from your account's address."
+
+// NewPasswordSet is what a changed password is answered with.
+const NewPasswordSet = "New password set. Other computers have to sign in again."
 
 // HabitSelectedMsg is sent when the user selects a habit.
 type HabitSelectedMsg struct {

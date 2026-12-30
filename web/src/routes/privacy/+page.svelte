@@ -57,6 +57,10 @@
 		<ul>
 			<li>Supabase keeps the accounts and data, in the EU (Ireland, AWS eu-west-1).</li>
 			<li>Cloudflare serves this website.</li>
+			<li>
+				Resend, a mail service, gets your email address when somebody asks for a password code
+				for it, and stores it in the United States.
+			</li>
 			<li>GitHub: the app looks there for a new version.</li>
 		</ul>
 		<p>Like any web service, they see your internet address when you connect to them.</p>

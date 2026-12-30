@@ -14,6 +14,7 @@ import (
 var loginCmd = &cobra.Command{
 	Use:   "login",
 	Short: "Log in to your tpom account",
+	Long:  "Log in to your tpom account. Forgot your password? Run: tpom reset-password",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		email, _ := cmd.Flags().GetString("email")
 		if email == "" {
@@ -62,5 +63,5 @@ func loginFailed(cmd *cobra.Command, err error) error {
 		return fmt.Errorf("login failed: %w", err)
 	}
 	cmd.SilenceUsage = true // nothing was typed wrong on the command line
-	return fmt.Errorf("Wrong email or password.\n%s", common.ForgotPassword)
+	return fmt.Errorf("Wrong email or password.\n%s", common.ForgotPasswordCommand)
 }

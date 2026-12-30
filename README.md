@@ -93,7 +93,8 @@ While you are not on the board, visitors and other users see none of this; you s
 ### Your account
 
 - **Sign out:** press `o` in Settings, or run `tpom logout`.
-- **New password:** press `n` in Settings (at least 6 characters). Your other computers then have to sign in again. Forgot it? If you are still signed in on another computer, set a new one there; otherwise write to the address on the [privacy page](https://tpom.maxbakker.com/privacy) from your account's address.
+- **New password:** press `n` in Settings (at least 6 characters). Your other computers then have to sign in again.
+- **Forgot your password:** press `ctrl+f` on the sign-in screen, or run `tpom reset-password`. tpom mails you a code, valid for 15 minutes, and you choose a new password. If no mail can be sent, write to the address on the [privacy page](https://tpom.maxbakker.com/privacy) from your account's address.
 - **Delete your account:** press `x` in Settings and type your email address. Your account, sessions, subjects, todos and settings are removed for good; you can [export them](#your-data) first. Exports and some other files on your computers stay.
 
 ## Usage

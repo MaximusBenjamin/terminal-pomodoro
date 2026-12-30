@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
@@ -37,6 +38,11 @@ type Deps struct {
 	Offline func() (Client, error)
 	// SignOut forgets the sign-in, to use another account.
 	SignOut func() error
+	// The steps of a forgotten password: api.SendResetCode, VerifyResetCode
+	// and SetResetPassword.
+	SendCode    func(email string) error
+	CheckCode   func(email, code string) (api.AuthToken, error)
+	SetPassword func(t api.AuthToken, password, unsure string) error
 }
 
 // Outcome is how the welcome screen ended.
@@ -56,6 +62,9 @@ const (
 	credsScreen
 	loadingScreen // signing in, reading the profile
 	setupScreen
+	resetEmailScreen // a forgotten password (reset.go)
+	resetCodeScreen
+	resetPasswordScreen
 )
 
 // choice is an option of the first screen.
@@ -89,8 +98,10 @@ type Model struct {
 	cursor choice
 	mode   choice // signIn or register on the credentials screen
 
-	fields []textinput.Model // email, password (, confirm password)
+	fields []textinput.Model // of the screen shown: email, password and so on
 	focus  int
+	reset  reset
+	now    func() time.Time
 
 	// Setup.
 	client    Client
@@ -120,7 +131,7 @@ type Model struct {
 // New returns the welcome screen. fromOffline: tpom is used offline and the
 // person asked to sign in; the third option then goes back to the app.
 func New(d Deps, fromOffline bool) Model {
-	m := Model{deps: d, fromOffline: fromOffline, width: 80, height: 24, adding: &sync.Mutex{}}
+	m := Model{deps: d, fromOffline: fromOffline, width: 80, height: 24, adding: &sync.Mutex{}, now: time.Now}
 	if fromOffline {
 		m.cursor = signIn
 	}
@@ -251,6 +262,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, tea.Quit
 
+	case codeSentMsg:
+		return m.codeSent(msg)
+
+	case codeCheckedMsg:
+		return m.codeChecked(msg)
+
+	case passwordSetMsg:
+		return m.passwordSet(msg)
+
 	case tea.KeyMsg:
 		if msg.String() == "ctrl+c" {
 			m.outcome = Quit
@@ -266,6 +286,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateCreds(msg)
 		case setupScreen:
 			return m.updateSetup(msg)
+		case resetEmailScreen, resetCodeScreen, resetPasswordScreen:
+			return m.updateReset(msg)
 		}
 		return m, nil
 	}
@@ -273,7 +295,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// The cursor blink of whichever field has focus.
 	var cmd tea.Cmd
 	switch m.screen {
-	case credsScreen:
+	case credsScreen, resetEmailScreen, resetCodeScreen, resetPasswordScreen:
 		if m.focus < len(m.fields) {
 			m.fields[m.focus], cmd = m.fields[m.focus].Update(msg)
 		}
@@ -374,6 +396,10 @@ func (m Model) updateCreds(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "esc":
 		m.screen, m.err = chooseScreen, ""
 		return m, nil
+	case "ctrl+f": // a letter would be typed into the field
+		if m.mode == signIn {
+			return m.startReset()
+		}
 	case "tab", "down":
 		m.focus = (m.focus + 1) % len(m.fields)
 		return m, m.focusField()
@@ -455,7 +481,7 @@ func friendlyAuthError(err error, registering bool) string {
 		if registering {
 			return wrong
 		}
-		return wrong + "\n" + common.ForgotPassword
+		return wrong + "\n" + common.ForgotPasswordKey
 	case strings.Contains(low, "already registered") || strings.Contains(low, "already been registered") || strings.Contains(low, "user_already_exists"):
 		return "There is already an account with this email. Press esc and choose Sign in."
 	case strings.Contains(low, "email not confirmed"):
@@ -792,6 +818,8 @@ func (m Model) View() string {
 		body = muted.Render(label)
 	case setupScreen:
 		body = m.viewSetup(w)
+	case resetEmailScreen, resetCodeScreen, resetPasswordScreen:
+		body = m.viewReset(w)
 	}
 	avail := max(1, m.height-4)
 	// A short window: first the gaps between the options go, then the
@@ -904,7 +932,11 @@ func (m Model) viewCreds(w int) string {
 	if m.mode == register {
 		action = "create account"
 	}
-	b.WriteString("\n" + keyHelp([]string{help("enter", "next / "+action), help("tab", "next field"), help("esc", "back")}, w))
+	keys := []string{help("enter", "next / "+action), help("tab", "next field"), help("esc", "back")}
+	if m.mode == signIn {
+		keys = append(keys, help("ctrl+f", "forgot password"))
+	}
+	b.WriteString("\n" + keyHelp(keys, w))
 	return b.String()
 }
 

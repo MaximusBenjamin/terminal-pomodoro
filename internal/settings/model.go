@@ -528,7 +528,7 @@ func (m Model) View() string {
 	case m.changing:
 		add(0, indent.Render(common.WarningStyle.Render("Setting the new password…")))
 	case m.changed:
-		add(0, indent.Render(common.SuccessStyle.Render("New password set. Other computers have to sign in again.")))
+		add(0, indent.Render(common.SuccessStyle.Render(common.NewPasswordSet)))
 	}
 	if m.confirmSignOut {
 		add(0, indent.Render(common.WarningStyle.Render("Sign out of "+m.client.Email()+"? Your hours stay in the account.")))

@@ -676,7 +676,7 @@ func TestWrongPasswordSaysWhatToDoWhenForgotten(t *testing.T) {
 		m = typeText(m, "nope")
 		m = keys(m, "enter")
 		text := strings.Join(strings.Fields(strings.ReplaceAll(ansi.Strip(m.View()), "│", "")), " ")
-		for _, want := range []string{"Wrong email or password.", "Forgot it?", "Settings, n.", common.Contact, "from your account's address.", "esc back"} {
+		for _, want := range []string{"Wrong email or password.", common.ForgotPasswordKey, "ctrl+f forgot password", "esc back"} {
 			if !strings.Contains(text, strings.Join(strings.Fields(want), " ")) {
 				t.Errorf("%dx%d: no %q in:\n%s", size.Width, size.Height, want, m.View())
 			}

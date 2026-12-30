@@ -31,7 +31,6 @@ func authRefusal(err error) (code, msg string) {
 
 // PasswordFailure says why SetPassword failed.
 func PasswordFailure(err error) string {
-	const unknown = "tpom does not know whether the password was changed. Try again."
 	code, msg := authRefusal(err)
 	var apiErr *APIError
 	var dial *net.OpError
@@ -44,7 +43,7 @@ func PasswordFailure(err error) string {
 	case code == "reauthentication_needed", strings.HasPrefix(code, "current_password_"):
 		return "The server does not allow this here."
 	case errors.As(err, &apiErr) && apiErr.Status >= 500:
-		return unknown
+		return PasswordUnsure
 	case apiErr != nil:
 		if msg == "" {
 			msg = Reason(err)
@@ -53,7 +52,7 @@ func PasswordFailure(err error) string {
 	case errors.Is(err, errNoConnection), errors.As(err, &dial) && dial.Op == "dial":
 		return "Not changed: no connection." // it never left this computer
 	case errors.As(err, &netErr), errors.Is(err, io.ErrUnexpectedEOF):
-		return unknown
+		return PasswordUnsure
 	}
 	return "Not changed: " + err.Error()
 }

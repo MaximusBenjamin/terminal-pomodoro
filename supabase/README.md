@@ -2,10 +2,44 @@
 
 The database, its tests and the edge functions.
 
-## Someone who cannot sign in
+## Mail: the code for a new password
 
-tpom sends no mail, so a forgotten password is replaced by hand. A person who is
-still signed in on one computer does not need this: Settings, `n`.
+tpom sends one kind of mail: a code that lets somebody who forgot their
+password choose a new one (`ctrl+f` at sign-in, or `tpom reset-password`). The
+mail goes through Resend. Until the settings below are made, the server cannot
+send it and tpom says so. `config.toml` does this for a local stack only; the
+live server is set in the dashboards.
+
+In Resend: add and verify the domain `tpom.maxbakker.com` (put the DNS records
+it shows at the domain), leave open and click tracking off, and make an API key
+that may only send, limited to that domain. The key goes into the Supabase
+dashboard and nowhere else: not into this repository.
+
+In the Supabase dashboard, under Authentication:
+
+| Page | Setting | Value |
+|---|---|---|
+| Emails, SMTP Settings | Enable custom SMTP | on |
+| | Sender email address | `noreply@tpom.maxbakker.com` |
+| | Sender name | `tpom` |
+| | Host | `smtp.resend.com` |
+| | Port number | `465` |
+| | Username | `resend` |
+| | Password | the Resend API key |
+| | Minimum interval per user | 60 seconds (tpom waits this long before it sends again) |
+| Rate Limits | Emails per hour | `30` |
+| Emails, Templates, Reset password | Subject | `Your tpom password code` |
+| | Body | all of [`templates/recovery.html`](templates/recovery.html) |
+| Sign In / Providers, Email | Email OTP expiration | `900` seconds (the mail and tpom say 15 minutes) |
+| | Email OTP length | `6` (tpom takes 6 to 10 digits) |
+
+Leave "Secure password change" and "Require current password" off. Then ask for
+a code for an account of your own and use it.
+
+## Someone who gets no code
+
+A person who is still signed in on one computer can set a new password there:
+Settings, `n`. Otherwise it is replaced by hand.
 
 1. The request must name an email address that has an account. Find it in the
    dashboard under Authentication, Users, and copy its user UID.

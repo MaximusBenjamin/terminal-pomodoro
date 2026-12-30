@@ -13,7 +13,7 @@ import (
 func TestLoginSaysWhatToDoWhenForgotten(t *testing.T) {
 	c := &cobra.Command{}
 	got := loginFailed(c, errors.New("login failed: Invalid login credentials")).Error()
-	if got != "Wrong email or password.\n"+common.ForgotPassword || !c.SilenceUsage {
+	if got != "Wrong email or password.\n"+common.ForgotPasswordCommand || !c.SilenceUsage {
 		t.Errorf("wrong password: %q, usage silenced %v", got, c.SilenceUsage)
 	}
 	got = loginFailed(&cobra.Command{}, errors.New("login request failed: no route to host")).Error()
