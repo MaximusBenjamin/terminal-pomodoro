@@ -221,7 +221,7 @@ func notes(pg api.BoardPage, p Period) (beside, under string) {
 
 func (m Model) viewBoard(w int) string {
 	pg := *m.page()
-	title := []string{titleStyle.Render("Everyone")}
+	title := []string{titleStyle.Render("Public board")}
 	for _, s := range headline(pg, m.period) {
 		title = append(title, muted.Render(s))
 	}

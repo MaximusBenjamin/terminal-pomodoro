@@ -132,7 +132,7 @@ func everyone() *fakeClient {
 func TestBoardShowsThisWeekAndWhoIsStudying(t *testing.T) {
 	m := loaded(everyone())
 	v := m.View()
-	for _, s := range []string{"Everyone", "2 people this week", "Mei", "Alex (you)",
+	for _, s := range []string{"Public board", "2 people this week", "Mei", "Alex (you)",
 		"studying now", "Mei 1h 20m", "enter profile", "←/→ all time"} {
 		if !strings.Contains(v, s) {
 			t.Errorf("board lacks %q:\n%s", s, v)

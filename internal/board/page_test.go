@@ -244,9 +244,9 @@ func TestHeadlinesAndNotes(t *testing.T) {
 		want    []string
 		not     []string
 	}{
-		{1, 1, []string{"Everyone  ·  this week", "You are the first one this week."}, []string{"person"}},
+		{1, 1, []string{"Public board  ·  this week", "You are the first one this week."}, []string{"person"}},
 		{1, 0, []string{"1 person this week", "log a session to join", "–"}, []string{"first one"}},
-		{0, 0, []string{"Everyone  ·  this week", "log a session to join"}, []string{"0 people"}},
+		{0, 0, []string{"Public board  ·  this week", "log a session to join"}, []string{"0 people"}},
 		{5, 3, []string{"5 people this week", "1 min to #2"}, []string{"you are", "┄"}},
 		{5, 1, []string{"5 people this week"}, []string{" to "}},
 		{45, 12, []string{"you are 12th of 45 this week", "1 min to #11"}, []string{"ahead of"}},
@@ -274,6 +274,19 @@ func TestHeadlinesAndNotes(t *testing.T) {
 	}
 	if got := formatGap(186); got != "3h 06m" {
 		t.Errorf("formatGap(186) = %q", got)
+	}
+}
+
+// Hidden people are not on the board, so its headline does not say "Everyone";
+// what it says fits at every width.
+func TestHeadlineDoesNotClaimEveryone(t *testing.T) {
+	for _, n := range []int{1, 5, 3000} {
+		for width := 32; width <= 130; width++ {
+			v := screen(t, board(t, &fakeClient{members: crowd(n, 1)}, width, 30))
+			if !strings.Contains(v, "Public board") || strings.Contains(v, "Everyone") {
+				t.Fatalf("%d people, width %d:\n%s", n, width, v)
+			}
+		}
 	}
 }
 
