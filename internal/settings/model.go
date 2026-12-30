@@ -25,6 +25,9 @@ type ProfileLoadedMsg struct {
 	Asked   time.Time // when the read began
 }
 
+// profileFailedMsg says a read of the profile, begun at asked, got no answer.
+type profileFailedMsg struct{ asked time.Time }
+
 // setting is one value that is saved on its own.
 type setting struct {
 	name    string // "leeway", "minimum", "listed" or "counts"
@@ -78,6 +81,9 @@ type Model struct {
 	// stored is when the server last took a write of each setting: a read
 	// begun before that is not used.
 	stored map[setting]time.Time
+	// unread is what stands for "no" while the server has not said it: a read
+	// is under way or failed. "Hidden" is never claimed meanwhile.
+	unread string
 }
 
 // exportedMsg is what an export came to.
@@ -111,16 +117,25 @@ func (m Model) Init() tea.Cmd {
 		}
 		return LeewayLoadedMsg{Leeway: leeway, Asked: asked}
 	}
-	return tea.Batch(loadLeeway, m.loadProfile)
+	return tea.Batch(loadLeeway, m.ReadProfile)
 }
 
-func (m Model) loadProfile() tea.Msg {
+// ReadProfile is the command that reads the profile.
+func (m Model) ReadProfile() tea.Msg {
 	asked := time.Now()
 	p, err := m.client.GetProfile()
 	if err != nil {
-		return nil
+		return profileFailedMsg{asked}
 	}
 	return ProfileLoadedMsg{Profile: p, Asked: asked}
+}
+
+// Reread reads the profile again: the choice to be on the public board may have
+// been changed elsewhere, so what was read before no longer counts.
+func (m *Model) Reread() tea.Cmd {
+	m.stored[setting{name: "listed"}] = time.Now()
+	m.unread = "checking…"
+	return m.ReadProfile
 }
 
 // Update handles key messages.
@@ -141,11 +156,22 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		m.profile = msg.Profile
 		m.read(setting{name: "minimum"}, msg.Profile.StreakMinMinutes, msg.Asked)
 		was := m.listed
-		m.read(setting{name: "listed"}, number(msg.Profile.Listed), msg.Asked)
+		k := setting{name: "listed"}
+		_, sending := m.saving[k]
+		// Answered while a change is on its way, it may be from before or
+		// after it, and says nothing. An older answer comes too late.
+		if m.read(k, number(msg.Profile.Listed), msg.Asked) && !sending {
+			m.unread, m.stored[k] = "", msg.Asked
+		}
 		if m.listed != was {
 			m.lastErr = "" // "Not saved" was wrong: only the reply was lost
 		}
 		m.profileOK = true
+
+	case profileFailedMsg:
+		if k := (setting{name: "listed"}); !msg.asked.Before(m.stored[k]) {
+			m.unread, m.stored[k] = "could not check.", msg.asked
+		}
 
 	case common.HabitsLoadedMsg:
 		m.problem = api.LoadProblem(msg.Err)
@@ -227,7 +253,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		case "p":
 			return m, func() tea.Msg { return common.EditProfileRequestMsg{} }
 		case "v":
-			if m.profileOK && !m.client.Offline() {
+			if m.profileOK && !m.client.Offline() && (m.listed || m.unread == "") {
 				return m, m.change(setting{name: "listed"}, number(!m.listed))
 			}
 		case "+", "=":
@@ -392,8 +418,8 @@ func (m Model) saved(msg savedMsg) (Model, tea.Cmd) {
 		if k.name == "listed" {
 			// The server may have it after all, the reply lost: ask, so
 			// that nobody reads "hidden" while they are not.
-			m.stored[k] = time.Now()
-			return m, m.loadProfile
+			cmd := m.Reread()
+			return m, cmd
 		}
 		return m, nil
 	}
@@ -408,6 +434,10 @@ func (m Model) saved(msg savedMsg) (Model, tea.Cmd) {
 		return m, m.write(k, shown)
 	}
 	delete(m.saving, k)
+	// The choice was to be checked when the server took this write: ask again.
+	if k.name == "listed" && m.unread != "" {
+		return m, m.ReadProfile
+	}
 	if k.name == "leeway" || k.name == "listed" {
 		// The app has given Stats the leeway already; the board is read again
 		// when it is opened, and Stats does not depend on who sees you.
@@ -422,10 +452,10 @@ func (m Model) Leeway() int {
 }
 
 // Hidden reports that you are not on the public board: false until that has
-// been read, and while a change of it is under way.
+// been read, while it is read again or changed, and when it could not be.
 func (m Model) Hidden() bool {
 	_, busy := m.saving[setting{name: "listed"}]
-	return m.profileOK && !m.listed && !busy
+	return m.profileOK && !m.listed && !busy && m.unread == ""
 }
 
 // View renders the settings page. When the window is short, the
@@ -492,12 +522,15 @@ func (m Model) View() string {
 		}
 		add(0, indent.Render(accent.Render("You  ")+strings.Join(bits, muted.Render(" · "))+"  "+helpEntry("p", "change")))
 		if m.profileOK {
-			yes, who := "no.", " Only you see your hours."
-			if m.listed {
+			yes, who, keys := "no.", " Only you see your hours.", "  "+helpEntry("v", "change")
+			switch {
+			case m.listed:
 				yes, who = "yes.", " Anyone can see your name, hours, subjects and latest sessions."
+			case m.unread != "":
+				yes, who, keys = m.unread, "", ""
 			}
 			line := func(text string) string {
-				return indent.Render(accent.Render("On the public board: ") + text + "  " + helpEntry("v", "change"))
+				return indent.Render(accent.Render("On the public board: ") + text + keys)
 			}
 			add(0, line(yes+who))
 			top[len(top)-1].short = line(yes)

@@ -400,7 +400,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				next = common.TimerTab
 			}
 			m.setTab(next)
-			return m, m.refreshTab()
+			cmd := m.refreshTab()
+			return m, cmd
 		}
 
 	case settings.LeewayLoadedMsg:
@@ -468,7 +469,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Background safety net: pull sessions/log/todos created on another device.
 		// Always re-arm; skip refreshing a view whose editor is mid-edit so an
 		// in-flight reload never clobbers what the user is typing.
-		cmds := []tea.Cmd{statsPollCmd(), sendPendingCmd(m.client)}
+		// Not reread: a "no" that still holds must not blink every time.
+		cmds := []tea.Cmd{statsPollCmd(), sendPendingCmd(m.client), m.settings.ReadProfile}
 		var cmd tea.Cmd
 		m.stats, cmd = m.stats.Update(common.StatsRefreshMsg{})
 		cmds = append(cmds, cmd)
@@ -501,8 +503,16 @@ func (m *Model) setTab(t common.Tab) {
 	m.board.SetActive(t == common.BoardTab)
 }
 
+// reread reads again whether you are on the public board; until the answer is
+// in, the Board does not say that only you see your row.
+func (m *Model) reread() tea.Cmd {
+	cmd := m.settings.Reread()
+	m.board.SetHidden(m.settings.Hidden())
+	return cmd
+}
+
 // refreshTab sends a refresh message to the newly active tab so it picks up changes.
-func (m Model) refreshTab() tea.Cmd {
+func (m *Model) refreshTab() tea.Cmd {
 	switch m.activeTab {
 	case common.LogTab:
 		return func() tea.Msg { return common.LogRefreshMsg{} }
@@ -513,7 +523,9 @@ func (m Model) refreshTab() tea.Cmd {
 	case common.HabitsTab:
 		return func() tea.Msg { return habits.RefreshMsg{} }
 	case common.BoardTab:
-		return m.board.Refresh()
+		return tea.Batch(m.board.Refresh(), m.reread())
+	case common.SettingsTab:
+		return m.reread()
 	}
 	return nil
 }
@@ -536,6 +548,9 @@ func (m Model) updateActiveTab(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.board, _ = m.board.Update(drawn)
 		m.board, cmd = m.board.Update(msg)
 		m.board, _ = m.board.Update(full)
+		if k, ok := msg.(tea.KeyMsg); ok && k.String() == "r" {
+			cmd = tea.Batch(cmd, m.reread())
+		}
 	case common.HabitsTab:
 		m.habits, cmd = m.habits.Update(msg)
 	case common.LogTab:

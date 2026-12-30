@@ -37,6 +37,10 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if r.Method == "GET" {
+		if s.mode == "down" { // no answer to a read
+			w.WriteHeader(503)
+			return
+		}
 		if r.URL.Path == "/rest/v1/habits" {
 			fmt.Fprintf(w, `[{"id":1,"name":"Maths","counts_for_streak":%v},{"id":2,"name":"Art","counts_for_streak":%v}]`, s.counts[1], s.counts[2])
 			return
@@ -421,6 +425,145 @@ func TestPublicBoardLostReply(t *testing.T) {
 	m = drain(m, cmd)
 	if view := ansi.Strip(m.View()); !s.listed || shownListed(m) != 1 || strings.Contains(view, "Not saved") {
 		t.Errorf("server %v, screen %d:\n%s", s.listed, shownListed(m), view)
+	}
+}
+
+// The choice is read again, and another computer may have changed it: nothing
+// says "hidden" until that read is answered, nor when it cannot be.
+func TestPublicBoardReadAgain(t *testing.T) {
+	m, s := signedInSettings(t)
+	m, _ = m.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
+	claims := func() bool {
+		return m.Hidden() || strings.Contains(ansi.Strip(m.View()), "Only you see your hours")
+	}
+	if !claims() {
+		t.Fatalf("hidden, and not said:\n%s", m.View())
+	}
+	for _, mode := range []string{"", "down"} {
+		s.listed = mode == "" // joined elsewhere; then left again, unreadably
+		s.set(mode)
+		cmd := m.Reread()
+		if claims() {
+			t.Errorf("%q: claimed before the answer:\n%s", mode, m.View())
+		}
+		m = drain(m, cmd)
+		if claims() {
+			t.Errorf("%q: claimed after it:\n%s", mode, m.View())
+		}
+	}
+	if view := ansi.Strip(m.View()); !strings.Contains(view, "On the public board: yes.") {
+		t.Errorf("what was last read as yes:\n%s", view)
+	}
+	s.listed = false
+	m = drain(m, m.ReadProfile) // a background read fails too
+	s.set("")
+	m = drain(m, m.Reread())
+	s.set("down")
+	m = drain(m, m.Reread())
+	view := ansi.Strip(m.View())
+	m, cmd := press(m, "v")
+	if claims() || cmd != nil || !strings.Contains(view, "On the public board: could not check.") {
+		t.Errorf("unreadable, was hidden: cmd %v:\n%s", cmd != nil, view)
+	}
+	s.set("")
+	if m = drain(m, m.Reread()); !claims() {
+		t.Errorf("readable again and hidden, not said:\n%s", m.View())
+	}
+}
+
+// Over random presses, openings, background reads, changes on another computer,
+// failures and replies in any order: "no" is only on the screen when the server
+// has said it in answer to something asked since the tab was last opened.
+func TestPublicBoardNeverClaimsUnreadGenerated(t *testing.T) {
+	seed := time.Now().UnixNano()
+	if v := os.Getenv("TPOM_TEST_SEED"); v != "" {
+		seed, _ = strconv.ParseInt(v, 10, 64)
+	}
+	t.Logf("TPOM_TEST_SEED=%d", seed)
+	rng := rand.New(rand.NewSource(seed))
+	first, s := signedInSettings(t)
+	rounds, _ := strconv.Atoi(os.Getenv("TPOM_TEST_ROUNDS"))
+	for round := range max(rounds, 2000) {
+		s.listed = rng.Intn(2) == 0
+		m, _ := New(first.client).Update(tea.WindowSizeMsg{Width: 100, Height: 40})
+		m = reload(t, m)
+		type reply struct {
+			msg    tea.Msg
+			at     int  // the step its request was made
+			hidden bool // the server's answer was "not listed"
+		}
+		var waiting []tea.Cmd
+		var replies []reply
+		var trace []string
+		opened, saidAt := 0, 0 // the step of the last opening, and of the newest "no" heard
+		step := func(i int, quiet bool) {
+			switch n := rng.Intn(14); {
+			case n < 2 && !quiet:
+				trace = append(trace, "press v")
+				var cmd tea.Cmd
+				if m, cmd = press(m, "v"); cmd != nil {
+					waiting = append(waiting, cmd)
+				}
+			case n < 4 && !quiet:
+				trace = append(trace, "open")
+				opened = i
+				waiting = append(waiting, m.Reread())
+			case n == 4 && !quiet:
+				trace = append(trace, "background read")
+				waiting = append(waiting, m.ReadProfile)
+			case n == 5 && !quiet:
+				s.listed = !s.listed
+				trace = append(trace, fmt.Sprintf("elsewhere: listed %v", s.listed))
+			case n < 10 && len(waiting) > 0:
+				j := rng.Intn(len(waiting))
+				mode := []string{"", "", "", "503", "lost", "down"}[rng.Intn(6)]
+				s.set(mode)
+				msg := waiting[j]()
+				s.set("")
+				ok := false
+				switch msg := msg.(type) {
+				case ProfileLoadedMsg:
+					ok = true
+				case savedMsg:
+					ok = msg.err == nil
+				}
+				trace = append(trace, fmt.Sprintf("request %q: %v", mode, msg))
+				replies = append(replies, reply{msg, i, ok && !s.listed})
+				waiting = append(waiting[:j], waiting[j+1:]...)
+			case len(replies) > 0:
+				j := rng.Intn(len(replies))
+				r := replies[j]
+				replies = append(replies[:j], replies[j+1:]...)
+				trace = append(trace, fmt.Sprintf("reply %v", r.msg))
+				if r.hidden {
+					saidAt = max(saidAt, r.at)
+				}
+				var cmd tea.Cmd
+				if m, cmd = m.Update(r.msg); cmd != nil {
+					waiting = append(waiting, cmd)
+				}
+			}
+			// While a change is on its way the switch shows what was pressed.
+			_, sending := m.saving[setting{name: "listed"}]
+			if (m.Hidden() || !sending && shownListed(m) == 0) && saidAt < opened {
+				t.Fatalf("seed %d round %d: claims hidden, opened at step %d, last heard at %d\n%s", seed, round, opened, saidAt, strings.Join(trace, "\n"))
+			}
+		}
+		i := 1
+		for ; i < 2+rng.Intn(40); i++ {
+			step(i, false)
+		}
+		for ; len(waiting)+len(replies) > 0; i++ {
+			step(i, true)
+		}
+		if m.unread == "checking…" {
+			t.Fatalf("seed %d round %d: every reply is in and it is still checking\n%s", seed, round, strings.Join(trace, "\n"))
+		}
+		// Opened once more with the server answering: the screen says what it has.
+		m = drain(m, m.Reread())
+		if shownListed(m) != number(s.listed) || m.Hidden() == s.listed {
+			t.Fatalf("seed %d round %d: screen %d, server listed %v\n%s", seed, round, shownListed(m), s.listed, strings.Join(trace, "\n"))
+		}
 	}
 }
 
