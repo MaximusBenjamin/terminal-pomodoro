@@ -1,7 +1,7 @@
--- Undo 20261230000000_listed_and_delete.sql: put back the functions it
--- replaced and drop delete_my_account(). The column user_settings.listed stays,
--- and with it everyone's choice, and so does the narrower policy on
--- group_members. No data is touched.
+-- Undo 20261230000000_listed_and_delete.sql: put back the functions and read
+-- policies it replaced and drop delete_my_account(). The column
+-- user_settings.listed stays, and with it everyone's choice, and so does the
+-- narrower policy on group_members. No data is touched.
 --
 -- Refused while anybody is hidden: the old functions would show them. To close
 -- the board instead, run close_boards.sql. After it, until the migration is
@@ -353,5 +353,22 @@ end;
 $$;
 
 drop function if exists public.delete_my_account();
+
+alter policy "Users manage own sessions" on public.sessions
+  using (auth.uid() = user_id);
+alter policy "Users manage own habits" on public.habits
+  using (auth.uid() = user_id);
+alter policy "Users manage own todos" on public.todos
+  using (auth.uid() = user_id);
+alter policy "Users manage own live_state" on public.live_state
+  using (auth.uid() = user_id);
+alter policy "Users manage own settings" on public.user_settings
+  using (auth.uid() = user_id);
+alter policy "Live status for friends" on public.live_status
+  using (public.can_see_live(user_id));
+alter policy "Members see their groups" on public.groups
+  using (public.is_member(id));
+alter policy "Members see each other" on public.group_members
+  using (user_id = (select auth.uid()));
 
 commit;

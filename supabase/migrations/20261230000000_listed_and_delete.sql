@@ -10,6 +10,8 @@
 --
 -- delete_my_account() removes the caller's account and everything in it.
 --
+-- Nobody can ask the database how many rows somebody else has (section 3).
+--
 -- The way back is supabase/rollback/20261230000000.sql; the emergency stop is
 -- supabase/rollback/close_boards.sql.
 
@@ -361,11 +363,53 @@ begin
 end;
 $$;
 
--- 3. The old groups -----------------------------------------------------------
+-- 3. What the tables give -----------------------------------------------------
 
--- Members no longer read each other's rows, which hold their user ids.
-alter policy "Members see each other" on public.group_members
-  using (user_id = (select auth.uid()));
+-- PostgREST answers "Prefer: count=planned" with the planner's guess of how many
+-- rows match, and the guess does not care who may see them: anyone could count a
+-- hidden person's sessions, to-dos and subjects, and test other people's to-do
+-- texts by range filters, which the planner answers from a sample of them.
+--
+-- So every read policy ends in four terms that are true for every row, but that
+-- the planner expects 1 row in 200 to pass, each. Its guess is then always 1.
+-- They belong inside the policy: in a restrictive policy of their own they keep
+-- auth.uid() = user_id from using its index. A new table that can be read needs
+-- them too (supabase/tests/no_row_estimates_test.sql fails without).
+--
+-- group_members: members no longer read each other's rows, which hold their
+-- user ids.
+alter policy "Users manage own sessions" on public.sessions using (
+  auth.uid() = user_id
+  and num_nonnulls(user_id) = 1 and num_nonnulls(user_id, user_id) = 2
+  and num_nonnulls(user_id, user_id, user_id) = 3 and num_nonnulls(user_id, user_id, user_id, user_id) = 4);
+alter policy "Users manage own habits" on public.habits using (
+  auth.uid() = user_id
+  and num_nonnulls(user_id) = 1 and num_nonnulls(user_id, user_id) = 2
+  and num_nonnulls(user_id, user_id, user_id) = 3 and num_nonnulls(user_id, user_id, user_id, user_id) = 4);
+alter policy "Users manage own todos" on public.todos using (
+  auth.uid() = user_id
+  and num_nonnulls(user_id) = 1 and num_nonnulls(user_id, user_id) = 2
+  and num_nonnulls(user_id, user_id, user_id) = 3 and num_nonnulls(user_id, user_id, user_id, user_id) = 4);
+alter policy "Users manage own live_state" on public.live_state using (
+  auth.uid() = user_id
+  and num_nonnulls(user_id) = 1 and num_nonnulls(user_id, user_id) = 2
+  and num_nonnulls(user_id, user_id, user_id) = 3 and num_nonnulls(user_id, user_id, user_id, user_id) = 4);
+alter policy "Users manage own settings" on public.user_settings using (
+  auth.uid() = user_id
+  and num_nonnulls(user_id) = 1 and num_nonnulls(user_id, user_id) = 2
+  and num_nonnulls(user_id, user_id, user_id) = 3 and num_nonnulls(user_id, user_id, user_id, user_id) = 4);
+alter policy "Live status for friends" on public.live_status using (
+  public.can_see_live(user_id)
+  and num_nonnulls(user_id) = 1 and num_nonnulls(user_id, user_id) = 2
+  and num_nonnulls(user_id, user_id, user_id) = 3 and num_nonnulls(user_id, user_id, user_id, user_id) = 4);
+alter policy "Members see their groups" on public.groups using (
+  public.is_member(id)
+  and num_nonnulls(id) = 1 and num_nonnulls(id, id) = 2
+  and num_nonnulls(id, id, id) = 3 and num_nonnulls(id, id, id, id) = 4);
+alter policy "Members see each other" on public.group_members using (
+  user_id = (select auth.uid())
+  and num_nonnulls(user_id) = 1 and num_nonnulls(user_id, user_id) = 2
+  and num_nonnulls(user_id, user_id, user_id) = 3 and num_nonnulls(user_id, user_id, user_id, user_id) = 4);
 
 -- 4. Delete your own account --------------------------------------------------
 

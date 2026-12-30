@@ -37,6 +37,13 @@ create function pg_temp.settings(k text) returns public.user_settings language s
   select * from public.user_settings where user_id = pg_temp.id(k)
 $$;
 
+-- A read policy as Postgres prints it: the rule, and the four terms that are
+-- always true and keep the row estimate at 1 (no_row_estimates_test.sql).
+create function pg_temp.read(rule text, c text) returns text language sql as $$
+  select format('(%1$s AND (num_nonnulls(%2$s) = 1) AND (num_nonnulls(%2$s, %2$s) = 2) AND '
+    '(num_nonnulls(%2$s, %2$s, %2$s) = 3) AND (num_nonnulls(%2$s, %2$s, %2$s, %2$s) = 4))', rule, c)
+$$;
+
 -- People ----------------------------------------------------------------------
 
 insert into auth.users (id, email) select id, key || '@example.com' from t_who;
@@ -189,15 +196,15 @@ begin
   from pg_policies where schemaname = 'public';
   perform pg_temp.eq('policies', got, array[
     'group_members | Members leave | DELETE {authenticated} | (user_id = ( SELECT auth.uid() AS uid)) | ',
-    'group_members | Members see each other | SELECT {authenticated} | (user_id = ( SELECT auth.uid() AS uid)) | ',
+    'group_members | Members see each other | SELECT {authenticated} | ' || pg_temp.read('(user_id = ( SELECT auth.uid() AS uid))', 'user_id') || ' | ',
     'group_members | Members set their own sharing | UPDATE {authenticated} | (user_id = ( SELECT auth.uid() AS uid)) | (user_id = ( SELECT auth.uid() AS uid))',
-    'groups | Members see their groups | SELECT {authenticated} | is_member(id) | ',
-    'habits | Users manage own habits | ALL {public} | (auth.uid() = user_id) | (auth.uid() = user_id)',
-    'live_state | Users manage own live_state | ALL {public} | (auth.uid() = user_id) | (auth.uid() = user_id)',
-    'live_status | Live status for friends | SELECT {authenticated} | can_see_live(user_id) | ',
-    'sessions | Users manage own sessions | ALL {public} | (auth.uid() = user_id) | (auth.uid() = user_id)',
-    'todos | Users manage own todos | ALL {public} | (auth.uid() = user_id) | (auth.uid() = user_id)',
-    'user_settings | Users manage own settings | ALL {public} | (auth.uid() = user_id) | (auth.uid() = user_id)']);
+    'groups | Members see their groups | SELECT {authenticated} | ' || pg_temp.read('is_member(id)', 'id') || ' | ',
+    'habits | Users manage own habits | ALL {public} | ' || pg_temp.read('(auth.uid() = user_id)', 'user_id') || ' | (auth.uid() = user_id)',
+    'live_state | Users manage own live_state | ALL {public} | ' || pg_temp.read('(auth.uid() = user_id)', 'user_id') || ' | (auth.uid() = user_id)',
+    'live_status | Live status for friends | SELECT {authenticated} | ' || pg_temp.read('can_see_live(user_id)', 'user_id') || ' | ',
+    'sessions | Users manage own sessions | ALL {public} | ' || pg_temp.read('(auth.uid() = user_id)', 'user_id') || ' | (auth.uid() = user_id)',
+    'todos | Users manage own todos | ALL {public} | ' || pg_temp.read('(auth.uid() = user_id)', 'user_id') || ' | (auth.uid() = user_id)',
+    'user_settings | Users manage own settings | ALL {public} | ' || pg_temp.read('(auth.uid() = user_id)', 'user_id') || ' | (auth.uid() = user_id)']);
 
   select array_agg(relname::text) into got from pg_class
   where relnamespace = 'public'::regnamespace
