@@ -137,6 +137,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			m.rebuild()
 		}
 	case common.StatsRefreshMsg:
+		m.g = false
 		return m, m.loadData()
 	case tea.WindowSizeMsg:
 		// The scroll stays: the app makes the tab lower for a key press and
@@ -216,7 +217,8 @@ func (m *Model) down(lines int) {
 func (m *Model) up(lines int) {
 	switch {
 	case m.scroll > 0:
-		m.scroll -= lines
+		// The places down stopped at, counted from the top.
+		m.scroll = (m.scroll - 1) / lines * lines
 	case !narrow(m.width, m.height) && m.at() > 0:
 		m.open(m.at() - 1)
 		m.scroll = m.most()

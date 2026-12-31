@@ -1,6 +1,7 @@
 package stats
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -50,9 +51,10 @@ func TestTheHeatmapIsOnTheFirstPageAtEverySize(t *testing.T) {
 	ss, habits := history(400, 6)
 	d := dataOf(ss, habits, 30, sampleToday)
 	pal := newPalette(hex("#0d1117"), hex("#e6edf3"), termenv.TrueColor)
-	// 74x18 is what an 80x24 terminal leaves; 17 with a line under the tab.
+	// 74x18 is what an 80x24 terminal leaves; 15 with the quit question under
+	// the tab.
 	for w := 74; w <= 200; w += 2 {
-		for h := 17; h <= 80; h++ {
+		for h := 15; h <= 80; h++ {
 			c := render(d, pal, style{}, 0, 0, 0, w, h, "")
 			out := text(c)
 			if n := heatRows(c, pal, h-1); n != 7 {
@@ -213,6 +215,33 @@ func TestTheSmallViewShowsTheHeatmapWhenItAllFits(t *testing.T) {
 		out := text(pageOf(d, termenv.TrueColor, 0, 54, h))
 		if got, want := strings.Contains(out, "Dec"), h == 34; got != want || !strings.Contains(out, "All time") {
 			t.Errorf("%d high: heatmap %v:\n%s", h, got, out)
+		}
+	}
+}
+
+// However high the window, k and ctrl+u stop where j and ctrl+d did.
+func TestUpStopsWhereDownDid(t *testing.T) {
+	ss, habits := gapped()
+	for _, keys := range [][2]string{{"j", "k"}, {"ctrl+d", "ctrl+u"}} {
+		for h := 8; h <= 30; h++ {
+			m := statsOf(80, h, ss, habits)
+			at := func() string { return fmt.Sprintf("%d@%d", m.at(), m.scroll) }
+			down := []string{at()}
+			for range 100 {
+				if m = key(m, keys[0]); at() != down[len(down)-1] {
+					down = append(down, at())
+				}
+			}
+			up := []string{at()}
+			for range 100 {
+				if m = key(m, keys[1]); at() != up[len(up)-1] {
+					up = append(up, at())
+				}
+			}
+			slices.Reverse(up)
+			if !slices.Equal(down, up) {
+				t.Fatalf("%d high: %s passes %v, %s %v", h, keys[0], down, keys[1], up)
+			}
 		}
 	}
 }

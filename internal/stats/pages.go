@@ -63,6 +63,10 @@ func (d *data) maxBack(n int) int { return pages[d.visible()[n]].back(d) }
 
 // maxScroll is how many lines of page n are out of view in a height of h.
 func (d *data) maxScroll(n, h int) int {
+	// Today gives up its week before the heat map scrolls out of view.
+	if d.visible()[n] == 0 && h-2 >= heatFits {
+		return 0
+	}
 	return max(0, pages[d.visible()[n]].least(d)-(h-2))
 }
 
@@ -184,9 +188,22 @@ func (p page) todayPage(b box) {
 	}
 	// Too low for a panel each: one panel, with the week as a line.
 	if b.h < 3+numbersH+heatPanelH {
-		in := p.panel(b)
-		p.figureRow(box{in.x, in.y, in.w, 5}, figs)
-		y := in.y + 5 + min(1, max(0, in.h-14))
+		outer := b
+		if outer.h == heatFits {
+			// The bottom edge falls below the page, and Sunday takes its row.
+			outer.h++
+		}
+		in := p.panel(outer)
+		// A line under the tab can leave no row for the sentences.
+		rows := 5
+		if in.h < 13 {
+			rows = 4
+			for i := range figs {
+				figs[i].line = ""
+			}
+		}
+		p.figureRow(box{in.x, in.y, in.w, rows}, figs)
+		y := in.y + rows + min(1, max(0, in.h-14))
 		p.recentHeat(box{in.x, y, in.w, 0})
 		if y+9 <= in.y+in.h {
 			p.weekLineAt(in.x, in.y+in.h-1, in.w)
@@ -207,7 +224,8 @@ func (p page) todayPage(b box) {
 	p.weekSection(rest)
 }
 
-const numbersH, heatPanelH = 7, 10
+// heatFits is the lowest Today with the numbers and the whole heat map.
+const numbersH, heatPanelH, heatFits = 7, 10, 13
 
 type fig struct{ name, number, line string }
 
@@ -263,12 +281,10 @@ func (d *data) recentWeeks(w int) (first time.Time, weeks int) {
 }
 
 // recentHeat is the month names and the seven days of the newest weeks that
-// fit, from the top of b. A whole year stands in the middle.
+// fit, from the top of b, in the middle.
 func (p page) recentHeat(b box) {
 	first, weeks := p.d.recentWeeks(b.w)
-	if weeks >= 52 {
-		b.x += max(0, (b.w-3-2*weeks)/2)
-	}
+	b.x += max(0, (b.w-3-2*weeks)/2)
 	p.heat(b, first, p.d.today, p.d.first(), p.d.today, 2, p.d.days)
 }
 
