@@ -32,6 +32,8 @@ type mine struct {
 	profile api.UserProfile
 	streak  StreakResult
 	today   time.Time // UTC midnight of today's key
+	// todayCounts: today already counts for the streak.
+	todayCounts bool
 }
 
 // buildMine works your profile out from all your sessions (newest first),
@@ -118,7 +120,7 @@ func buildMine(ss []api.SessionWithHabit, habits []common.Habit, name string, mi
 	if first, ok := time.Parse(dayKey, p.FirstDay); ok == nil {
 		p.BestStreak = max(st.CurrentStreak, longestStreak(streakSecs, minMinutes, leeway, first, today))
 	}
-	return mine{profile: p, streak: st, today: today}
+	return mine{profile: p, streak: st, today: today, todayCounts: streakSecs[todayKey] >= max(1, minMinutes*60)}
 }
 
 // longestStreak is the longest run under the streak rule (see streak.go)
