@@ -14,7 +14,7 @@ func TestNarrowList(t *testing.T) {
 	if !inOrder(out, "Today", "All time", "Streak", "This week", "maths", "physics") || strings.Contains(out, "latin") {
 		t.Errorf("the list:\n%s", out)
 	}
-	if out := plain(statsOf(114, 7, ss, habits).View()); !strings.Contains(out, "All time") || strings.Contains(out, "tab next") {
+	if out := plain(statsOf(114, 7, ss, habits).View()); !strings.Contains(out, "All time") || strings.Contains(out, "j/k move") {
 		t.Errorf("a low tab:\n%s", out)
 	}
 	if out := plain(statsOf(40, 10, nil, habits).View()); !strings.Contains(out, "No sessions yet.") || strings.Contains(out, "0m") {
@@ -50,7 +50,7 @@ func TestNarrowScrollsAndFits(t *testing.T) {
 	}
 	m := press(statsOf(40, 3, ss, habits), "down")
 	m, _ = m.Update(tea.WindowSizeMsg{Width: 114, Height: 29})
-	if out := plain(m.View()); !strings.Contains(out, "This week") || !strings.Contains(out, "tab next") {
+	if out := plain(m.View()); !strings.Contains(out, "This week") || !strings.Contains(out, "j/k move") {
 		t.Errorf("back to the pages:\n%s", out)
 	}
 }

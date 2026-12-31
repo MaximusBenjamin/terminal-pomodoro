@@ -3,6 +3,7 @@ package stats
 import (
 	"fmt"
 	"math/rand"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -76,8 +77,8 @@ func TestDaysJustUnderAnHourStayApart(t *testing.T) {
 	for i, secs := range []int{59*60 + 30, 59*60 + 59, 3600} {
 		ss = append(ss, api.SessionWithHabit{HabitID: h.ID, HabitName: h.Name, StartTime: faultNow.AddDate(0, 0, i-2).Add(-6 * time.Hour), ActualSecs: secs})
 	}
-	out := text(pageOf(dataOf(ss, []common.Habit{h}, 0, faultNow), termenv.TrueColor, 0, 74, 18))
-	if !strings.Contains(out, "1h00  1h00  1h00") {
+	out := text(pageOf(dataOf(ss, []common.Habit{h}, 0, faultNow), termenv.TrueColor, 0, 74, 36))
+	if got := regexp.MustCompile(`1h 00m {3,}1h 00m {3,}1h 00m`); !got.MatchString(out) {
 		t.Errorf("week day labels:\n%s", out)
 	}
 }

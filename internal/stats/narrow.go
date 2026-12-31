@@ -31,7 +31,29 @@ func (d *data) rows(note string) []row {
 	return out
 }
 
-func (p page) list(rows []row, scroll int) {
+// plain draws the list, with the heatmap after the numbers when all of it
+// fits.
+func (p page) plain(rows []row, scroll int) {
+	const numbers, heat = 3, 10
+	if len(p.d.sessions) == 0 || p.w < 20 || p.h < len(rows)+heat {
+		p.list(rows, 0, scroll)
+		return
+	}
+	p.list(rows[:numbers], 0, 0)
+	if termBg == nil {
+		// Marks in the terminal's own colour, small so the rows stay apart:
+		// none, some, two hours and more.
+		p.mono, p.shades = true, "·▫▫▪▪"
+		p.faint.code, p.accent.code = "own", "own"
+		for i := range p.tones {
+			p.tones[i].code = "own"
+		}
+	}
+	p.recentHeat(box{0, numbers + 1, p.w, 0})
+	p.list(rows[numbers:], numbers+heat, 0)
+}
+
+func (p page) list(rows []row, top, scroll int) {
 	// The values stand in one column, after the longest name there is room for.
 	nameW := 0
 	for _, r := range rows {
@@ -41,7 +63,8 @@ func (p page) list(rows []row, scroll int) {
 	}
 	nameW = max(0, min(nameW, p.w-10))
 	rows = rows[max(0, min(scroll, len(rows)-p.h)):]
-	for y, r := range rows[:min(p.h, len(rows))] {
+	for i, r := range rows[:max(0, min(p.h-top, len(rows)))] {
+		y := top + i
 		if r.value == "" {
 			p.text(0, y, fit(r.name, p.w), p.muted, false)
 			continue

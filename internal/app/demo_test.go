@@ -17,7 +17,7 @@ import (
 //	TPOM_SUPABASE_URL=http://127.0.0.1:1 TPOM_SUPABASE_ANON_KEY=made-up \
 //	TPOM_DEMO=year TPOM_DEMO_HOME=$(mktemp -d) go test -count=1 -run TestWriteDemoAccount ./internal/app
 //
-// TPOM_DEMO is year, long, badweek, threedays, new, many or short.
+// TPOM_DEMO is year, long, badweek, threedays, new, many, short or gaps.
 func TestWriteDemoAccount(t *testing.T) {
 	state, home := os.Getenv("TPOM_DEMO"), os.Getenv("TPOM_DEMO_HOME")
 	if state == "" || home == "" {
@@ -51,6 +51,12 @@ func TestWriteDemoAccount(t *testing.T) {
 		colour := common.SubjectColors[i%len(common.SubjectColors)]
 		if state == "many" && i == 9 {
 			colour = common.SubjectColors[0]
+		}
+		if state == "gaps" {
+			if i > 3 {
+				break
+			}
+			name = []string{"mathematics", "japanese", "programming", "finance"}[i]
 		}
 		ids[i], err = c.AddHabit(name, colour)
 		must(err)
@@ -171,6 +177,34 @@ func TestWriteDemoAccount(t *testing.T) {
 				lengths, subjects = append(lengths, 20+r.Intn(281)), append(subjects, r.Intn(len(names)))
 			}
 			lay(ago, lengths, subjects)
+		}
+	case "gaps":
+		// Months of nothing, a heavy summer, and two subjects this week.
+		monday := (int(today.Weekday()) + 6) % 7 // days back
+		for ago := 270; ago > monday; ago-- {
+			h := 0.0
+			switch {
+			case ago > 255, ago > 205 && ago < 235:
+				h = 1
+			case ago > 115 && ago < 205:
+				h = 1.5 + 2.5*r.Float64()
+			case ago > 6 && ago < 28:
+				h = 1.2
+			}
+			if r.Float64() > .25 {
+				hours(ago, h, func() int { return []int{0, 0, 0, 1, 2}[r.Intn(5)] })
+			}
+		}
+		for ago := monday; ago >= 0; ago-- {
+			minutes := []int{132, 132, 47, 25, 40, 0, 0}[monday-ago]
+			if ago == 0 {
+				minutes = 25
+			}
+			if minutes > 100 {
+				lay(ago, []int{(minutes - 38) * 60, 38 * 60}, []int{0, 1})
+			} else if minutes > 0 {
+				lay(ago, []int{minutes * 60}, []int{0})
+			}
 		}
 	default:
 		t.Fatalf("no state %q", state)

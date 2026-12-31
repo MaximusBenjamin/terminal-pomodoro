@@ -18,7 +18,7 @@ A minimalist pomodoro timer for the terminal, built with Go. Lazygit-style TUI w
 - **Todo** - Daily plain-text todo list that resets at the 4 AM day boundary; past days are kept and navigable read-only
 - **Habits** - Track time across your own subjects; archiving a habit keeps its hours
 - **Board** - People on the public board, ranked by hours this week and all time, with who is studying right now; open their profiles (you always see your own row)
-- **Stats** - Four pages: today, all time, streak and the week by subject; hours a week over the past year; a year-long heatmap with your records; and every subject. Overview and Year appear in the fourth week. A running timer counts in; works offline too
+- **Stats** - Four pages: today, all time, streak, a heatmap and the week by subject; hours a week over the past year; a year-long heatmap with your records; and every subject. Overview and Year appear in the fourth week. A running timer counts in; works offline too
 - **Log** - View, add, edit, and delete sessions with natural language input
 - **Cloud Sync** - Supabase backend with real-time sync across devices
 - **iPhone widgets without sideloading** - Home and lock screen widgets via the free Scriptable app ([widgets/scriptable](widgets/scriptable/README.md))
@@ -145,11 +145,13 @@ Past days are read-only.
 
 | Key | Action |
 |-----|--------|
-| `Tab` / `Shift+Tab` | Next / previous page |
+| `j` / `k` (`↓` / `↑`) | Scroll, then on to the next / previous page |
+| `Ctrl+d` / `Ctrl+u` | The same, half a window at a time |
+| `gg` / `G` | First / last page |
 | `1` - `4` | Open a page |
+| `Tab` / `Shift+Tab` | Next / previous page |
 | `←` / `→` | Previous / next week (Today) or year (Year) |
 | `0` | Back to this week or year |
-| `↑` / `↓` (`k` / `j`) | Scroll |
 
 ### Board
 

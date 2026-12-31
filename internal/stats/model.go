@@ -39,6 +39,7 @@ type Model struct {
 	page       string // the open page's name; "" is the first
 	back       int    // weeks or years back
 	scroll     int    // first line of the page shown
+	g          bool   // g was the last key: another goes to the first page
 }
 
 // New creates a new stats model.
@@ -161,33 +162,65 @@ func (m Model) most() int {
 
 func (m *Model) key(k string) {
 	n, count := m.at(), len(m.data.visible())
-	step, most := 3, m.most()
+	step, half, most := 3, max(1, m.height/2), m.most()
 	if narrow(m.width, m.height) {
 		step = 1 // the list may be a line or two high
 	}
 	m.scroll = min(m.scroll, most)
-	switch k {
-	case "tab":
+	gg := m.g && k == "g"
+	m.g = k == "g" && !gg
+	switch {
+	case gg:
+		m.open(0)
+	case k == "G":
+		m.open(count - 1)
+	case k == "tab":
 		m.open((n + 1) % count)
-	case "shift+tab":
+	case k == "shift+tab":
 		m.open((n + count - 1) % count)
-	case "1", "2", "3", "4":
+	case k >= "1" && k <= "4" && len(k) == 1:
 		if to := int(k[0] - '1'); to < count {
 			m.open(to)
 		}
-	case "left":
+	case k == "left":
 		m.back++
-	case "right":
+	case k == "right":
 		m.back = max(0, m.back-1)
-	case "0":
+	case k == "0":
 		m.back = 0
-	case "up", "k":
-		m.scroll -= step
-	case "down", "j":
-		m.scroll += step
+	case k == "down" || k == "j":
+		m.down(step)
+	case k == "up" || k == "k":
+		m.up(step)
+	case k == "ctrl+d":
+		m.down(half)
+	case k == "ctrl+u":
+		m.up(half)
 	}
 	m.keep()
 	m.scroll = max(0, min(m.scroll, m.most()))
+}
+
+// down scrolls the page, and from its end goes on to the next.
+func (m *Model) down(lines int) {
+	switch {
+	case m.scroll < m.most():
+		m.scroll += lines
+	case !narrow(m.width, m.height) && m.at() < len(m.data.visible())-1:
+		m.open(m.at() + 1)
+	}
+}
+
+// up scrolls the page, and from its start goes back to the end of the one
+// before.
+func (m *Model) up(lines int) {
+	switch {
+	case m.scroll > 0:
+		m.scroll -= lines
+	case !narrow(m.width, m.height) && m.at() > 0:
+		m.open(m.at() - 1)
+		m.scroll = m.most()
+	}
 }
 
 // View renders the stats view.

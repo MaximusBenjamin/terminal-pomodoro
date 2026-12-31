@@ -371,7 +371,7 @@ func TestB41StatsScrollsToTheEndUnderTheUpdateLine(t *testing.T) {
 		}
 		screen := onScreen(at, size[1])
 		// The subject with the fewest hours is the last one listed.
-		if !strings.Contains(screen, "subj-00") || !strings.Contains(screen, "↑ ↓ scroll") {
+		if !strings.Contains(screen, "subj-00") || !strings.Contains(screen, "j/k move") {
 			t.Errorf("%dx%d: not at the end:\n%s", size[0], size[1], screen)
 		}
 		if wrong := fits(at.View(), size[0], size[1]); wrong != "" {

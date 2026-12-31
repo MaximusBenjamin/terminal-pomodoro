@@ -189,8 +189,8 @@ func TestOneSubjectAndOtherInTheCurve(t *testing.T) {
 func TestTheWeekListCountsTheRest(t *testing.T) {
 	d := madeUp(7, 8)
 	list, _, _ := d.weekBars(monday(d.today))
-	out := shown(d, 0, 74, 18)
-	want := fmt.Sprintf("+ %d more", len(list)-5) // five rows for names
+	out := shown(d, 0, 74, 34)
+	want := fmt.Sprintf("+ %d more", len(list)-3) // one row of names
 	if len(list) < 6 || !strings.Contains(out, want) {
 		t.Errorf("%d subjects this week, want %q in:\n%s", len(list), want, out)
 	}

@@ -1,0 +1,218 @@
+package stats
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/muesli/termenv"
+)
+
+// gapped is an account with months of nothing and two subjects this week.
+func gapped() ([]api.SessionWithHabit, []common.Habit) {
+	habits := []common.Habit{subject(1, "mathematics"), subject(2, "japanese"), subject(3, "programming"), subject(4, "finance")}
+	habits[1].Color = "#e0af68"
+	var ss []api.SessionWithHabit
+	for ago := 260; ago >= 0; ago-- {
+		if ago > 200 && ago < 230 || ago > 30 && ago < 110 || ago > 7 && ago < 20 {
+			continue
+		}
+		h := habits[ago%3%len(habits)]
+		if ago < 7 {
+			h = habits[ago%2]
+		}
+		ss = append(ss, api.SessionWithHabit{HabitID: h.ID, HabitName: h.Name, HabitColor: h.Color,
+			StartTime: faultNow.AddDate(0, 0, -ago).Add(-8 * 3600e9), ActualSecs: 3600 + ago%4*1200})
+	}
+	return ss, habits
+}
+
+// heatRows counts the squares of the heatmap in the first rows of the page.
+func heatRows(c *canvas, p palette, rows int) (found int) {
+	for y := range min(rows, c.h) {
+		squares := 0
+		for _, l := range c.cells[y*c.w : (y+1)*c.w] {
+			if (l.s == "▄" || l.s == "▀") && l.fg != nil && slices.ContainsFunc(p.tones[1:], func(t rgb) bool { return *l.fg == t }) {
+				squares++
+			}
+		}
+		if squares > 2 {
+			found++
+		}
+	}
+	return found
+}
+
+func TestTheHeatmapIsOnTheFirstPageAtEverySize(t *testing.T) {
+	ss, habits := history(400, 6)
+	d := dataOf(ss, habits, 30, sampleToday)
+	pal := newPalette(hex("#0d1117"), hex("#e6edf3"), termenv.TrueColor)
+	// 74x18 is what an 80x24 terminal leaves; 17 with a line under the tab.
+	for w := 74; w <= 200; w += 2 {
+		for h := 17; h <= 80; h++ {
+			c := render(d, pal, style{}, 0, 0, 0, w, h, "")
+			out := text(c)
+			if n := heatRows(c, pal, h-1); n != 7 {
+				t.Fatalf("%dx%d: %d rows of the heatmap:\n%s", w, h, n, out)
+			}
+			if !strings.Contains(out, "Oct") || !strings.Contains(out, "Dec") || !strings.Contains(out, "This week") && h >= 18 {
+				t.Fatalf("%dx%d: months and the week:\n%s", w, h, out)
+			}
+		}
+	}
+	if out := text(render(d, pal, style{}, 0, 0, 0, 74, 18, "")); strings.Contains(out, "Mon") ||
+		!strings.Contains(out, "last week") {
+		t.Errorf("at 80x24 the week is one line:\n%s", out)
+	}
+}
+
+// chartRows counts the rows with a part of a chart in them.
+func chartRows(c *canvas, colours []rgb) (n int) {
+	for y := range c.h {
+		if slices.ContainsFunc(c.cells[y*c.w:(y+1)*c.w], func(l cell) bool {
+			has := func(x *rgb) bool { return x != nil && slices.Contains(colours, *x) }
+			return l.s != "●" && (has(l.fg) || has(l.bg))
+		}) {
+			n++
+		}
+	}
+	return n
+}
+
+// However high the window, the week's bars are at most 10 rows and the curve
+// at most a third of its width, and nothing is stretched after them.
+func TestChartsHaveAHighestHeight(t *testing.T) {
+	ss, habits := gapped()
+	d := dataOf(ss, habits, 30, faultNow)
+	pal := newPalette(hex("#0d1117"), hex("#e6edf3"), termenv.TrueColor)
+	colours := []rgb{pal.subjectColour("#9ece6a"), pal.subjectColour("#e0af68")}
+	own := pal.subjectColours([]string{"#9ece6a", "#e0af68", "#9ece6a", "#9ece6a"})
+	colours = append(colours, own...)
+	for _, w := range []int{74, 78, 94, 114, 154, 200} {
+		for _, h := range []int{30, 44, 60, 120} {
+			week := render(d, pal, style{}, 0, 0, 0, w, h, "")
+			if n := chartRows(week, colours); n == 0 || n > 10 {
+				t.Errorf("%dx%d: the week's bars are %d rows:\n%s", w, h, n, text(week))
+			}
+			curve := render(d, pal, style{}, 1, 0, 0, w, h, "")
+			if n := chartRows(curve, colours); n == 0 || n > min(w, maxW)/3 {
+				t.Errorf("%dx%d: the curve is %d rows:\n%s", w, h, n, text(curve))
+			}
+		}
+	}
+}
+
+func TestTheWeeksBarsAndLegendUseTheWidth(t *testing.T) {
+	ss, habits := gapped()
+	d := dataOf(ss, habits, 30, faultNow)
+	out := strings.Split(text(pageOf(d, termenv.TrueColor, 0, 78, 44)), "\n")
+	week := slices.IndexFunc(out, func(l string) bool { return strings.Contains(l, "This week") })
+	if week < 0 || !strings.Contains(out[week+1], "● mathematics") || !strings.Contains(out[week+1], "● japanese") {
+		t.Fatalf("the legend is the row under the title:\n%s", strings.Join(out, "\n"))
+	}
+	days := out[slices.IndexFunc(out, func(l string) bool { return strings.Contains(l, "Mon") })]
+	if strings.Index(days, "Sun") < 60 {
+		t.Errorf("the days span the width: %q", days)
+	}
+}
+
+func TestAUsualDayOfNothingIsNotCompared(t *testing.T) {
+	h := subject(1, "maths")
+	ss := []api.SessionWithHabit{studied(h, 70, 60), studied(h, 0, 25)}
+	if got := statsOf(80, 24, ss, []common.Habit{h}).data.todayLine(); got != "" {
+		t.Errorf("today: %q", got)
+	}
+}
+
+func key(m Model, k string) Model {
+	switch k {
+	case "ctrl+d":
+		m, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlD})
+		return m
+	case "ctrl+u":
+		m, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlU})
+		return m
+	}
+	return press(m, k)
+}
+
+func TestJAndKMoveThroughThePages(t *testing.T) {
+	ss, habits := gapped()
+	at := func(m Model, keys ...string) Model {
+		for _, k := range keys {
+			m = key(m, k)
+		}
+		return m
+	}
+	want := func(m Model, page string, scroll int, after string) {
+		t.Helper()
+		if m.page != page && !(page == "Today" && m.page == "") || m.scroll != scroll {
+			t.Fatalf("after %s: %q at %d, want %q at %d", after, m.page, m.scroll, page, scroll)
+		}
+	}
+	// Every page fits: j is the next one, k the one before, and both stop.
+	fits := statsOf(114, 40, ss, habits)
+	want(at(fits, "j"), "Overview", 0, "j")
+	want(at(fits, "down"), "Overview", 0, "down")
+	want(at(fits, "ctrl+d"), "Overview", 0, "ctrl+d")
+	want(at(fits, "j", "j", "j", "j", "j"), "Subjects", 0, "j five times")
+	want(at(fits, "j", "j", "k"), "Overview", 0, "j j k")
+	want(at(fits, "j", "j", "up", "ctrl+u", "k"), "Today", 0, "back")
+	want(at(fits, "G"), "Subjects", 0, "G")
+	want(at(fits, "G", "g"), "Subjects", 0, "one g")
+	want(at(fits, "G", "g", "g"), "Today", 0, "gg")
+	want(at(fits, "G", "g", "j", "g"), "Subjects", 0, "g j g")
+
+	// Pages higher than the window scroll first.
+	low := statsOf(80, 12, ss, habits)
+	end := low.most()
+	if end < 4 {
+		t.Fatalf("Today scrolls %d lines", end)
+	}
+	want(at(low, "j"), "Today", 3, "j")
+	want(at(low, "j", "k"), "Today", 0, "j k")
+	m := low
+	for m.scroll < end {
+		m = key(m, "j")
+		want(m, "Today", m.scroll, "j down the page")
+	}
+	m = key(m, "j")
+	want(m, "Overview", 0, "j at the end")
+	want(key(m, "k"), "Today", end, "k at the start of the next")
+	want(at(low, "ctrl+d"), "Today", min(end, 6), "ctrl+d")
+	want(at(low, "ctrl+d", "ctrl+u"), "Today", 0, "ctrl+u")
+
+	out := plain(statsOf(114, 29, ss, habits).View())
+	if !strings.Contains(out, "j/k move") || strings.Contains(out, "tab") {
+		t.Errorf("the key line:\n%s", out)
+	}
+	want(at(fits, "tab", "tab", "shift+tab", "4"), "Subjects", 0, "tab and numbers")
+}
+
+// A heatmap cut to the newest weeks does not claim to begin with the first
+// session.
+func TestTheHeatmapNamesWhatItShows(t *testing.T) {
+	ss, habits := gapped()
+	d := dataOf(ss, habits, 30, faultNow)
+	since := "Since " + d.first().Format("2 Jan")
+	if out := text(pageOf(d, termenv.TrueColor, 0, 78, 44)); strings.Contains(out, since) || !strings.Contains(out, "Past 35 weeks") {
+		t.Errorf("cut to the width:\n%s", out)
+	}
+	if out := text(pageOf(d, termenv.TrueColor, 0, 114, 44)); !strings.Contains(out, since) {
+		t.Errorf("all of it:\n%s", out)
+	}
+}
+
+func TestTheSmallViewShowsTheHeatmapWhenItAllFits(t *testing.T) {
+	ss, habits := gapped()
+	d := dataOf(ss, habits, 30, faultNow)
+	for _, h := range []int{8, 34} {
+		out := text(pageOf(d, termenv.TrueColor, 0, 54, h))
+		if got, want := strings.Contains(out, "Dec"), h == 34; got != want || !strings.Contains(out, "All time") {
+			t.Errorf("%d high: heatmap %v:\n%s", h, got, out)
+		}
+	}
+}

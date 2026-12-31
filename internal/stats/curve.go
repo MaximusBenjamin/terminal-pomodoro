@@ -68,22 +68,21 @@ func (c *canvas) stack(b box, series [][]float64, cols []rgb, empty rgb) {
 	c.paint(b, edges, cols, empty)
 }
 
-// bars draws one bar per day, its parts on top of each other.
-func (c *canvas) bars(b box, days [][]float64, pitch, wide int, top float64, cols []rgb, empty rgb) {
+// bars draws one bar per day, wide columns from each of at, its parts on top
+// of each other.
+func (c *canvas) bars(b box, days [][]float64, at []int, wide int, top float64, cols []rgb, empty rgb) {
 	edges := make([][]float64, b.w*subW)
-	for x := range edges {
-		cell := x / subW
-		if cell%pitch >= wide {
-			continue
-		}
-		sum := 0.0
-		for _, h := range days[cell/pitch] {
-			sum += h
-			e := math.Round(sum/top*float64(b.h*subH)/2) * 2
-			if sum > 0 {
-				e = max(2, e)
+	for i, parts := range days {
+		for x := at[i] * subW; x < (at[i]+wide)*subW; x++ {
+			sum := 0.0
+			for _, h := range parts {
+				sum += h
+				e := math.Round(sum/top*float64(b.h*subH)/2) * 2
+				if sum > 0 {
+					e = max(2, e)
+				}
+				edges[x] = append(edges[x], e)
 			}
-			edges[x] = append(edges[x], e)
 		}
 	}
 	c.paint(b, edges, cols, empty)

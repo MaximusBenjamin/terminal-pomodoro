@@ -12,7 +12,11 @@ import (
 // style is what the terminal can do. flat: too few colours for tints.
 // mono: no colours at all. fullEdges: it draws half blocks from the font,
 // which leaves seams.
-type style struct{ flat, mono, fullEdges bool }
+type style struct {
+	flat, mono, fullEdges bool
+	// shades are the heat map's marks without colour, none to most.
+	shades string
+}
 
 // cell is one column of the screen. A wide character takes two, the second
 // with w 0 and nothing in it.

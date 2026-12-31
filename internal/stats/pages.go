@@ -81,7 +81,7 @@ func render(d *data, pal palette, st style, n, back, scroll, w, h int, note stri
 			// sure to show.
 			p.muted.code, p.ink.code = "own", "own"
 		}
-		p.list(d.rows(note), scroll)
+		p.plain(d.rows(note), scroll)
 		return p.canvas
 	}
 	all := make([]int, len(d.subjects))
@@ -93,7 +93,7 @@ func render(d *data, pal palette, st style, n, back, scroll, w, h int, note stri
 	b := box{(w - cw) / 2, 1, cw, h - 2}
 	hidden := d.maxScroll(n, h)
 	p.names(b, n, note)
-	p.hint(b, n, hidden > 0)
+	p.hint(b, n)
 
 	body := p
 	body.canvas = newCanvas(w, b.h+hidden, st)
@@ -119,18 +119,15 @@ func (p page) names(b box, on int, note string) {
 	p.right(end, b.y-1, fit(clean(strings.Join(strings.Fields(note), " ")), end-x), p.muted, false)
 }
 
-func (p page) hint(b box, n int, scrolls bool) {
+func (p page) hint(b box, n int) {
 	shown := p.d.visible()
-	keys := []string{"tab", "next", fmt.Sprintf("1-%d", len(shown)), "page"}
+	keys := []string{"j/k", "move", fmt.Sprintf("1-%d", len(shown)), "page"}
 	if p.d.maxBack(n) > 0 {
 		moves := pages[shown[n]].moves
 		keys = append(keys, "← →", moves)
 		if p.back > 0 {
 			keys = append(keys, "0", "this "+moves)
 		}
-	}
-	if scrolls {
-		keys = append(keys, "↑ ↓", "scroll")
 	}
 	x := b.x + 2
 	for i := 0; i < len(keys); i += 2 {
@@ -180,102 +177,205 @@ func (p page) todayPage(b box) {
 		return
 	}
 	today := d.days[d.today.Format(dayKey)]
-	type fig struct{ name, number, line string }
 	figs := []fig{{"Today", hm(today), d.todayLine()}, {"All time", total(d.total), d.totalLine()},
 		{"Streak", fmt.Sprintf("%dd", d.streak.CurrentStreak), d.streakLine()}}
 	if seconds(d.total) == seconds(today) {
 		figs[1] = fig{}
 	}
-	h := 7
-	if b.h >= 20 {
-		h = 9
+	// Too low for a panel each: one panel, with the week as a line.
+	if b.h < 3+numbersH+heatPanelH {
+		in := p.panel(b)
+		p.figureRow(box{in.x, in.y, in.w, 5}, figs)
+		y := in.y + 5 + min(1, max(0, in.h-14))
+		p.recentHeat(box{in.x, y, in.w, 0})
+		if y+9 <= in.y+in.h {
+			p.weekLineAt(in.x, in.y+in.h-1, in.w)
+		}
+		return
+	}
+	h := numbersH
+	if b.h >= 30 {
+		h += 2
 	}
 	top, rest := b.rows(h)
 	if b.w < 106 {
-		in := p.panel(top)
-		var at [3]int
-		p := p.fitting(func(p page) bool {
-			width := func(i int) int { return p.numberWidth(figs[i].number) }
-			at[2] = min(57, 70-max(width(2), len(figs[2].line)))
-			at[1] = min(30, at[2]-max(width(1)+3, len(figs[1].line)+2))
-			return at[1] >= max(width(0)+4, len(figs[0].line)+1)
-		})
-		for i, f := range figs {
-			if f.name != "" {
-				p.figure(box{in.x + at[i]*in.w/70, in.y, 0, in.h}, f.name, f.number, f.line)
-			}
-		}
+		p.figureRow(p.panel(top), figs)
 	} else {
-		n := (b.w - 4) / 3
-		p := p.fitting(func(p page) bool {
-			for _, f := range figs {
-				if p.numberWidth(f.number) > n-4 {
-					return false
-				}
-			}
-			return true
-		})
-		for i, f := range figs {
-			one := top
-			if i < 2 {
-				one, top = top.cols(n)
-			}
-			if f.name != "" {
-				p.figure(p.panel(one), f.name, f.number, f.line)
-			}
+		p.figurePanels(top, figs)
+	}
+	_, rest = rest.rows(p.heatPanel(rest, b.h >= 30))
+	p.weekSection(rest)
+}
+
+const numbersH, heatPanelH = 7, 10
+
+type fig struct{ name, number, line string }
+
+// figureRow is the three large numbers side by side in one panel.
+func (p page) figureRow(in box, figs []fig) {
+	var at [3]int
+	p = p.fitting(func(p page) bool {
+		width := func(i int) int { return p.numberWidth(figs[i].number) }
+		at[2] = min(57, 70-max(width(2), len(figs[2].line)))
+		at[1] = min(30, at[2]-max(width(1)+3, len(figs[1].line)+2))
+		return at[1] >= max(width(0)+4, len(figs[0].line)+1)
+	})
+	for i, f := range figs {
+		if f.name != "" {
+			p.figure(box{in.x + at[i]*in.w/70, in.y, 0, in.h}, f.name, f.number, f.line)
 		}
 	}
-	rest.h = min(rest.h, 26)
-	p.weekPanel(p.panel(rest))
+}
+
+// figurePanels is the three large numbers in a panel each.
+func (p page) figurePanels(top box, figs []fig) {
+	n := (top.w - 4) / 3
+	p = p.fitting(func(p page) bool {
+		for _, f := range figs {
+			if p.numberWidth(f.number) > n-4 {
+				return false
+			}
+		}
+		return true
+	})
+	for i, f := range figs {
+		one := top
+		if i < 2 {
+			one, top = top.cols(n)
+		}
+		if f.name != "" {
+			p.figure(p.panel(one), f.name, f.number, f.line)
+		}
+	}
+}
+
+// recentWeeks is the first day of the heatmap of the past year that fits in w
+// columns, newest weeks first to stay.
+func (d *data) recentWeeks(w int) (first time.Time, weeks int) {
+	first, last := d.yearSpan(0)
+	if f := d.first(); f.After(first) {
+		first = time.Date(f.Year(), f.Month(), 1, 0, 0, 0, 0, time.UTC)
+	}
+	if oldest := monday(last).AddDate(0, 0, -7*((w-3)/2-1)); oldest.After(first) {
+		first = oldest
+	}
+	return first, int(monday(last).Sub(monday(first)).Hours()/168) + 1
+}
+
+// recentHeat is the month names and the seven days of the newest weeks that
+// fit, from the top of b. A whole year stands in the middle.
+func (p page) recentHeat(b box) {
+	first, weeks := p.d.recentWeeks(b.w)
+	if weeks >= 52 {
+		b.x += max(0, (b.w-3-2*weeks)/2)
+	}
+	p.heat(b, first, p.d.today, p.d.first(), p.d.today, 2, p.d.days)
+}
+
+// heatPanel draws the recent heatmap at the top of b, with what it shows and
+// the key above it when titled, and returns the height it took.
+func (p page) heatPanel(b box, titled bool) int {
+	h := heatPanelH
+	if titled {
+		h += 2
+	}
+	in := p.panel(box{b.x, b.y, b.w, h})
+	if titled {
+		first, weeks := p.d.recentWeeks(in.w)
+		start, _ := p.d.yearSpan(0)
+		name := fmt.Sprintf("Past %d weeks", weeks)
+		switch {
+		case p.d.first().After(start) && !first.After(p.d.first()):
+			name = "Since " + p.d.first().Format("2 Jan")
+		case !first.After(start):
+			name = "Past 12 months"
+		}
+		x := p.text(in.x, in.y, name, p.ink, true)
+		if x+40 <= in.x+in.w {
+			p.legend(in, '■')
+		}
+		in.y += 2
+	}
+	p.recentHeat(in)
+	return h
+}
+
+// The week's panel is at most this high, its bars 10 rows.
+const weekPanelH = 17
+
+// weekSection is the week in what room there is under the heatmap.
+func (p page) weekSection(b box) {
+	switch {
+	case b.h >= 9:
+		b.h = min(b.h, weekPanelH)
+		p.weekPanel(p.panel(b))
+	case b.h >= 3:
+		b.h = 3
+		in := p.panel(b)
+		p.weekLineAt(in.x, in.y, in.w)
+	case b.h >= 1:
+		p.weekLineAt(b.x+2, b.y, b.w-4)
+	}
+}
+
+// weekTitle is the shown week's Monday, its name and what to say beside it.
+func (p page) weekTitle() (from time.Time, name, note string) {
+	d := p.d
+	from = monday(d.today).AddDate(0, 0, -7*p.back)
+	if p.back == 0 {
+		return from, "This week", d.weekLine()
+	}
+	layout := "2 Jan"
+	if from.Year() != d.today.Year() {
+		layout += " 2006"
+	}
+	return from, "Week of " + from.Format(layout), ""
+}
+
+// weekLineAt is the week in one line.
+func (p page) weekLineAt(x, y, w int) {
+	from, name, note := p.weekTitle()
+	end := x + w
+	x = p.text(x, y, name, p.ink, true)
+	if sum := p.d.span(from, 7); sum > 0 {
+		x = p.text(x+1, y, hm(sum), p.ink, false)
+	}
+	if note != "" {
+		p.text(x, y, fit(", "+note, end-x), p.muted, false)
+	}
 }
 
 func (p page) weekPanel(b box) {
 	d := p.d
-	from := monday(d.today).AddDate(0, 0, -7*p.back)
-	name, note := "This week", d.weekLine()
-	if p.back > 0 {
-		layout := "2 Jan"
-		if from.Year() != d.today.Year() {
-			layout += " 2006"
-		}
-		name, note = "Week of "+from.Format(layout), ""
-	}
+	from, name, note := p.weekTitle()
 	x := p.text(b.x, b.y, name, p.ink, true) + 2
 	if sum := d.span(from, 7); sum > 0 {
 		p.text(x, b.y, hm(sum), p.ink, false)
 	}
 	p.right(b.x+b.w, b.y, note, p.muted, false)
 
-	listW, pitch := 26, 6
-	if b.w >= 100 {
-		listW = 41
-		pitch = (b.w - listW - 3) / 7
-	}
-	barW := min(pitch-1, 10)
-	if pitch > 6 {
-		barW = min(pitch-2, 10)
-	}
-	y := b.y + 1
-	if b.h >= 10 {
+	y := b.y + 2
+	if b.h >= 7 {
 		y++
 	}
 	labels := b.y + b.h - 2
-	chart := box{b.x, y, 7 * pitch, labels - y}
+	chart := box{b.x, y, b.w, labels - y}
 	if b.h >= 14 {
 		chart.h--
 	}
 
-	// The list has the subjects that fit; in the bars the rest are grey.
+	// The legend names the subjects that fit in a row; in the bars the rest
+	// are grey.
 	list, sums, days := d.weekBars(from)
 	p.colours = p.apart(p.colours, list)
-	end := b.y + b.h
-	listed := len(list)
-	if listed > end-y {
-		listed = max(0, end-y-1)
+	items := make([]named, len(list))
+	for i, s := range list {
+		items[i] = named{d.subjects[s].name, p.colours[s], hm(sums[s])}
 	}
+	listed := p.legendRow(box{b.x, b.y + 1, b.w, 1}, items, 8)
 	cols := make([]rgb, 0, listed+1)
-	for _, s := range list[:listed] {
-		cols = append(cols, p.colours[s])
+	for _, i := range items[:listed] {
+		cols = append(cols, i.col)
 	}
 	if listed < len(list) {
 		cols = append(cols, p.faint)
@@ -288,8 +388,12 @@ func (p page) weekPanel(b box) {
 		}
 	}
 
+	// The bars are spread over the whole width.
+	barW := b.w / 7 * 2 / 3
+	at := make([]int, 7)
 	top := 3.0
 	for i := range days {
+		at[i] = i * (b.w - barW) / 6
 		day := from.AddDate(0, 0, i)
 		h := d.days[day.Format(dayKey)]
 		top = max(top, h)
@@ -300,36 +404,78 @@ func (p page) weekPanel(b box) {
 		case day.After(d.today):
 			col = p.faint
 		}
-		p.text(b.x+i*pitch, labels, day.Format("Mon"), col, day.Equal(d.today))
+		under := func(row int, s string) {
+			x := max(0, min(at[i]+(barW-len(s))/2, b.w-len(s)))
+			p.text(b.x+x, row, s, col, day.Equal(d.today))
+		}
+		under(labels, day.Format("Mon"))
 		if h > 0 {
-			s := hm(h)
-			if pitch == 6 && strings.Contains(s, "h ") {
-				s = strings.TrimSuffix(strings.Replace(s, " ", "", 1), "m")
-			}
-			p.text(b.x+i*pitch, labels+1, s, col, day.Equal(d.today))
+			under(labels+1, hm(h))
 		}
 	}
-	p.bars(chart, days[:], pitch, barW, top, cols, p.surface)
-
-	x = b.x + b.w - listW
-	step := 1
-	if b.h >= 10 && y+2*len(list)-1 <= end {
-		step = 2
-	}
-	for _, s := range list[:listed] {
-		p.subject(x, y, listW-8, s, p.muted)
-		p.right(b.x+b.w, y, hm(sums[s]), p.ink, false)
-		y += step
-	}
-	if listed < len(list) && y < end {
-		p.text(x+2, y, fmt.Sprintf("+ %d more", len(list)-listed), p.muted, false)
-	}
+	p.bars(chart, days[:], at, barW, top, cols, p.surface)
 }
 
 // named is a line of the legend.
 type named struct {
-	name string
-	col  rgb
+	name  string
+	col   rgb
+	value string
+}
+
+// legendRow names the items in one row, shortening the longest names to no
+// less than least columns, then leaving out the last ones. It returns how many
+// it named.
+func (p page) legendRow(b box, items []named, least int) int {
+	widths := make([]int, len(items))
+	for i, l := range items {
+		widths[i] = ansi.StringWidth(l.name)
+	}
+	more := func(n int) string {
+		if n == len(items) {
+			return ""
+		}
+		return fmt.Sprintf("+ %d more", len(items)-n)
+	}
+	used := func(n int) (sum int) {
+		for i, l := range items[:n] {
+			sum += 2 + widths[i] + 3
+			if l.value != "" {
+				sum += 1 + len(l.value)
+			}
+		}
+		if m := more(n); m != "" {
+			return sum + len(m)
+		}
+		return sum - 3
+	}
+	n := len(items)
+	for n > 0 && used(n) > b.w {
+		longest := 0
+		for i := range widths[:n] {
+			if widths[i] > widths[longest] {
+				longest = i
+			}
+		}
+		if widths[longest] > least {
+			widths[longest]--
+		} else {
+			n--
+		}
+	}
+	x := b.x
+	for i, l := range items[:n] {
+		p.set(x, b.y, '●', l.col, false)
+		x = p.text(x+2, b.y, fit(l.name, widths[i]), p.muted, false)
+		if l.value != "" {
+			x = p.text(x+1, b.y, l.value, p.ink, false)
+		}
+		x += 3
+	}
+	if m := more(n); m != "" {
+		p.text(x, b.y, m, p.muted, false)
+	}
+	return n
 }
 
 // curveSeries is the weekly hours of the subjects studied since first: the
@@ -355,7 +501,7 @@ func (p page) curveSeries(first time.Time, weeks int) (series [][]float64, legen
 				s[w] += weekly[w][i]
 			}
 		}
-		series, legend = append(series, s), append(legend, named{name, col})
+		series, legend = append(series, s), append(legend, named{name: name, col: col})
 	}
 	for _, i := range top {
 		add(p.d.subjects[i].name, p.colours[i], i)
@@ -366,11 +512,23 @@ func (p page) curveSeries(first time.Time, weeks int) (series [][]float64, legen
 	return series, legend
 }
 
+// curveRows is the highest the curve is drawn in w columns: higher, and every
+// week looks like a tower.
+func curveRows(w int) int { return w / 4 }
+
 // overviewPage is the past year as one picture: hours a week, stacked by
-// subject.
+// subject. Room under it goes to the heatmap.
 func (p page) overviewPage(b box) {
+	rows := min(curveRows(b.w-4), b.h-6)
+	top, rest := b.rows(rows + 6)
+	p.curvePanel(p.panel(top))
+	if rest.h >= heatPanelH {
+		p.heatPanel(rest, rest.h >= heatPanelH+2)
+	}
+}
+
+func (p page) curvePanel(in box) {
 	d := p.d
-	in := p.panel(b)
 	p.text(in.x, in.y, "Hours a week", p.ink, true)
 	if d.week() >= 5 {
 		p.right(in.x+in.w, in.y, fmt.Sprintf("usual week %.0fh", d.usualWeek(-1)), p.muted, false)
@@ -378,6 +536,7 @@ func (p page) overviewPage(b box) {
 	weeks := min(53, d.week())
 	first := monday(d.today).AddDate(0, 0, -7*(weeks-1))
 	series, legend := p.curveSeries(first, weeks)
+	p.legendRow(box{in.x, in.y + 1, in.w, 1}, legend, 4)
 	cols := make([]rgb, len(legend))
 	for i, l := range legend {
 		cols[i] = l.col
@@ -387,17 +546,9 @@ func (p page) overviewPage(b box) {
 		top = max(top, d.span(first.AddDate(0, 0, 7*w), 7))
 	}
 
-	end := in.y + in.h - p.legendRows(in, legend, false)
-	p.legendRows(box{in.x, end, in.w, 0}, legend, true)
-	if in.h >= 20 {
-		end--
-	}
-	y := in.y + 1
-	if in.h >= 12 {
-		y++
-	}
-	chart := box{in.x + 5, y, in.w - 5, end - 1 - y}
-	p.text(in.x, y, fmt.Sprintf("%.0fh", top), p.faint, false)
+	end := in.y + in.h
+	chart := box{in.x + 5, in.y + 3, in.w - 5, end - 1 - (in.y + 3)}
+	p.text(in.x, chart.y, fmt.Sprintf("%.0fh", top), p.faint, false)
 	p.stack(chart, series, cols, p.surface)
 	for w := range weeks {
 		day := first.AddDate(0, 0, 7*w+6)
@@ -406,35 +557,6 @@ func (p page) overviewPage(b box) {
 			p.text(x, end-1, day.Format("Jan"), p.faint, false)
 		}
 	}
-}
-
-// legendRows names every series, on one row if the full names fit and else
-// three to a row. It returns the number of rows.
-func (p page) legendRows(b box, legend []named, draw bool) int {
-	entry := func(x, y, w int, l named) {
-		p.set(x, y, '●', l.col, false)
-		p.text(x+2, y, fit(l.name, w-2), p.muted, false)
-	}
-	wide := -4
-	for _, l := range legend {
-		wide += ansi.StringWidth(l.name) + 6
-	}
-	if wide <= b.w {
-		x := b.x
-		for _, l := range legend {
-			if draw {
-				entry(x, b.y, b.w, l)
-			}
-			x += ansi.StringWidth(l.name) + 6
-		}
-		return 1
-	}
-	for i, l := range legend {
-		if draw {
-			entry(b.x+i%3*((b.w+2)/3), b.y+i/3, (b.w+2)/3-2, l)
-		}
-	}
-	return (len(legend) + 2) / 3
 }
 
 func (p page) subjectsPage(b box) {

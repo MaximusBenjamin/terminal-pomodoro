@@ -112,7 +112,11 @@ func (d *data) todayLine() string {
 	}
 	sort.Float64s(same)
 	n := len(same)
-	over := h - (same[(n-1)/2]+same[n/2])/2
+	usual := (same[(n-1)/2] + same[n/2]) / 2
+	if usual < 5.0/60 {
+		return "" // nothing to compare with
+	}
+	over := h - usual
 	switch day := d.today.Format("Monday"); {
 	case over > 5.0/60:
 		return hm(over) + " over a usual " + day

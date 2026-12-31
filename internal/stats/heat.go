@@ -1,6 +1,9 @@
 package stats
 
-import "time"
+import (
+	"cmp"
+	"time"
+)
 
 func monday(d time.Time) time.Time { return d.AddDate(0, 0, -((int(d.Weekday()) + 6) % 7)) }
 
@@ -27,7 +30,7 @@ func (p page) square(x, y, half, size, level int) {
 			upper, lower := row*2 >= half, row*2+1 < half+size
 			switch {
 			case p.mono:
-				p.set(i, y+row, []rune("·░▒▓█")[level], col, false)
+				p.set(i, y+row, p.shade(level), col, false)
 			case upper && lower && !p.flat:
 				p.fill(i, y+row, 1, col)
 			case upper && lower:
@@ -43,10 +46,12 @@ func (p page) square(x, y, half, size, level int) {
 
 func (p page) mark(r rune, level int) rune {
 	if p.mono {
-		return []rune("·░▒▓█")[level]
+		return p.shade(level)
 	}
 	return r
 }
+
+func (p page) shade(level int) rune { return []rune(cmp.Or(p.shades, "·░▒▓█"))[level] }
 
 // heat draws weeks across and weekdays down, month names on top. Days before
 // since are left out.

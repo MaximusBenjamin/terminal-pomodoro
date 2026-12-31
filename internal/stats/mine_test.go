@@ -124,13 +124,13 @@ func TestStatsShowsItsPages(t *testing.T) {
 	for _, size := range tabSizes {
 		m := loaded(size[0], size[1])
 		for key, want := range map[string][]string{
-			"1": {"Today", "All time", "Streak", "This week", "maths", "physics", "Mon", "Sun"},
+			"1": {"Today", "All time", "Streak", "Nov", "M", "This week"},
 			"2": {"Hours a week", "maths", "latin"},
 			"3": {"Since 26 Nov", "none", "Best day", "Best week", "Best month", "Longest streak"},
 			"4": {"this week", "all time", "maths", "side project", "+ 1 archived"},
 		} {
 			out := plain(press(m, key).View())
-			for _, s := range append(want, "tab next", "1-4 page") {
+			for _, s := range append(want, "j/k move", "1-4 page") {
 				if !strings.Contains(out, s) {
 					t.Errorf("%v, page %s lacks %q:\n%s", size, key, s, out)
 				}
@@ -590,7 +590,7 @@ func TestB21FailedReloadKeepsThePage(t *testing.T) {
 		m, _ = m.Update(bad)
 		m, _ = m.Update(bad)
 		out := plain(m.View())
-		if !strings.Contains(out, "All time") || strings.Contains(out, "tab next") == narrow(size.w, size.h) || strings.Count(out, warning) != 1 {
+		if !strings.Contains(out, "All time") || strings.Contains(out, "j/k move") == narrow(size.w, size.h) || strings.Count(out, warning) != 1 {
 			t.Fatalf("%dx%d: the page and one warning, got:\n%s", size.w, size.h, out)
 		}
 		lines := strings.Split(out, "\n")
