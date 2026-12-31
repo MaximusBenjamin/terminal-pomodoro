@@ -580,7 +580,7 @@ func TestB21FailedReloadKeepsThePage(t *testing.T) {
 	good := dataLoadedMsg{sessions: ss, habits: habits}
 	bad := dataLoadedMsg{loadErr: common.NoConnection}
 	const warning = common.NoConnection
-	for _, size := range []struct{ w, h int }{{158, 47}, {152, 41}, {74, 18}} {
+	for _, size := range []struct{ w, h int }{{158, 47}, {152, 41}, {74, 18}, {40, 30}} {
 		m := New(nil, 1)
 		m, _ = m.Update(tea.WindowSizeMsg{Width: size.w, Height: size.h})
 		m, _ = m.Update(good)
@@ -590,14 +590,14 @@ func TestB21FailedReloadKeepsThePage(t *testing.T) {
 		m, _ = m.Update(bad)
 		m, _ = m.Update(bad)
 		out := plain(m.View())
-		if !strings.Contains(out, "All time") || !strings.Contains(out, "tab next") || strings.Count(out, warning) != 1 {
+		if !strings.Contains(out, "All time") || strings.Contains(out, "tab next") == narrow(size.w, size.h) || strings.Count(out, warning) != 1 {
 			t.Fatalf("%dx%d: the page and one warning, got:\n%s", size.w, size.h, out)
 		}
 		lines := strings.Split(out, "\n")
 		if len(lines) != size.h {
 			t.Errorf("%dx%d: %d lines", size.w, size.h, len(lines))
 		}
-		if !strings.Contains(lines[0], "Today") || !strings.Contains(lines[0], warning) {
+		if !narrow(size.w, size.h) && (!strings.Contains(lines[0], "Today") || !strings.Contains(lines[0], warning)) {
 			t.Errorf("%dx%d: the warning is not beside the page names:\n%s", size.w, size.h, out)
 		}
 		m, _ = m.Update(good)

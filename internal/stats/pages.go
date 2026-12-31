@@ -67,18 +67,16 @@ func (d *data) maxScroll(n, h int) int {
 }
 
 // render draws page n of the visible ones in w by h: the page names, the page
-// and the keys. note stands beside the names.
+// and the keys. note stands beside the names. A tab too small for that gets
+// the plain list.
 func render(d *data, pal palette, st style, n, back, scroll, w, h int, note string) *canvas {
 	own := make([]string, len(d.subjects))
 	for i, s := range d.subjects {
 		own[i] = s.color
 	}
 	p := page{canvas: newCanvas(w, h, st), palette: pal, d: d, back: back, colours: pal.subjectColours(own)}
-	if w < minW || h < minH {
-		msg := fmt.Sprintf("Needs %d x %d", minW, minH)
-		if w >= len(msg) && h > 0 {
-			p.text((w-len(msg))/2, h/2, msg, p.muted, false)
-		}
+	if narrow(w, h) {
+		p.list(d.rows(note), scroll)
 		return p.canvas
 	}
 	cw := min(w, maxW)

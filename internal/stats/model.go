@@ -151,9 +151,20 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	return m, nil
 }
 
+// most is the furthest the open page scrolls.
+func (m Model) most() int {
+	if narrow(m.width, m.height) {
+		return max(0, len(m.data.rows(m.loadErr))-m.height)
+	}
+	return m.data.maxScroll(m.at(), m.height)
+}
+
 func (m *Model) key(k string) {
 	n, count := m.at(), len(m.data.visible())
-	most := m.data.maxScroll(n, m.height)
+	step, most := 3, m.most()
+	if narrow(m.width, m.height) {
+		step = 1 // the list may be a line or two high
+	}
 	m.scroll = min(m.scroll, most)
 	switch k {
 	case "tab":
@@ -171,12 +182,12 @@ func (m *Model) key(k string) {
 	case "0":
 		m.back = 0
 	case "up", "k":
-		m.scroll -= 3
+		m.scroll -= step
 	case "down", "j":
-		m.scroll += 3
+		m.scroll += step
 	}
 	m.keep()
-	m.scroll = max(0, min(m.scroll, m.data.maxScroll(m.at(), m.height)))
+	m.scroll = max(0, min(m.scroll, m.most()))
 }
 
 // View renders the stats view.
