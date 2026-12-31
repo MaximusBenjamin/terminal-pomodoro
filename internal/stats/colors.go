@@ -3,9 +3,11 @@ package stats
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/stats/termbg"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
 )
@@ -48,12 +50,13 @@ func contrast(a, b rgb) float64 {
 // What the terminal said its colours are.
 var termBg, termFg *rgb
 
-// ReadTerminal asks the terminal for its colours. To be called before Bubble
-// Tea runs, or the answer arrives as key presses.
+// ReadTerminal takes the background the terminal reported and asks for its
+// text colour. To be called before Bubble Tea runs, or the answer arrives as
+// key presses.
 func ReadTerminal() {
-	c, ok := termenv.BackgroundColor().(termenv.RGBColor)
+	c, ok := termbg.Color.(termenv.RGBColor)
 	if !ok {
-		return // a silent terminal costs 5 seconds a question
+		return // no answer, and none to the next question either
 	}
 	bg := hex(string(c))
 	termBg = &bg
@@ -86,6 +89,7 @@ func light(bg rgb) bool { return bg.r+bg.g+bg.b > 382 }
 type palette struct {
 	surface, track, faint, muted, ink, accent, dim rgb
 	tones                                          [5]rgb
+	sixteen                                        bool
 }
 
 func newPalette(bg, fg rgb, colors termenv.Profile) palette {
@@ -95,6 +99,7 @@ func newPalette(bg, fg rgb, colors termenv.Profile) palette {
 	}
 	p := palette{surface: mix(bg, fg, .05), track: mix(bg, fg, .16), faint: mix(bg, fg, .5),
 		muted: mix(bg, fg, .66), ink: fg, accent: accent, dim: mix(bg, fg, .34)}
+	p.sixteen = colors == termenv.ANSI
 	p.tones = [5]rgb{p.track, mix(p.surface, accent, .32), mix(p.surface, accent, .58), accent, mix(accent, fg, .55)}
 	switch {
 	case colors == termenv.ANSI256 && light(bg):
@@ -145,6 +150,31 @@ func (p palette) subjectColours(own []string) []rgb {
 			c = mix(c, p.ink, .35)
 		}
 		seen[c.hex()+c.code], out[i] = true, c
+	}
+	return out
+}
+
+// apart is the subjects' colours for a page that names them in this order: in
+// 16 colours, where many look alike, each that looks like an earlier one gets
+// another, as long as there are others.
+func (p palette) apart(colours []rgb, order []int) []rgb {
+	if !p.sixteen {
+		return colours
+	}
+	// The hues, those that show best on this background first. The greys are
+	// for text and "Other".
+	hues := []string{"12", "10", "11", "13", "14", "9", "4", "2", "3", "5", "6", "1"}
+	if light(p.surface) {
+		hues = []string{"4", "1", "2", "5", "3", "6", "12", "9", "10", "13", "11", "14"}
+	}
+	out := slices.Clone(colours)
+	taken := map[string]bool{"8": true}
+	for _, i := range order {
+		code := strconv.Itoa(int(termenv.ANSI.Color(colours[i].hex()).(termenv.ANSIColor)))
+		if free := slices.IndexFunc(hues, func(h string) bool { return !taken[h] }); taken[code] && free >= 0 {
+			code = hues[free]
+		}
+		taken[code], out[i].code = true, code
 	}
 	return out
 }

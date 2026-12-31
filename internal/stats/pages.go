@@ -76,9 +76,19 @@ func render(d *data, pal palette, st style, n, back, scroll, w, h int, note stri
 	}
 	p := page{canvas: newCanvas(w, h, st), palette: pal, d: d, back: back, colours: pal.subjectColours(own)}
 	if narrow(w, h) {
+		if termBg == nil {
+			// Unreported, so maybe light: only the terminal's own colour is
+			// sure to show.
+			p.muted.code, p.ink.code = "own", "own"
+		}
 		p.list(d.rows(note), scroll)
 		return p.canvas
 	}
+	all := make([]int, len(d.subjects))
+	for i := range all {
+		all[i] = i
+	}
+	p.colours = p.apart(p.colours, all)
 	cw := min(w, maxW)
 	b := box{(w - cw) / 2, 1, cw, h - 2}
 	hidden := d.maxScroll(n, h)
@@ -257,6 +267,7 @@ func (p page) weekPanel(b box) {
 
 	// The list has the subjects that fit; in the bars the rest are grey.
 	list, sums, days := d.weekBars(from)
+	p.colours = p.apart(p.colours, list)
 	end := b.y + b.h
 	listed := len(list)
 	if listed > end-y {
@@ -292,7 +303,7 @@ func (p page) weekPanel(b box) {
 		p.text(b.x+i*pitch, labels, day.Format("Mon"), col, day.Equal(d.today))
 		if h > 0 {
 			s := hm(h)
-			if pitch == 6 && h >= 1 {
+			if pitch == 6 && strings.Contains(s, "h ") {
 				s = strings.TrimSuffix(strings.Replace(s, " ", "", 1), "m")
 			}
 			p.text(b.x+i*pitch, labels+1, s, col, day.Equal(d.today))
@@ -325,6 +336,7 @@ type named struct {
 // five with the most when there are more than six, and the rest as "Other".
 func (p page) curveSeries(first time.Time, weeks int) (series [][]float64, legend []named) {
 	list, _ := p.d.bySize(first, first.AddDate(0, 0, 7*weeks))
+	p.colours = p.apart(p.colours, list)
 	shown := len(list)
 	if shown > 6 {
 		shown = 5
@@ -541,7 +553,7 @@ func (p page) yearPage(b box) {
 	n := int(last.Sub(first).Hours()/24) + 1
 	x := p.text(in.x, in.y, name, p.ink, true) + 2
 	sum := total(d.span(first, n))
-	if long := fmt.Sprintf("%s on %d days", sum, d.studied(first, n)); x+len(long)+36 <= in.x+in.w {
+	if long := sum + " on " + dayCount(d.studied(first, n)); x+len(long)+36 <= in.x+in.w {
 		sum = long
 	}
 	p.text(x, in.y, sum, p.muted, false)
@@ -593,7 +605,11 @@ func (p page) yearPage(b box) {
 		x := in.x + []int{0, 21, 39, 55}[i]*in.w/70
 		p.text(x, in.y, r.name, p.muted, false)
 		if r.name == "Longest streak" {
-			p.text(p.text(x, in.y+1, strings.TrimSuffix(r.number, "d"), p.ink, true)+1, in.y+1, "days", p.faint, false)
+			unit := "days"
+			if r.number == "1d" {
+				unit = "day"
+			}
+			p.text(p.text(x, in.y+1, strings.TrimSuffix(r.number, "d"), p.ink, true)+1, in.y+1, unit, p.faint, false)
 			continue
 		}
 		x = p.words(x, in.y+1, r.number)

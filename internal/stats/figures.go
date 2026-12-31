@@ -123,16 +123,18 @@ func (d *data) todayLine() string {
 }
 
 func (d *data) totalLine() string {
-	if d.total < 10 {
+	// The sum of the sessions is a hair off a whole number.
+	sum := float64(seconds(d.total)) / 3600
+	if sum < 10 {
 		return ""
 	}
-	mark := math.Floor((d.total+1e-6)/100)*100 + 100
+	mark := math.Floor(sum/100)*100 + 100
 	for _, m := range []float64{50, 25} {
-		if d.total < m {
+		if sum < m {
 			mark = m
 		}
 	}
-	left := mark - d.total
+	left := float64(seconds(mark-sum)) / 3600
 	if left < 1 {
 		return hm(max(left, 1.0/60)) + " until " + whole(mark)
 	}
@@ -242,6 +244,13 @@ func (d *data) records() []record {
 // seconds is hours in whole seconds, so that equal times added up in other
 // steps still tie.
 func seconds(h float64) int { return int(math.Round(h * 3600)) }
+
+func dayCount(n int) string {
+	if n == 1 {
+		return "1 day"
+	}
+	return fmt.Sprintf("%d days", n)
+}
 
 func hm(h float64) string {
 	m := int(math.Round(h * 60))
