@@ -359,25 +359,19 @@ func TestB41TabBarTakesOneLine(t *testing.T) {
 }
 
 // B41 (a): with the update line showing, Stats and a profile scroll to the
-// last session.
+// end.
 func TestB41StatsScrollsToTheEndUnderTheUpdateLine(t *testing.T) {
 	m := studying(t)
 	m.StartOn(common.StatsTab)
-	stored, err := m.client.AllSessionsWithHabits() // newest first
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, size := range [][2]int{{80, 24}, {100, 30}} {
-		at := keys(sized(m, size[0], size[1]), "a")
+	for _, size := range [][2]int{{80, 24}, {100, 28}} {
+		at := keys(sized(m, size[0], size[1]), "2") // Subjects
 		at, _ = at.Update(updateLine)
 		for i := 0; i < 80; i++ {
 			at = keys(at, "j")
 		}
 		screen := onScreen(at, size[1])
-		// The sixth of the latest sessions, the last one listed.
-		last := stored[5].StartTime.Format("15:04")
-		if strings.Contains(screen, "more below") || !strings.Contains(screen, last) || !strings.Contains(screen, "subj-05") ||
-			!strings.Contains(screen, "↑/↓ scroll") {
+		// The subject with the fewest hours is the last one listed.
+		if !strings.Contains(screen, "subj-00") || !strings.Contains(screen, "↑ ↓ scroll") {
 			t.Errorf("%dx%d: not at the end:\n%s", size[0], size[1], screen)
 		}
 		if wrong := fits(at.View(), size[0], size[1]); wrong != "" {

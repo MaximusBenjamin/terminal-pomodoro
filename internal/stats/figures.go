@@ -60,6 +60,20 @@ func (d *data) bySize(from, to time.Time) (list []int, hours []float64) {
 	return list, hours
 }
 
+// weekBars is the week from a Monday: its subjects as bySize has them, their
+// hours, and every day's hours of them in that order.
+func (d *data) weekBars(from time.Time) (list []int, hours []float64, days [7][]float64) {
+	list, hours = d.bySize(from, from.AddDate(0, 0, 7))
+	for i := range days {
+		day := from.AddDate(0, 0, i)
+		all := d.bySubject(day, day.AddDate(0, 0, 1))
+		for _, s := range list {
+			days[i] = append(days[i], all[s])
+		}
+	}
+	return list, hours, days
+}
+
 // usualWeek is the average of the last four full weeks, of one subject or,
 // for -1, of all.
 func (d *data) usualWeek(subject int) (sum float64) {

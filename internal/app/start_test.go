@@ -163,7 +163,7 @@ func filled(t *testing.T, a *testApp) {
 	t.Helper()
 	for tab, want := range map[common.Tab]string{
 		common.TimerTab: "Maths", common.HabitsTab: "Maths", common.LogTab: "25m",
-		common.TodoTab: "read chapter", common.StatsTab: "By subject", common.SettingsTab: "Maths",
+		common.TodoTab: "read chapter", common.StatsTab: "This week", common.SettingsTab: "Maths",
 	} {
 		if text := a.on(tab); !strings.Contains(text, want) || strings.Contains(text, noConnection) {
 			t.Errorf("tab %d did not fill:\n%s", tab, text)
@@ -205,7 +205,7 @@ func TestB37OpenedWithoutConnection(t *testing.T) {
 
 			for tab, empty := range map[common.Tab]string{
 				common.HabitsTab: "No habits yet", common.LogTab: "No sessions yet", common.TodoTab: "No todos",
-				common.StatsTab: "No subjects yet", common.SettingsTab: "No subjects.",
+				common.StatsTab: "No sessions yet", common.SettingsTab: "No subjects.",
 			} {
 				if text := a.on(tab); !strings.Contains(text, noConnection) || strings.Contains(text, empty) {
 					t.Errorf("%s without a connection:\n%s", tabNames[tab], text)

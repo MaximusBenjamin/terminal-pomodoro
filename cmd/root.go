@@ -18,6 +18,7 @@ import (
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/board"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/setup"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/stats"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/timer"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/update"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/welcome"
@@ -47,6 +48,7 @@ var rootCmd = &cobra.Command{
 // app (offline use) comes back here for the welcome screen.
 func runApp() error {
 	update.CleanupOld()
+	stats.ReadTerminal()
 	notice := ""
 	wantSignIn := false
 	tab := common.TimerTab // back from sign-in: the tab it was asked from

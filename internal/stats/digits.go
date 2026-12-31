@@ -8,6 +8,11 @@ type page struct {
 	palette
 	// numbers is how the large numbers are set.
 	numbers numberSet
+	d       *data
+	// back is how many weeks or years back the page is.
+	back int
+	// colours are the subjects', in the order of d.subjects.
+	colours []rgb
 }
 
 // numberSet is a way to draw large numbers, from the largest to the smallest:

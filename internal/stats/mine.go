@@ -2,9 +2,7 @@ package stats
 
 import (
 	"fmt"
-	"math"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
@@ -155,93 +153,4 @@ func longestStreak(daily map[string]int, minMinutes, leeway int, first, today ti
 		used = map[string]int{}
 	}
 	return best
-}
-
-// subjectWeek is one subject's hours in the week shown.
-type subjectWeek struct {
-	name, color string
-	archived    bool
-	daily       [7]float64
-	week, all   float64
-	today       float64 // hours on today's effective day
-}
-
-// weekOf is the week starting monday: its days as bars stacked by subject,
-// and every subject, most hours that week first, then most all time, then by
-// name. Subjects with the same name are one, in the active one's name, colour
-// and state.
-func weekOf(ss []api.SessionWithHabit, habits []common.Habit, m mine, monday time.Time) ([7]profile.DayBar, []subjectWeek) {
-	byName := map[string]*subjectWeek{}
-	var order []*subjectWeek
-	add := func(name, color string, archived bool, all float64) {
-		k := strings.ToLower(name)
-		s := byName[k]
-		if s == nil {
-			s = &subjectWeek{name: name, color: color, archived: archived}
-			byName[k] = s
-			order = append(order, s)
-		} else if s.archived && !archived {
-			s.name, s.color, s.archived = name, color, false
-		}
-		s.all += all
-	}
-	for _, s := range m.profile.Subjects {
-		add(s.Name, s.Color, s.Archived, s.Hours)
-	}
-	for _, h := range habits {
-		add(h.Name, h.Color, false, 0)
-	}
-	active := map[int]common.Habit{}
-	for _, h := range habits {
-		active[h.ID] = h
-	}
-	for _, s := range ss {
-		i := int(keyDate(dayOf(s.StartTime)).Sub(monday).Hours() / 24)
-		if i < 0 || i > 6 {
-			continue
-		}
-		name := s.HabitName
-		if a, ok := active[s.HabitID]; ok {
-			name = a.Name
-		}
-		if sw := byName[strings.ToLower(name)]; sw != nil {
-			h := float64(s.ActualSecs) / 3600
-			sw.daily[i] += h
-			sw.week += h
-			if keyDate(dayOf(s.StartTime)).Equal(m.today) {
-				sw.today += h
-			}
-		}
-	}
-	// Whole seconds, so that equal times added up in other steps still tie.
-	secs := func(h float64) float64 { return math.Round(h * 3600) }
-	sort.SliceStable(order, func(i, j int) bool {
-		a, b := order[i], order[j]
-		if x, y := secs(a.week), secs(b.week); x != y {
-			return x > y
-		}
-		if x, y := secs(a.all), secs(b.all); x != y {
-			return x > y
-		}
-		return habitLess(a.name, b.name)
-	})
-	var days [7]profile.DayBar
-	for i := range days {
-		d := monday.AddDate(0, 0, i)
-		days[i] = profile.DayBar{Name: d.Format("Mon"), Today: d.Equal(m.today), Future: d.After(m.today)}
-		// Stacked bottom up in the list's order.
-		for _, s := range order {
-			if s.daily[i] > 0 {
-				days[i].Segs = append(days[i].Segs, profile.Seg{Hours: s.daily[i], Style: colorStyle(s.color)})
-			}
-		}
-		if len(days[i].Segs) == 0 {
-			days[i].Segs = []profile.Seg{{Style: colorStyle("")}}
-		}
-	}
-	out := make([]subjectWeek, 0, len(order))
-	for _, s := range order {
-		out = append(out, *s)
-	}
-	return days, out
 }
