@@ -645,9 +645,6 @@ func join(sections ...[]string) []string {
 	return out
 }
 
-// Join stacks sections with a blank line between them.
-func Join(sections ...[]string) []string { return join(sections...) }
-
 // sideBySide puts two columns next to each other, the left one lw wide.
 func sideBySide(left, right []string, lw, gap int) []string {
 	n := max(len(left), len(right))

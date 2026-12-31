@@ -7,7 +7,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// The page grid, shared by profiles and the Stats tab: a header, two
+// The page grid of a profile: a header, two
 // headline boxes, then modules in boxes. With room, two columns of equal
 // width split the page in the middle; a module either fills one column or
 // spans both, and the two modules of a row have the same height. Without

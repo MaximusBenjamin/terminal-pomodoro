@@ -1,8 +1,7 @@
 // Package profile renders one person's profile, game style: their level,
 // hours, streak, a year of days as a heatmap, subjects, badges and their
-// latest sessions. It is opened from the Board, and the Stats tab draws your
-// own on the same grid. Nothing here shows a daily goal: profiles are about
-// hours.
+// latest sessions. It is opened from the Board. Nothing here shows a daily
+// goal: profiles are about hours.
 package profile
 
 import (
