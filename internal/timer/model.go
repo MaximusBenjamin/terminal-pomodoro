@@ -559,6 +559,24 @@ func (m Model) Unsaved() []api.NewSession {
 	return nil
 }
 
+// Counting is the run that Stats counts in: this window's sessions not saved
+// yet, or the run going on on another device.
+func (m Model) Counting() []api.NewSession {
+	if s := m.Unsaved(); s != nil {
+		return s
+	}
+	r := m.remote
+	if m.state != Idle || r == nil || !r.IsActiveRun() || r.HabitID == 0 {
+		return nil
+	}
+	end := timeNow()
+	n := r.LiveElapsed(end)
+	if r.State == "paused" && !r.UpdatedAt.IsZero() {
+		end = r.UpdatedAt
+	}
+	return []api.NewSession{{HabitID: r.HabitID, ActualSeconds: n, Start: end.Add(-time.Duration(n) * time.Second)}}
+}
+
 // Clock is the session's time so far, as on the timer ("12:05").
 func (m Model) Clock() string { return clock(m.elapsed) }
 

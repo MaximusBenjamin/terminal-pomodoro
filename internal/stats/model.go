@@ -35,9 +35,10 @@ type Model struct {
 	height     int
 	loadErr    string
 	readAt     time.Time // when the load now on screen began
-	page       string    // the open page's name; "" is the first
-	back       int       // weeks or years back
-	scroll     int       // first line of the page shown
+	running    []api.NewSession
+	page       string // the open page's name; "" is the first
+	back       int    // weeks or years back
+	scroll     int    // first line of the page shown
 }
 
 // New creates a new stats model.
@@ -57,14 +58,42 @@ func (m *Model) SetLeeway(leeway int) {
 	}
 }
 
+// SetRunning counts a running timer in, as the Board does. Only what is drawn
+// changes: nothing is saved.
+func (m *Model) SetRunning(running []api.NewSession) {
+	same := slices.EqualFunc(m.running, running, func(a, b api.NewSession) bool {
+		return a.HabitID == b.HabitID && a.ActualSeconds/60 == b.ActualSeconds/60
+	})
+	m.running = running
+	if !same && m.data != nil {
+		m.rebuild()
+	}
+}
+
+// counted is the loaded sessions and the running ones.
+func (m Model) counted() []api.SessionWithHabit {
+	all := slices.Clip(m.sessions)
+	for _, r := range m.running {
+		s := api.SessionWithHabit{HabitID: r.HabitID, StartTime: r.Start.Local(), ActualSecs: r.ActualSeconds}
+		if i := slices.IndexFunc(m.habits, func(h common.Habit) bool { return h.ID == r.HabitID }); i >= 0 {
+			s.HabitName, s.HabitColor = m.habits[i].Name, m.habits[i].Color
+		} else if i := slices.IndexFunc(m.sessions, func(o api.SessionWithHabit) bool { return o.HabitID == r.HabitID }); i >= 0 {
+			// Archived while it ran.
+			s.HabitName, s.HabitColor = m.sessions[i].HabitName, m.sessions[i].HabitColor
+		}
+		all = append(all, s)
+	}
+	return all
+}
+
 // Init returns a command that loads all stats data.
 func (m Model) Init() tea.Cmd {
 	return m.loadData()
 }
 
 func (m *Model) rebuild() {
-	now := time.Now()
-	m.data = newData(buildMine(m.sessions, m.habits, "", m.minMinutes, m.leeway, now), m.sessions, m.habits, now)
+	now, ss := time.Now(), m.counted()
+	m.data = newData(buildMine(ss, m.habits, "", m.minMinutes, m.leeway, now), ss, m.habits, now)
 	m.keep()
 }
 

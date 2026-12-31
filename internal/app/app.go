@@ -228,6 +228,14 @@ func (m Model) Init() tea.Cmd {
 
 // Update handles messages and routes them to the appropriate sub-model.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	next, cmd := m.update(msg)
+	m = next.(Model)
+	// Whatever the message did to the timer, Stats counts it as it is now.
+	m.stats.SetRunning(m.timer.Counting())
+	return m, cmd
+}
+
+func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 
 	case UpdateMsg:
