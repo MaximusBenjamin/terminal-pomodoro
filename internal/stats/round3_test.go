@@ -107,6 +107,22 @@ func TestChartsHaveAHighestHeight(t *testing.T) {
 	}
 }
 
+// The windows are 80x24, 84x50, 120x35 and 165x46; a tab is six smaller each
+// way.
+func TestTheCurveStaysLow(t *testing.T) {
+	ss, habits := gapped()
+	d := dataOf(ss, habits, 30, faultNow)
+	pal := newPalette(hex("#0d1117"), hex("#e6edf3"), termenv.TrueColor)
+	colours := pal.subjectColours([]string{"#9ece6a", "#e0af68", "#9ece6a", "#9ece6a"})
+	colours = append(colours, pal.subjectColour("#9ece6a"), pal.subjectColour("#e0af68"))
+	for _, c := range []struct{ w, h, rows int }{{74, 18, 10}, {78, 44, 10}, {114, 29, 13}, {159, 40, 18}, {200, 80, 20}} {
+		curve := render(d, pal, style{}, 1, 0, 0, c.w, c.h, "")
+		if n := chartRows(curve, colours); n != c.rows {
+			t.Errorf("%dx%d: the curve is %d rows, not %d:\n%s", c.w, c.h, n, c.rows, text(curve))
+		}
+	}
+}
+
 func TestTheWeeksBarsAndLegendUseTheWidth(t *testing.T) {
 	ss, habits := gapped()
 	d := dataOf(ss, habits, 30, faultNow)

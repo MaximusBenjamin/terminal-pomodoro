@@ -2,6 +2,7 @@ package stats
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -585,17 +586,20 @@ func (p page) curveSeries(first time.Time, weeks int) (series [][]float64, legen
 	return series, legend
 }
 
-// curveRows is the highest the curve is drawn in w columns: higher, and every
-// week looks like a tower.
-func curveRows(w int) int { return w / 4 }
+// curveRows is the highest the curve is drawn with w columns of plot: a row
+// for eight columns, from 10 rows to 20.
+func curveRows(w int) int { return min(max(w/8, 10), 20) }
 
 // overviewPage is the past year as one picture: hours a week, stacked by
 // subject. Room under it goes to the heatmap.
 func (p page) overviewPage(b box) {
-	rows := min(curveRows(b.w-4), b.h-6)
+	// The panel is 9 columns wider than the plot, and 6 rows higher.
+	rows := min(curveRows(b.w-9), b.h-6)
 	top, rest := b.rows(rows + 6)
 	p.curvePanel(p.panel(top))
-	if rest.h >= heatPanelH {
+	// What the lower curve leaves stays empty: the heatmap is only where there
+	// was room for it under a curve a quarter as high as wide.
+	if b.h-min((b.w-4)/4, b.h-6)-6 >= heatPanelH {
 		p.heatPanel(rest, rest.h >= heatPanelH+2)
 	}
 }
@@ -609,6 +613,8 @@ func (p page) curvePanel(in box) {
 	weeks := min(53, d.week())
 	first := monday(d.today).AddDate(0, 0, -7*(weeks-1))
 	series, legend := p.curveSeries(first, weeks)
+	// This chart is large, so its labels are as bright as text.
+	p.muted, p.faint = p.ink, p.ink
 	p.legendRow(box{in.x, in.y + 1, in.w, 1}, legend, 4)
 	cols := make([]rgb, len(legend))
 	for i, l := range legend {
@@ -622,6 +628,19 @@ func (p page) curvePanel(in box) {
 	end := in.y + in.h
 	chart := box{in.x + 5, in.y + 3, in.w - 5, end - 1 - (in.y + 3)}
 	p.text(in.x, chart.y, fmt.Sprintf("%.0fh", top), p.faint, false)
+	// A round number near the middle, at its own height.
+	step := 1.0
+	switch {
+	case top >= 20:
+		step = 5
+	case top >= 8:
+		step = 2
+	}
+	if half := math.Round(top/2/step) * step; half > 0 && half < top {
+		if y := chart.y + int(math.Round((1-half/top)*float64(chart.h))); y > chart.y && y < chart.y+chart.h {
+			p.text(in.x, y, fmt.Sprintf("%.0fh", half), p.faint, false)
+		}
+	}
 	p.stack(chart, series, cols, p.surface)
 	for w := range weeks {
 		day := first.AddDate(0, 0, 7*w+6)
