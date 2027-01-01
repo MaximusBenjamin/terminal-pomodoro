@@ -32,6 +32,9 @@ type mine struct {
 	today   time.Time // UTC midnight of today's key
 	// todayCounts: today already counts for the streak.
 	todayCounts bool
+	// runFrom and runTo are the days of the longest streak; no runTo, it is
+	// still running.
+	runFrom, runTo time.Time
 }
 
 // buildMine works your profile out from all your sessions (newest first),
@@ -115,24 +118,38 @@ func buildMine(ss []api.SessionWithHabit, habits []common.Habit, name string, mi
 
 	st := calculateStreakAt(streakSecs, minMinutes, leeway, api.EffectiveDate(now.Local()))
 	p.CurrentStreak = st.CurrentStreak
+	var runFrom, runTo time.Time
 	if first, ok := time.Parse(dayKey, p.FirstDay); ok == nil {
-		p.BestStreak = max(st.CurrentStreak, longestStreak(streakSecs, minMinutes, leeway, first, today))
+		var run int
+		run, runFrom, runTo = longestRun(streakSecs, minMinutes, leeway, first, today)
+		if st.CurrentStreak > 0 && st.CurrentStreak >= run {
+			run, runFrom, runTo = st.CurrentStreak, st.Since, time.Time{}
+		}
+		p.BestStreak = run
 	}
-	return mine{profile: p, streak: st, today: today, todayCounts: streakSecs[todayKey] >= max(1, minMinutes*60)}
+	return mine{profile: p, streak: st, today: today, todayCounts: streakSecs[todayKey] >= max(1, minMinutes*60),
+		runFrom: runFrom, runTo: runTo}
 }
 
-// longestStreak is the longest run under the streak rule (see streak.go)
-// between first and today, walking forward: a day that does not count
-// uses a leeway day of its ISO week, or ends the run. Before the first day
-// that counts there is no run to keep alive, so none is used, as on the board.
-func longestStreak(daily map[string]int, minMinutes, leeway int, first, today time.Time) int {
+// longestRun is the longest run under the streak rule (see streak.go)
+// between first and today, with its first and last day (of equal runs the
+// newest), walking forward: a day that does not count uses a leeway day of its
+// ISO week, or ends the run. Before the first day that counts there is no run
+// to keep alive, so none is used, as on the board.
+func longestRun(daily map[string]int, minMinutes, leeway int, first, today time.Time) (best int, from, to time.Time) {
 	need := max(1, minMinutes*60)
-	best, run := 0, 0
+	run := 0
+	var start time.Time
 	used := map[string]int{}
 	for d := first; !d.After(today); d = d.AddDate(0, 0, 1) {
 		if daily[d.Format(dayKey)] >= need {
+			if run == 0 {
+				start = d
+			}
 			run++
-			best = max(best, run)
+			if run >= best {
+				best, from, to = run, start, d
+			}
 			continue
 		}
 		if d.Equal(today) {
@@ -152,5 +169,5 @@ func longestStreak(daily map[string]int, minMinutes, leeway int, first, today ti
 		run = 0
 		used = map[string]int{}
 	}
-	return best
+	return best, from, to
 }

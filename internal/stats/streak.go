@@ -13,6 +13,7 @@ type StreakResult struct {
 	LeewayUsedWeek  int // missed days consumed as leeway in the current ISO week
 	LeewayRemaining int // leeway slots left this week
 	LeewayPerWeek   int
+	Since           time.Time // the first day of the current run
 }
 
 // The streak rule, shared with the iPhone app (StatsView.swift), the web and
@@ -37,8 +38,9 @@ func calculateStreakAt(daily map[string]int, minMinutes, leewayPerWeek int, toda
 	counts := func(d time.Time) bool { return daily[d.Format("2006-01-02")] >= need }
 
 	streak := 0
+	var since time.Time
 	if counts(today) {
-		streak++
+		streak, since = 1, today
 	}
 
 	leewayUsed := make(map[string]int) // per ISO week "YYYY-Www"
@@ -46,7 +48,7 @@ func calculateStreakAt(daily map[string]int, minMinutes, leewayPerWeek int, toda
 	for offset := 1; offset <= 366; offset++ {
 		day := today.AddDate(0, 0, -offset)
 		if counts(day) {
-			streak++
+			streak, since = streak+1, day
 			continue
 		}
 		// Key leeway by ISO year+week: the calendar year disagrees with the
@@ -65,6 +67,7 @@ func calculateStreakAt(daily map[string]int, minMinutes, leewayPerWeek int, toda
 		LeewayUsedWeek:  used,
 		LeewayRemaining: max(0, leewayPerWeek-used),
 		LeewayPerWeek:   leewayPerWeek,
+		Since:           since,
 	}
 }
 

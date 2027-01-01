@@ -140,19 +140,23 @@ func (p page) hint(b box, n int) {
 	}
 }
 
-// figure is a large number with a sentence under it.
-func (p page) figure(b box, name, number, line string) {
+// figure is a large number with a sentence under it, in a row of numbers whose
+// sentences have up to under lines.
+func (p page) figure(b box, name, number, line string, under int) {
 	p.text(b.x, b.y, name, p.ink, true)
 	size, y := p.numberRows(), b.y+1
-	if b.h >= size+3 {
+	extra := max(0, under-1)
+	if b.h >= size+3+extra {
 		y++
 	}
 	p.number(b.x, y, number)
 	y += size
-	if y < b.y+b.h-1 {
+	if y < b.y+b.h-1-extra {
 		y++
 	}
-	p.text(b.x, y, line, p.muted, false)
+	for i, l := range strings.Split(line, "\n") {
+		p.text(b.x, y+i, l, p.muted, false)
+	}
 }
 
 func (p page) panel(b box) box { return p.canvas.panel(b, p.surface) }
@@ -250,9 +254,17 @@ const numbersH, heatPanelH, heatFits = 7, 10, 13
 
 type fig struct{ name, number, line string }
 
+// textWidth is how many columns the longest line of s takes.
+func textWidth(s string) (w int) {
+	for _, l := range strings.Split(s, "\n") {
+		w = max(w, len(l))
+	}
+	return w
+}
+
 // width is how many columns f takes.
 func (p page) width(f fig) int {
-	return max(len(f.name), len(f.line), p.numberWidth(f.number))
+	return max(len(f.name), textWidth(f.line), p.numberWidth(f.number))
 }
 
 // setRow is the page with the numbers that fit side by side in w columns, and
@@ -262,18 +274,14 @@ func (p page) setRow(from numberSet, w int, figs []fig) (page, [3]int) {
 	var at [3]int
 	p = p.fitting(from, func(p page) bool {
 		if p.numbers == smooth {
-			// Between two numbers is room for four columns, between two of
-			// the lines under them for two.
-			apart := func(f fig) int { return max(p.numberWidth(f.number)+4, len(f.line)+2) }
-			first, last := apart(figs[0]), p.width(figs[2])
-			slack := w - first - apart(figs[1]) - last
-			at = [3]int{0, first + slack/2, w - last}
-			return slack >= 0
+			var ok bool
+			at, ok = p.spaced(w, figs)
+			return ok
 		}
 		width := func(i int) int { return p.numberWidth(figs[i].number) }
-		at[2] = min(57, 70-max(width(2), len(figs[2].line)))
-		at[1] = min(30, at[2]-max(width(1)+3, len(figs[1].line)+2))
-		fits := at[1] >= max(width(0)+4, len(figs[0].line)+1)
+		at[2] = min(57, 70-max(width(2), textWidth(figs[2].line)))
+		at[1] = min(30, at[2]-max(width(1)+3, textWidth(figs[1].line)+2))
+		fits := at[1] >= max(width(0)+4, textWidth(figs[0].line)+1)
 		for i := range at {
 			at[i] = at[i] * w / 70
 		}
@@ -284,9 +292,13 @@ func (p page) setRow(from numberSet, w int, figs []fig) (page, [3]int) {
 
 // figureRow is the three large numbers side by side in one panel.
 func (p page) figureRow(in box, figs []fig, at [3]int) {
+	under := 1
+	for _, f := range figs {
+		under = max(under, strings.Count(f.line, "\n")+1)
+	}
 	for i, f := range figs {
 		if f.name != "" {
-			p.figure(box{in.x + at[i], in.y, 0, in.h}, f.name, f.number, f.line)
+			p.figure(box{in.x + at[i], in.y, 0, in.h}, f.name, f.number, f.line, under)
 		}
 	}
 }
@@ -324,7 +336,7 @@ func (p page) figurePanels(top box, figs []fig, wide [3]int) {
 			one, top = top.cols(wide[i])
 		}
 		if f.name != "" {
-			p.figure(p.panel(one), f.name, f.number, f.line)
+			p.figure(p.panel(one), f.name, f.number, f.line, 1)
 		}
 	}
 }
@@ -599,12 +611,84 @@ func curveRows(w int) int { return min(max(w/8, 10), 20) }
 func (p page) overviewPage(b box) {
 	// The panel is 9 columns wider than the plot, and 6 rows higher.
 	rows := min(curveRows(b.w-9), b.h-6)
+	left := b.h - rows - 6
+	figs := p.d.records()
+	from := drawn
+	if left >= 4+5 {
+		from = smooth
+	}
+	q, shown, at := p.setRecords(from, b.w-4, figs)
+	// The records' panel: names, numbers, two lines, and gaps if they fit.
+	h := q.numberRows() + 5
+	large := q.numbers < boldText && left >= h
+	if large {
+		if left >= h+2 {
+			h += 2
+		}
+		// What is still left goes to the curve, up to half as much again.
+		rows += min(left-h, rows/2)
+	}
 	top, rest := b.rows(rows + 6)
 	p.curvePanel(p.panel(top))
-	// What the lower curve leaves stays empty: the heatmap is only where there
-	// was room for it under a curve a quarter as high as wide.
-	if b.h-min((b.w-4)/4, b.h-6)-6 >= heatPanelH {
-		p.heatPanel(rest, rest.h >= heatPanelH+2)
+	switch {
+	case large:
+		q.figureRow(q.panel(box{rest.x, rest.y, rest.w, h}), shown, at)
+	case left >= 3:
+		in := p.panel(box{rest.x, rest.y, rest.w, 3})
+		p.recordLine(in.x, in.y, in.w, figs)
+	}
+}
+
+// setRecords is the page with the largest numbers that fit the records side by
+// side in w columns, spaced by their widths. The streak's two dates stand on
+// two lines if that is what it takes. At boldText they do not fit.
+func (p page) setRecords(from numberSet, w int, figs []fig) (page, []fig, [3]int) {
+	wrapped := slices.Clone(figs)
+	wrapped[2].line = strings.Replace(wrapped[2].line, " to ", " to\n", 1)
+	var shown []fig
+	var at [3]int
+	p = p.fitting(from, func(p page) bool {
+		for _, shown = range [][]fig{figs, wrapped} {
+			var ok bool
+			if at, ok = p.spaced(w, shown); ok {
+				return true
+			}
+		}
+		return false
+	})
+	return p, shown, at
+}
+
+// spaced is where the numbers start when they stand in w columns by their
+// widths.
+func (p page) spaced(w int, figs []fig) (at [3]int, fits bool) {
+	// Between two numbers is room for four columns, between two of the lines
+	// under them for two.
+	apart := func(f fig) int { return max(p.numberWidth(f.number)+4, textWidth(f.line)+2) }
+	first, last := apart(figs[0]), p.width(figs[2])
+	slack := w - first - apart(figs[1]) - last
+	return [3]int{0, first + slack/2, w - last}, slack >= 0
+}
+
+// recordLine is the records as text on one line, without their dates if those
+// do not fit.
+func (p page) recordLine(x, y, w int, figs []fig) {
+	date := func(f fig) string {
+		first, _, _ := strings.Cut(f.line, "\n")
+		return ", " + first
+	}
+	used := 0
+	for _, f := range figs {
+		used += len(f.name) + 1 + len(f.number) + len(date(f)) + 3
+	}
+	dated := used-3 <= w
+	for _, f := range figs {
+		x = p.text(x, y, f.name, p.muted, false) + 1
+		x = p.text(x, y, f.number, p.ink, true)
+		if dated {
+			x = p.text(x, y, date(f), p.faint, false)
+		}
+		x += 3
 	}
 }
 

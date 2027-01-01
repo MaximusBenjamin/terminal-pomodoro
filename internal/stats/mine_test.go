@@ -89,10 +89,10 @@ func TestLongestStreakUsesLeeway(t *testing.T) {
 		daily[time.Date(2026, 12, d, 0, 0, 0, 0, time.UTC).Format(dayKey)] = 3600
 	}
 	today := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
-	if got := longestStreak(daily, 0, 0, first, today); got != 4 {
+	if got, _, _ := longestRun(daily, 0, 0, first, today); got != 4 {
 		t.Errorf("no leeway: %d, want 4", got)
 	}
-	if got := longestStreak(daily, 0, 1, first, today); got != 7 {
+	if got, _, _ := longestRun(daily, 0, 1, first, today); got != 7 {
 		t.Errorf("one leeway day: %d, want 7", got)
 	}
 }

@@ -115,7 +115,7 @@ func TestTheCurveStaysLow(t *testing.T) {
 	pal := newPalette(hex("#0d1117"), hex("#e6edf3"), termenv.TrueColor)
 	colours := pal.subjectColours([]string{"#9ece6a", "#e0af68", "#9ece6a", "#9ece6a"})
 	colours = append(colours, pal.subjectColour("#9ece6a"), pal.subjectColour("#e0af68"))
-	for _, c := range []struct{ w, h, rows int }{{74, 18, 10}, {78, 44, 10}, {114, 29, 13}, {159, 40, 18}, {200, 80, 20}} {
+	for _, c := range []struct{ w, h, rows int }{{74, 18, 10}, {78, 44, 15}, {114, 29, 13}, {159, 40, 21}, {159, 64, 27}, {194, 74, 30}} {
 		curve := render(d, pal, style{}, 1, 0, 0, c.w, c.h, "")
 		if n := chartRows(curve, colours); n != c.rows {
 			t.Errorf("%dx%d: the curve is %d rows, not %d:\n%s", c.w, c.h, n, c.rows, text(curve))
@@ -301,6 +301,22 @@ func TestTheStatsPages(t *testing.T) {
 					t.Errorf("%v, page %d:\n%s", size, i+1, out)
 				}
 			}
+		}
+	}
+}
+
+// The heatmap is Today's alone. The windows are 84x50, 120x35, 165x46, 165x70
+// and 200x80; a tab is six smaller each way.
+func TestTheOverviewIsTheCurveAlone(t *testing.T) {
+	ss, habits := gapped()
+	d := dataOf(ss, habits, 30, faultNow)
+	for _, size := range [][2]int{{78, 44}, {114, 29}, {159, 40}, {159, 64}, {194, 74}} {
+		out := text(pageOf(d, termenv.TrueColor, 1, size[0], size[1]))
+		if strings.Contains(out, "none") || strings.Contains(out, "Past ") || strings.Contains(out, "Since ") {
+			t.Errorf("%v:\n%s", size, out)
+		}
+		if today := text(pageOf(d, termenv.TrueColor, 0, size[0], size[1])); !strings.Contains(today, "Dec") || !strings.Contains(today, "This week") {
+			t.Errorf("%v, Today:\n%s", size, today)
 		}
 	}
 }

@@ -51,12 +51,9 @@ func TestUntilLineAtWholeHours(t *testing.T) {
 			left -= m
 			ss = append(ss, api.SessionWithHabit{HabitID: h.ID, HabitName: h.Name, StartTime: faultNow.AddDate(0, 0, -(i/6)-1), ActualSecs: m * 60})
 		}
-		mark := (hours/100 + 1) * 100
-		switch {
-		case hours < 25:
-			mark = 25
-		case hours < 50:
-			mark = 50
+		mark := 100
+		if hours >= 100 {
+			mark = 1000
 		}
 		want := fmt.Sprintf("%dh until %s", mark-hours, whole(float64(mark)))
 		if got := dataOf(ss, []common.Habit{h}, 0, faultNow).totalLine(); got != want {

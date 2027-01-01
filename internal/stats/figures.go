@@ -117,23 +117,21 @@ func (d *data) todayLine() string {
 	return ""
 }
 
+// totalLine is the way to the next milestone.
 func (d *data) totalLine() string {
 	// The sum of the sessions is a hair off a whole number.
 	sum := float64(seconds(d.total)) / 3600
-	if sum < 10 {
-		return ""
-	}
-	mark := math.Floor(sum/100)*100 + 100
-	for _, m := range []float64{50, 25} {
-		if sum < m {
-			mark = m
+	for _, mark := range []float64{100, 1000, 2000, 5000, 10000} {
+		if sum >= mark {
+			continue
 		}
+		left := float64(seconds(mark-sum)) / 3600
+		if left < 1 {
+			return hm(max(left, 1.0/60)) + " until " + whole(mark)
+		}
+		return whole(math.Ceil(left)) + " until " + whole(mark)
 	}
-	left := float64(seconds(mark-sum)) / 3600
-	if left < 1 {
-		return hm(max(left, 1.0/60)) + " until " + whole(mark)
-	}
-	return fmt.Sprintf("%.0fh until %s", math.Ceil(left), whole(mark))
+	return ""
 }
 
 func (d *data) streakLine() string {
@@ -192,6 +190,72 @@ func (d *data) yearSpan() (first, last time.Time) {
 		last = d.today
 	}
 	return first, last
+}
+
+// records are the best day, the best week and the longest streak of all time;
+// of equals, the newest. Weeks start on Monday.
+func (d *data) records() []fig {
+	var day, week time.Time
+	var dayHours, weekHours float64
+	for t := monday(d.first()); !t.After(d.today); t = t.AddDate(0, 0, 1) {
+		if h := d.days[t.Format(dayKey)]; h > 0 && seconds(h) >= seconds(dayHours) {
+			day, dayHours = t, h
+		}
+		if t.Weekday() == time.Monday {
+			if h := d.span(t, 7); h > 0 && seconds(h) >= seconds(weekHours) {
+				week, weekHours = t, h
+			}
+		}
+	}
+	date := func(t time.Time) string {
+		if t.Year() != d.today.Year() {
+			return t.Format("2 Jan 2006")
+		}
+		return t.Format("2 Jan")
+	}
+
+	bestDay := day.Format("2 Jan 2006")
+	if day.Equal(d.today) {
+		bestDay = "today"
+	}
+
+	number := hm(weekHours)
+	if weekHours >= 10 {
+		number = whole(math.Floor(weekHours + 1e-6))
+	}
+	bestWeek := "this week"
+	if !week.Equal(monday(d.today)) {
+		now := d.span(monday(d.today), 7)
+		done, togo := hm(now), hm(weekHours-now)
+		if now >= 1 {
+			done = whole(math.Floor(now + 1e-6))
+		}
+		if weekHours-now >= 1 {
+			togo = whole(math.Ceil(weekHours - now - 1e-6))
+		}
+		bestWeek = "week of " + date(week) + "\nthis week " + done + ", " + togo + " to go"
+	}
+
+	run := ""
+	switch from, to := d.runFrom, d.runTo; {
+	case d.longest == 0:
+	case to.IsZero() && from.Format(dayKey) == d.today.Format(dayKey):
+		run = "now"
+	case to.IsZero():
+		run = date(from) + " to now"
+	case from.Equal(to):
+		run = date(from)
+	case from.Year() == to.Year():
+		run = from.Format("2 Jan") + " to " + date(to)
+	default:
+		run = date(from) + " to " + date(to)
+	}
+
+	return []fig{
+		{"Best day", hm(dayHours), bestDay},
+		{"Best week", number, bestWeek},
+		{"Longest streak", fmt.Sprintf("%dd", d.longest), run},
+	}
 }
 
 // seconds is hours in whole seconds, so that equal times added up in other

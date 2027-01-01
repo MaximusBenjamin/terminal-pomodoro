@@ -20,6 +20,8 @@ type data struct {
 	total    float64
 	streak   StreakResult
 	longest  int
+	// runFrom and runTo are as in mine.
+	runFrom, runTo time.Time
 	// todayCounts: today already counts for the streak.
 	todayCounts bool
 }
@@ -47,7 +49,8 @@ func intoDay(t time.Time) float64 {
 
 func newData(m mine, ss []api.SessionWithHabit, habits []common.Habit, now time.Time) *data {
 	d := &data{days: m.profile.Days, today: m.today, clock: intoDay(now), total: m.profile.TotalHours,
-		streak: m.streak, longest: m.profile.BestStreak, todayCounts: m.todayCounts}
+		streak: m.streak, longest: m.profile.BestStreak, todayCounts: m.todayCounts,
+		runFrom: m.runFrom, runTo: m.runTo}
 
 	// Subjects with the same name are one, in the active one's name, colour
 	// and state.
