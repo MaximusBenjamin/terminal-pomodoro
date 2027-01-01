@@ -38,7 +38,7 @@ type Model struct {
 	readAt     time.Time // when the load now on screen began
 	running    []api.NewSession
 	page       string // the open page's name; "" is the first
-	back       int    // weeks or years back
+	back       int    // weeks back
 	scroll     int    // first line of the page shown
 	g          bool   // g was the last key: another goes to the first page
 }
@@ -180,7 +180,7 @@ func (m *Model) key(k string) {
 		m.open((n + 1) % count)
 	case k == "shift+tab":
 		m.open((n + count - 1) % count)
-	case k >= "1" && k <= "4" && len(k) == 1:
+	case k >= "1" && k <= "3" && len(k) == 1:
 		if to := int(k[0] - '1'); to < count {
 			m.open(to)
 		}

@@ -105,7 +105,7 @@ func loaded(w, h int) Model {
 func TestStatsFitsEverySize(t *testing.T) {
 	for w := 0; w <= 200; w += 9 {
 		for _, h := range []int{0, 4, 10, 18, 24, 37, 60} {
-			for _, key := range []string{"1", "2", "3", "4"} {
+			for _, key := range []string{"1", "2", "3"} {
 				lines := strings.Split(press(loaded(w, h), key).View(), "\n")
 				if len(lines) != max(1, h) {
 					t.Fatalf("%dx%d: %d lines", w, h, len(lines))
@@ -126,11 +126,10 @@ func TestStatsShowsItsPages(t *testing.T) {
 		for key, want := range map[string][]string{
 			"1": {"Today", "All time", "Streak", "Nov", "M", "This week"},
 			"2": {"Hours a week", "maths", "latin"},
-			"3": {"Since 26 Nov", "none", "Best day", "Best week", "Best month", "Longest streak"},
-			"4": {"this week", "all time", "maths", "side project", "+ 1 archived"},
+			"3": {"this week", "all time", "maths", "side project", "+ 1 archived"},
 		} {
 			out := plain(press(m, key).View())
-			for _, s := range append(want, "j/k move", "1-4 page") {
+			for _, s := range append(want, "j/k move", "1-3 page") {
 				if !strings.Contains(out, s) {
 					t.Errorf("%v, page %s lacks %q:\n%s", size, key, s, out)
 				}
@@ -146,8 +145,8 @@ func TestStatsShowsItsPages(t *testing.T) {
 
 func TestStatsKeys(t *testing.T) {
 	m := loaded(114, 29)
-	for _, c := range []struct{ key, page string }{{"tab", "Overview"}, {"tab", "Year"}, {"3", "Year"}, {"shift+tab", "Overview"},
-		{"4", "Subjects"}, {"tab", "Today"}, {"9", "Today"}, {"h", "Today"}} {
+	for _, c := range []struct{ key, page string }{{"tab", "Overview"}, {"tab", "Subjects"}, {"tab", "Today"}, {"shift+tab", "Subjects"},
+		{"2", "Overview"}, {"3", "Subjects"}, {"4", "Subjects"}, {"1", "Today"}, {"4", "Today"}, {"9", "Today"}, {"h", "Today"}} {
 		if m = press(m, c.key); m.page != c.page {
 			t.Fatalf("after %q: %q, want %q", c.key, m.page, c.page)
 		}
@@ -194,7 +193,7 @@ func TestPageStaysByName(t *testing.T) {
 // last line stays reachable after it is full height again.
 func TestScrollStaysThroughResizes(t *testing.T) {
 	ss, habits := tenSubjects()
-	m := press(statsOf(74, 18, ss, habits), "4")
+	m := press(statsOf(74, 18, ss, habits), "3")
 	full, low := tea.WindowSizeMsg{Width: 74, Height: 18}, tea.WindowSizeMsg{Width: 74, Height: 12}
 	for range 20 {
 		m, _ = m.Update(low)
@@ -490,11 +489,11 @@ func TestB19LastWeek(t *testing.T) {
 func TestB19SeeAllSubjects(t *testing.T) {
 	ss, habits := tenSubjects()
 	all := []string{"old-a", "old-b", "old-c", "old-d", "old-e", "new-a", "new-b", "idle-a", "idle-b", "zz-last"}
-	out := plain(press(statsOf(114, 29, ss, habits), "4").View())
+	out := plain(press(statsOf(114, 29, ss, habits), "3").View())
 	if !inOrder(out, all...) {
 		t.Errorf("not every subject, one below the other:\n%s", out)
 	}
-	short := press(statsOf(74, 10, ss, habits), "4")
+	short := press(statsOf(74, 10, ss, habits), "3")
 	seen := false
 	for i := 0; i < 10 && !seen; i++ {
 		seen = strings.Contains(plain(short.View()), "zz-last")
@@ -515,7 +514,7 @@ func TestB19EverySizeAndCount(t *testing.T) {
 		}
 		for _, size := range []struct{ w, h int }{{74, 18}, {152, 41}, {34, 6}} {
 			m := statsOf(size.w, size.h, ss, habits)
-			for _, key := range []string{"1", "2", "3", "4", "down", "down"} {
+			for _, key := range []string{"1", "2", "3", "down", "down"} {
 				m = press(m, key)
 				if key == "down" {
 					m.scroll = 1 << 20 // past the end: the key press brings it back

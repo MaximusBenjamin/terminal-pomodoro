@@ -152,9 +152,9 @@ func shown(d *data, n, w, h int) string {
 	return plain(c.render(termenv.Ascii))
 }
 
-func TestOverviewAndYearAppearInTheFourthWeek(t *testing.T) {
+func TestOverviewAppearsInTheFourthWeek(t *testing.T) {
 	// sampleToday is the sixth day of its week.
-	for days, want := range map[int]int{1: 2, 20: 2, 21: 4} {
+	for days, want := range map[int]int{1: 2, 20: 2, 21: 3} {
 		h := common.Habit{ID: 1, Name: "maths"}
 		var ss []api.SessionWithHabit
 		ss = append(ss, api.SessionWithHabit{HabitID: 1, StartTime: sampleToday.AddDate(0, 0, 1-days), ActualSecs: 60})

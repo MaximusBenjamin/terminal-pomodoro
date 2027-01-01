@@ -85,13 +85,15 @@ func TestDaysJustUnderAnHourStayApart(t *testing.T) {
 
 func TestOneDayIsNotDays(t *testing.T) {
 	h := subject(1, "maths")
-	// One day, long enough ago for the Year page to show.
+	// One day, long enough ago for the Overview to show.
 	ss := []api.SessionWithHabit{{HabitID: h.ID, HabitName: h.Name, StartTime: faultNow.AddDate(0, 0, -40), ActualSecs: 7200}}
 	d := dataOf(ss, []common.Habit{h}, 30, faultNow)
 	for _, size := range [][2]int{{74, 30}, {114, 29}, {194, 44}} {
-		out := text(pageOf(d, termenv.TrueColor, 2, size[0], size[1]))
-		if strings.Contains(out, "1 days") {
-			t.Errorf("%v:\n%s", size, out)
+		for n := range d.visible() {
+			out := text(pageOf(d, termenv.TrueColor, n, size[0], size[1]))
+			if strings.Contains(out, "1 days") {
+				t.Errorf("%v:\n%s", size, out)
+			}
 		}
 	}
 }
@@ -119,7 +121,7 @@ func TestSixteenColoursTellSixSubjectsApart(t *testing.T) {
 			if bg == "#ffffff" {
 				fg = "#1f2328"
 			}
-			for _, n := range []int{0, 1, 3} {
+			for n := range d.visible() {
 				c := render(d, newPalette(hex(bg), hex(fg), termenv.ANSI), style{flat: true}, n, 0, 0, 114, 35, "")
 				var dots []string
 				for _, l := range c.cells {

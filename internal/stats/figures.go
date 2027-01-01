@@ -26,15 +26,6 @@ func (d *data) span(from time.Time, n int) (sum float64) {
 	return sum
 }
 
-func (d *data) studied(from time.Time, n int) (days int) {
-	for i := range n {
-		if d.days[from.AddDate(0, 0, i).Format(dayKey)] > 0 {
-			days++
-		}
-	}
-	return days
-}
-
 // bySubject is the hours of each subject from one day up to another.
 func (d *data) bySubject(from, to time.Time) []float64 {
 	hours := make([]float64, len(d.subjects))
@@ -193,9 +184,9 @@ func (d *data) weekLine() string {
 }
 
 // yearSpan is twelve whole months, the last one up to today.
-func (d *data) yearSpan(back int) (first, last time.Time) {
+func (d *data) yearSpan() (first, last time.Time) {
 	month := time.Date(d.today.Year(), d.today.Month(), 1, 0, 0, 0, 0, time.UTC)
-	first = month.AddDate(-back, -11, 0)
+	first = month.AddDate(0, -11, 0)
 	last = first.AddDate(1, 0, -1)
 	if last.After(d.today) {
 		last = d.today
@@ -203,58 +194,9 @@ func (d *data) yearSpan(back int) (first, last time.Time) {
 	return first, last
 }
 
-func (d *data) yearsBack() int {
-	n := 0
-	for first, _ := d.yearSpan(n); first.After(d.first()); first, _ = d.yearSpan(n) {
-		n++
-	}
-	return n
-}
-
-type record struct{ name, number, when string }
-
-func (d *data) records() []record {
-	var day, week, month struct {
-		h    float64
-		from time.Time
-	}
-	for t := monday(d.first()); !t.After(d.today); t = t.AddDate(0, 0, 1) {
-		if h := d.days[t.Format(dayKey)]; h > day.h {
-			day.h, day.from = h, t
-		}
-		if h := d.span(t, 7); t.Weekday() == time.Monday && h > week.h {
-			week.h, week.from = h, t
-		}
-	}
-	for t := d.first().AddDate(0, 0, 1-d.first().Day()); !t.After(d.today); t = t.AddDate(0, 1, 0) {
-		if h := d.span(t, t.AddDate(0, 1, -1).Day()); h > month.h {
-			month.h, month.from = h, t
-		}
-	}
-	when := func(t time.Time, layout string) string {
-		if t.Year() != d.today.Year() {
-			layout += " 2006"
-		}
-		return t.Format(layout)
-	}
-	return []record{
-		{"Best day", hm(day.h), when(day.from, "2 Jan")},
-		{"Best week", whole(week.h), when(week.from, "2 Jan")},
-		{"Best month", whole(month.h), when(month.from, "Jan")},
-		{"Longest streak", fmt.Sprintf("%dd", d.longest), ""},
-	}
-}
-
 // seconds is hours in whole seconds, so that equal times added up in other
 // steps still tie.
 func seconds(h float64) int { return int(math.Round(h * 3600)) }
-
-func dayCount(n int) string {
-	if n == 1 {
-		return "1 day"
-	}
-	return fmt.Sprintf("%d days", n)
-}
 
 func hm(h float64) string {
 	m := int(math.Round(h * 60))

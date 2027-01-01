@@ -9,7 +9,7 @@ type page struct {
 	// numbers is how the large numbers are set.
 	numbers numberSet
 	d       *data
-	// back is how many weeks or years back the page is.
+	// back is how many weeks back the page is.
 	back int
 	// colours are the subjects', in the order of d.subjects.
 	colours []rgb
@@ -168,22 +168,4 @@ func (p page) fitting(from numberSet, fits func(page) bool) page {
 	for p.numbers = from; p.numbers < boldText && !fits(p); p.numbers++ {
 	}
 	return p
-}
-
-// words writes a number as text, the digits brighter than the letters.
-func (p page) words(x, y int, s string) int {
-	for i, group := range strings.Fields(s) {
-		if i > 0 {
-			x++
-		}
-		for _, r := range group {
-			col, bold := p.ink, true
-			if _, ok := letters[r]; ok {
-				col, bold = p.faint, false
-			}
-			p.set(x, y, r, col, bold)
-			x++
-		}
-	}
-	return x
 }

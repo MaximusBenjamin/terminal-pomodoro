@@ -22,7 +22,6 @@ var pages = []struct {
 }{
 	{"Today", page.todayPage, atLeast(16), "week", func(d *data) int { return max(0, d.week()-1) }, 0},
 	{"Overview", page.overviewPage, atLeast(12), "", func(*data) int { return 0 }, 4},
-	{"Year", page.yearPage, atLeast(16), "year", (*data).yearsBack, 4},
 	{"Subjects", page.subjectsPage, (*data).subjectRows, "", func(*data) int { return 0 }, 0},
 }
 
@@ -328,7 +327,7 @@ func (p page) figurePanels(top box, figs []fig, wide [3]int) {
 // recentWeeks is the first day of the heatmap of the past year that fits in w
 // columns, newest weeks first to stay.
 func (d *data) recentWeeks(w int) (first time.Time, weeks int) {
-	first, last := d.yearSpan(0)
+	first, last := d.yearSpan()
 	if f := d.first(); f.After(first) {
 		first = time.Date(f.Year(), f.Month(), 1, 0, 0, 0, 0, time.UTC)
 	}
@@ -343,7 +342,7 @@ func (d *data) recentWeeks(w int) (first time.Time, weeks int) {
 func (p page) recentHeat(b box) {
 	first, weeks := p.d.recentWeeks(b.w)
 	b.x += max(0, (b.w-3-2*weeks)/2)
-	p.heat(b, first, p.d.today, p.d.first(), p.d.today, 2, p.d.days)
+	p.heat(b, first, p.d.today, p.d.first(), p.d.today, p.d.days)
 }
 
 // heatPanel draws the recent heatmap at the top of b, with what it shows and
@@ -356,7 +355,7 @@ func (p page) heatPanel(b box, titled bool) int {
 	in := p.panel(box{b.x, b.y, b.w, h})
 	if titled {
 		first, weeks := p.d.recentWeeks(in.w)
-		start, _ := p.d.yearSpan(0)
+		start, _ := p.d.yearSpan()
 		name := fmt.Sprintf("Past %d weeks", weeks)
 		switch {
 		case p.d.first().After(start) && !first.After(p.d.first()):
@@ -732,105 +731,5 @@ func (p page) subjectsPage(b box) {
 		}
 		p.text(in.x+2, y, fmt.Sprintf("+ %d archived", archived), p.faint, false)
 		p.right(at["all time"], y, total(archivedHours), p.faint, false)
-	}
-}
-
-func (p page) yearPage(b box) {
-	d := p.d
-	first, last := d.yearSpan(p.back)
-	name := "Past 12 months"
-	switch {
-	case p.back > 0:
-		layout := "Jan 2006"
-		if first.Year() == last.Year() {
-			layout = "Jan"
-		}
-		name = first.Format(layout) + " to " + last.Format("Jan 2006")
-	case d.first().After(first):
-		name = "Since " + d.first().Format("2 Jan")
-	}
-	if d.first().After(first) {
-		first = time.Date(d.first().Year(), d.first().Month(), 1, 0, 0, 0, 0, time.UTC)
-	}
-	weeks := int(monday(last).Sub(monday(first)).Hours()/168) + 1
-	heatRows := func(pitch int) int { return max(7, (7*pitch+1)/2) }
-	pitch := 1
-	for try := 2; try <= 3; try++ {
-		if p.fits(try-1) && weeks*try+2 <= b.w-4 && heatRows(try)+9 <= b.h {
-			pitch = try
-		}
-	}
-	rows := heatRows(pitch) + 5
-	blank := min(2, (b.h-rows-4)/2)
-	top, rest := b.rows(rows + blank)
-	in := p.panel(top)
-	n := int(last.Sub(first).Hours()/24) + 1
-	x := p.text(in.x, in.y, name, p.ink, true) + 2
-	sum := total(d.span(first, n))
-	if long := sum + " on " + dayCount(d.studied(first, n)); x+len(long)+36 <= in.x+in.w {
-		sum = long
-	}
-	p.text(x, in.y, sum, p.muted, false)
-	dot := '■'
-	if pitch == 1 {
-		dot = '▪'
-	}
-	p.legend(in, dot)
-	in.y += 1 + min(blank, 1)
-	p.heat(in, first, last, d.first(), d.today, pitch, d.days)
-	y := in.y + 1 + heatRows(pitch) + blank/2
-	unit := "h"
-	if pitch == 1 {
-		p.text(in.x, y, "h", p.faint, false)
-		unit = ""
-	}
-	for m := first; !m.After(last); m = m.AddDate(0, 1, 0) {
-		if h := d.span(m, m.AddDate(0, 1, -1).Day()); h > 0 {
-			week := int(monday(m).Sub(monday(first)).Hours() / 168)
-			p.text(in.x+3+week*pitch, y, fmt.Sprintf("%.0f%s", h, unit), p.monthColour(m, d.today, p.muted), false)
-		}
-	}
-
-	recs := d.records()
-	if b.w >= 106 && rest.h >= 7 {
-		rest.h = min(rest.h, 9)
-		var need []int
-		spare := 0
-		from := drawn
-		if rest.h >= 8 {
-			from = smooth
-		}
-		p := p.fitting(from, func(p page) bool {
-			need, spare = nil, b.w-6
-			for _, r := range recs {
-				need = append(need, max(len(r.name), len(r.when), p.numberWidth(r.number))+4)
-				spare -= need[len(need)-1]
-			}
-			return spare >= 0
-		})
-		for i, r := range recs {
-			one := rest
-			if i < 3 {
-				one, rest = rest.cols(need[i] + spare/4)
-			}
-			p.figure(p.panel(one), r.name, r.number, r.when)
-		}
-		return
-	}
-	rest.h = 4
-	in = p.panel(rest)
-	for i, r := range recs {
-		x := in.x + []int{0, 21, 39, 55}[i]*in.w/70
-		p.text(x, in.y, r.name, p.muted, false)
-		if r.name == "Longest streak" {
-			unit := "days"
-			if r.number == "1d" {
-				unit = "day"
-			}
-			p.text(p.text(x, in.y+1, strings.TrimSuffix(r.number, "d"), p.ink, true)+1, in.y+1, unit, p.faint, false)
-			continue
-		}
-		x = p.words(x, in.y+1, r.number)
-		p.text(x, in.y+1, ", "+r.when, p.muted, false)
 	}
 }

@@ -207,7 +207,7 @@ func TestJAndKMoveThroughThePages(t *testing.T) {
 	if !strings.Contains(out, "j/k move") || strings.Contains(out, "tab") {
 		t.Errorf("the key line:\n%s", out)
 	}
-	want(at(fits, "tab", "tab", "shift+tab", "4"), "Subjects", 0, "tab and numbers")
+	want(at(fits, "tab", "tab", "shift+tab", "3"), "Subjects", 0, "tab and numbers")
 }
 
 // A heatmap cut to the newest weeks does not claim to begin with the first
@@ -257,6 +257,49 @@ func TestUpStopsWhereDownDid(t *testing.T) {
 			slices.Reverse(up)
 			if !slices.Equal(down, up) {
 				t.Fatalf("%d high: %s passes %v, %s %v", h, keys[0], down, keys[1], up)
+			}
+		}
+	}
+}
+
+// Stats is Today, Overview and Subjects, and a new account has no Overview.
+func TestTheStatsPages(t *testing.T) {
+	h := subject(1, "maths")
+	little := []api.SessionWithHabit{studied(h, 0, 25)}
+	ss, habits := gapped()
+	for _, c := range []struct {
+		m     Model
+		pages []string
+	}{
+		{statsOf(120, 35, ss, habits), []string{"Today", "Overview", "Subjects"}},
+		{statsOf(120, 35, little, []common.Habit{h}), []string{"Today", "Subjects"}},
+	} {
+		n := len(c.pages)
+		on := func(m Model, want int, what string) {
+			t.Helper()
+			if got := m.data.visible(); len(got) != n || pages[got[m.at()]].name != c.pages[want] {
+				t.Errorf("%d pages, %s: on page %d of %d", n, what, m.at()+1, len(got))
+			}
+		}
+		m := c.m
+		for i := 1; i <= n; i++ {
+			m = key(m, "tab")
+			on(m, i%n, "tab")
+		}
+		for i := n - 1; i >= 0; i-- {
+			m = key(m, "shift+tab")
+			on(m, i, "shift+tab")
+		}
+		for i := range n {
+			on(key(m, fmt.Sprint(i+1)), i, "its number")
+		}
+		on(key(m, "4"), 0, "4")
+		for i := range n {
+			for _, size := range [][2]int{{74, 18}, {78, 44}, {114, 29}, {159, 40}, {54, 30}} {
+				out := text(pageOf(c.m.data, termenv.TrueColor, i, size[0], size[1]))
+				if strings.Contains(out, "Year") || size[0] >= minW && !strings.Contains(out, fmt.Sprintf("1-%d page", n)) {
+					t.Errorf("%v, page %d:\n%s", size, i+1, out)
+				}
 			}
 		}
 	}
