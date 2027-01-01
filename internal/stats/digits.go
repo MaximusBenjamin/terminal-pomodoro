@@ -16,7 +16,7 @@ type page struct {
 }
 
 // numberSet is a way to draw large numbers, from the largest to the smallest:
-// drawn three rows high; the same with the minutes' letter as text; bold text.
+// drawn; the same with the minutes' letter as text; bold text.
 type numberSet int
 
 const (
@@ -95,12 +95,79 @@ func (c *canvas) glyph(x, y int, g glyph, fg rgb) {
 	}
 }
 
+// blockDigits reports whether large numbers keep to half blocks, three rows
+// high, for a terminal that may not show sextants. TPOM_DIGITS overrides.
+func blockDigits(env func(string) string, goos string) bool {
+	switch env("TPOM_DIGITS") {
+	case "small":
+		return false
+	case "blocks":
+		return true
+	}
+	return env("TERM_PROGRAM") == "Apple_Terminal" || env("TERM") == "linux" ||
+		goos == "windows" && env("WT_SESSION") == ""
+}
+
+// sextant is the character whose sixths are the bits of v, row by row from
+// the top left. Unicode leaves out the four that older blocks already have.
+func sextant(v int) rune {
+	switch {
+	case v == 0:
+		return ' '
+	case v == 21:
+		return '▌'
+	case v == 42:
+		return '▐'
+	case v == 63:
+		return '█'
+	case v > 42:
+		return rune(0x1FB00 + v - 3)
+	case v > 21:
+		return rune(0x1FB00 + v - 2)
+	}
+	return rune(0x1FB00 + v - 1)
+}
+
+// small draws g with a sixth of a character for each of its points, in two
+// rows.
+func (c *canvas) small(x, y int, g glyph, fg rgb) {
+	for col := range c.glyphWidth(g) {
+		for row := range 2 {
+			v := 0
+			for bit := range 6 {
+				// As in glyph, the row above the shape is empty.
+				line, point := 3*row+bit/2-1, 2*col+bit%2
+				if line >= 0 && point < len(g[0]) && g[line][point] == '#' {
+					v |= 1 << bit
+				}
+			}
+			switch {
+			case v == 63 && !c.flat:
+				c.fill(x+col, y+row, 1, fg)
+			case v != 0:
+				c.set(x+col, y+row, sextant(v), fg, false)
+			}
+		}
+	}
+}
+
+// glyphWidth is how many columns g takes.
+func (c *canvas) glyphWidth(g glyph) int {
+	if c.blocks {
+		return len(g[0])
+	}
+	return (len(g[0]) + 1) / 2
+}
+
 // numberRows is how high a large number is.
 func (p page) numberRows() int {
-	if p.numbers == boldText {
+	switch {
+	case p.numbers == boldText:
 		return 1
+	case p.blocks:
+		return 3
 	}
-	return 3
+	return 2
 }
 
 // numberWidth is how many columns number takes.
@@ -117,6 +184,11 @@ func (p page) walk(x, y int, s string, draw bool) int {
 		}
 		return len(s)
 	}
+	// Between digits is one column; after a unit, space before the next.
+	draw1, space := p.canvas.small, 2
+	if p.blocks {
+		draw1, space = p.canvas.glyph, 3
+	}
 	from, gap := x, 0
 	for i, group := range strings.Fields(s) {
 		col := p.ink
@@ -130,20 +202,21 @@ func (p page) walk(x, y int, s string, draw bool) int {
 			g, isLetter := letters[r]
 			switch {
 			case !isLetter:
+				g = digit(r)
 				if draw {
-					p.glyph(x, y, digit(r), col)
+					draw1(x, y, g, col)
 				}
-				x, gap = x+5, 1
+				x, gap = x+p.glyphWidth(g)+1, 1
 			case p.numbers == textLetters:
 				if draw {
-					p.set(x, y+2, r, p.ink, true)
+					p.set(x, y+p.numberRows()-1, r, p.ink, true)
 				}
 				x, gap = x+3, 2
 			default:
 				if draw {
-					p.glyph(x, y, g, p.faint)
+					draw1(x, y, g, p.faint)
 				}
-				x, gap = x+len(g[0])+3, 3
+				x, gap = x+p.glyphWidth(g)+space, space
 			}
 		}
 	}

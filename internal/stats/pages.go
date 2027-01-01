@@ -195,15 +195,15 @@ func (p page) todayPage(b box) {
 		}
 		in := p.panel(outer)
 		// A line under the tab can leave no row for the sentences.
-		rows := 5
-		if in.h < 13 {
-			rows = 4
+		rows := p.numberRows() + 2
+		if in.h < rows+8 {
+			rows--
 			for i := range figs {
 				figs[i].line = ""
 			}
 		}
 		p.figureRow(box{in.x, in.y, in.w, rows}, figs)
-		y := in.y + rows + min(1, max(0, in.h-14))
+		y := in.y + rows + min(1, max(0, in.h-rows-9))
 		p.recentHeat(box{in.x, y, in.w, 0})
 		if y+9 <= in.y+in.h {
 			p.weekLineAt(in.x, in.y+in.h-1, in.w)

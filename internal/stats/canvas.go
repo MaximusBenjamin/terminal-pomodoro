@@ -16,6 +16,8 @@ type style struct {
 	flat, mono, fullEdges bool
 	// shades are the heat map's marks without colour, none to most.
 	shades string
+	// blocks: large numbers in half blocks, not sextants.
+	blocks bool
 }
 
 // cell is one column of the screen. A wide character takes two, the second
