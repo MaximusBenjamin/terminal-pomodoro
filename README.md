@@ -18,7 +18,7 @@ A minimalist pomodoro timer for the terminal, built with Go. Lazygit-style TUI w
 - **Todo** - Daily plain-text todo list that resets at the 4 AM day boundary; past days are kept and navigable read-only
 - **Habits** - Track time across your own subjects; archiving a habit keeps its hours
 - **Board** - People on the public board, ranked by hours this week and all time, with who is studying right now; open their profiles (you always see your own row)
-- **Stats** - Three pages: today, all time, streak, a heatmap and the week by subject; hours a week over the past year, with your best day, best week and longest streak under it; and every subject. Overview and Year appear in the fourth week. A running timer counts in; works offline too
+- **Stats** - Three pages: today, all time, streak, a heatmap and the week by subject; hours a week over the past year, with your best day, best week and longest streak under it; and every subject. Overview appears in the fourth week. A running timer counts in; works offline too
 - **Log** - View, add, edit, and delete sessions with natural language input
 - **Cloud Sync** - Supabase backend with real-time sync across devices
 - **iPhone widgets without sideloading** - Home and lock screen widgets via the free Scriptable app ([widgets/scriptable](widgets/scriptable/README.md))
