@@ -232,6 +232,15 @@ func (m Model) rows() []api.BoardRow {
 	return nil
 }
 
+// selectedMinutes is the hours the highlighted row shows, in minutes.
+func (m Model) selectedMinutes() (int, bool) {
+	rows := m.rows()
+	if i := indexOf(rows, m.selected); i >= 0 {
+		return rows[i].Minutes, true
+	}
+	return 0, false
+}
+
 // ensureSelection keeps the highlight on someone on the board: you at
 // first, the top row when you are not there. An open profile stays, though
 // its person may have left the rows that are shown.
@@ -287,6 +296,7 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		}
 		first := m.pages == [2]*api.BoardPage{}
 		m.loadErr = ""
+		before, had := m.selectedMinutes()
 		for p, pg := range msg.pages {
 			if pg != nil {
 				tidy(pg.Rows)
@@ -296,6 +306,10 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		m.ensureSelection()
 		if first {
 			return m, m.hover()
+		}
+		// The line about the selected row must agree with the row.
+		if after, has := m.selectedMinutes(); had && has && after != before {
+			return m, m.loadProfile(m.selected)
 		}
 
 	case profileLoadedMsg:
