@@ -1,6 +1,7 @@
 package stats
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -141,6 +142,19 @@ func TestNumbersKeepInsideTheWindow(t *testing.T) {
 					t.Errorf("%dx%d, blocks %v: smooth digits %v", size.w, size.h, blocks, got)
 				}
 			}
+		}
+	}
+}
+
+// With 35 rows the smooth digits still leave a row under the names.
+func TestTheDigitsDoNotTouchTheNames(t *testing.T) {
+	ss, habits := gapped()
+	d := dataOf(ss, habits, 30, faultNow)
+	for _, size := range [][2]int{{114, 29}, {159, 40}} {
+		rows := strings.Split(text(pageOf(d, termenv.TrueColor, 0, size[0], size[1])), "\n")
+		i := slices.IndexFunc(rows, func(l string) bool { return strings.Contains(l, "All time") })
+		if i < 0 || strings.TrimSpace(rows[i+1]) != "" || !slanted(rows[i+2]) {
+			t.Errorf("%v:\n%s", size, strings.Join(rows, "\n"))
 		}
 	}
 }

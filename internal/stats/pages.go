@@ -144,7 +144,7 @@ func (p page) hint(b box, n int) {
 func (p page) figure(b box, name, number, line string) {
 	p.text(b.x, b.y, name, p.ink, true)
 	size, y := p.numberRows(), b.y+1
-	if b.h >= size+4 {
+	if b.h >= size+3 {
 		y++
 	}
 	p.number(b.x, y, number)
@@ -231,6 +231,11 @@ func (p page) todayPage(b box) {
 		h += 2
 	}
 	top, rest := b.rows(h)
+	if q.numbers == smooth && h == numbersH+1 {
+		// No row to spare, so the top edge goes above the page and the names
+		// have a row under them.
+		top.y, top.h = top.y-1, top.h+1
+	}
 	if b.w < 106 {
 		q.figureRow(q.panel(top), figs, at)
 	} else {

@@ -120,7 +120,9 @@ func (c *canvas) fill(x, y, w int, bg rgb) {
 // inside.
 func (c *canvas) panel(b box, bg rgb) box {
 	for i := b.x; i < b.x+b.w && !c.flat && !c.fullEdges; i++ {
-		c.set(i, b.y, '▄', bg, false)
+		if b.y >= 0 {
+			c.set(i, b.y, '▄', bg, false)
+		}
 		if b.y+b.h <= c.h {
 			c.set(i, b.y+b.h-1, '▀', bg, false)
 		}
@@ -129,7 +131,7 @@ func (c *canvas) panel(b box, bg rgb) box {
 	if c.fullEdges {
 		first--
 	}
-	for y := first; y < b.y+b.h-1; y++ {
+	for y := max(0, first); y < b.y+b.h-1; y++ {
 		c.fill(b.x, y, b.w, bg)
 	}
 	return box{b.x + 2, b.y + 1, b.w - 4, b.h - 2}
