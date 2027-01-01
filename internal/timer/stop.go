@@ -131,7 +131,7 @@ func (m Model) save(seconds int) (Model, tea.Cmd) {
 		return m, nil
 	}
 
-	what := strings.Join(m.named(sessions), " · ")
+	what := strings.Join(m.named(sessions, hours), " · ")
 	m.Forget()
 	m.reset()
 	client := m.client
@@ -149,6 +149,8 @@ type savedGoneMsg struct{ gen int }
 
 // Unsay takes the line about the saved session away: a key was pressed.
 func (m *Model) Unsay() { m.said = "" }
+
+func hours(s int) string { return common.Hours(float64(s) / 3600) }
 
 // clock formats seconds as m:ss or h:mm:ss.
 func clock(s int) string {

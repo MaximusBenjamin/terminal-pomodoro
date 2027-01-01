@@ -55,7 +55,7 @@ func TestUntilLineAtWholeHours(t *testing.T) {
 		if hours >= 100 {
 			mark = 1000
 		}
-		want := fmt.Sprintf("%dh until %s", mark-hours, whole(float64(mark)))
+		want := fmt.Sprintf("%d.0h until %s", mark-hours, whole(float64(mark)))
 		if got := dataOf(ss, []common.Habit{h}, 0, faultNow).totalLine(); got != want {
 			t.Fatalf("account %d, %dh in %d sessions: %q, want %q", n, hours, len(ss), got, want)
 		}
@@ -75,7 +75,7 @@ func TestDaysJustUnderAnHourStayApart(t *testing.T) {
 		ss = append(ss, api.SessionWithHabit{HabitID: h.ID, HabitName: h.Name, StartTime: faultNow.AddDate(0, 0, i-2).Add(-6 * time.Hour), ActualSecs: secs})
 	}
 	out := text(pageOf(dataOf(ss, []common.Habit{h}, 0, faultNow), termenv.TrueColor, 0, 74, 36))
-	if got := regexp.MustCompile(`1h 00m {3,}1h 00m {3,}1h 00m`); !got.MatchString(out) {
+	if got := regexp.MustCompile(`1\.0h {3,}1\.0h {3,}1\.0h`); !got.MatchString(out) {
 		t.Errorf("week day labels:\n%s", out)
 	}
 }

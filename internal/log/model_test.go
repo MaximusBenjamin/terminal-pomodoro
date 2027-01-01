@@ -374,7 +374,7 @@ func TestB5QuestionStaysWithItsSession(t *testing.T) {
 			var added int
 			m = way(m, func() { added = a.session(art, 70*60, daysAgo(0, 0, 1).Add(-time.Minute)) })
 
-			if q := question(m); !strings.Contains(q, "Maths (42m)") {
+			if q := question(m); !strings.Contains(q, "Maths (0.7h)") {
 				t.Fatalf("question is %q, want the Maths session", q)
 			}
 			m = press(m, "y")
@@ -393,7 +393,7 @@ func TestB5DeletedElsewhereFirst(t *testing.T) {
 	m := press(open(c), "d")
 	a.remove(first)
 	m = reload(m)
-	if q := question(m); !strings.Contains(q, "Maths (42m)") {
+	if q := question(m); !strings.Contains(q, "Maths (0.7h)") {
 		t.Fatalf("question is %q, want the Maths session", q)
 	}
 	m = press(m, "y")
@@ -723,7 +723,7 @@ func TestB7ColumnsLineUp(t *testing.T) {
 	for _, line := range strings.Split(screen(m), "\n") {
 		for i, n := range names {
 			if at := strings.Index(line, n); at >= 0 {
-				duration := formatDuration([]int{42, 1800, 3900, 57600, 60}[i])
+				duration := common.Hours([]float64{42, 1800, 3900, 57600, 60}[i] / 3600)
 				end := strings.LastIndex(line, duration)
 				columns["name"] = append(columns["name"], lipgloss.Width(line[:at]))
 				columns["time spent"] = append(columns["time spent"], lipgloss.Width(line[:end]))

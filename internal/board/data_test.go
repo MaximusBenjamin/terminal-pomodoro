@@ -151,7 +151,7 @@ func TestStudyingNowCountsInBothBoards(t *testing.T) {
 	m.TotalHours = 10
 	m.StudyingSince = tp(now.Add(-90 * time.Minute))
 	r := BuildRows([]api.BoardMember{m, member("Sam", "2026-12-16", nil)}, Week, now)
-	if !r[0].Studying || r[0].For != 90*time.Minute || FormatFor(r[0].For) != "1h 30m" {
+	if !r[0].Studying || r[0].For != 90*time.Minute {
 		t.Errorf("Mei = %+v, want studying for 1h 30m", r[0])
 	}
 	if r[0].Week != 1.5 || r[0].Total != 11.5 {
@@ -164,27 +164,6 @@ func TestStudyingNowCountsInBothBoards(t *testing.T) {
 	m.StudyingSince = tp(now.Add(time.Minute))
 	if got := BuildRows([]api.BoardMember{m}, Week, now)[0].For; got != 0 {
 		t.Errorf("for = %v, want 0", got)
-	}
-}
-
-func TestFormat(t *testing.T) {
-	for h, want := range map[float64]string{0: "0m", 0.004: "0m", 0.25: "15m", 0.99: "59m", 1: "1.0h", 2.54: "2.5h", 99.9: "99.9h", 417.95: "418h"} {
-		if got := FormatHours(h); got != want {
-			t.Errorf("FormatHours(%v) = %q, want %q", h, got, want)
-		}
-	}
-	// The same table is in web/src/lib/board.test.ts: app and website write
-	// hours the same way.
-	for min, want := range map[int]string{0: "0m", 45: "45m", 59: "59m", 60: "1.0h", 62: "1.0h", 63: "1.1h", 65: "1.1h", 75: "1.3h",
-		747: "12.5h", 5996: "99.9h", 5997: "100h", 6029: "100h", 6030: "101h", 6040: "101h"} {
-		if got := FormatHours(float64(min) / 60); got != want {
-			t.Errorf("%d minutes = %q, want %q", min, got, want)
-		}
-	}
-	for d, want := range map[time.Duration]string{30 * time.Second: "<1m", 12 * time.Minute: "12m", 65 * time.Minute: "1h 5m", 10*time.Hour + 59*time.Minute: "10h 59m"} {
-		if got := FormatFor(d); got != want {
-			t.Errorf("FormatFor(%v) = %q, want %q", d, got, want)
-		}
 	}
 }
 
@@ -226,7 +205,7 @@ func TestTableFitsEveryWidth(t *testing.T) {
 		t.Errorf("fitName = %q, want a shortened name with (you)", got)
 	}
 	wide := table(page, "", 100, 0)
-	for _, s := range []string{"●", "━", "(you)", "23.0h", "20h 00m to #1"} {
+	for _, s := range []string{"●", "━", "(you)", "23.0h", "20.0h to #1"} {
 		if !strings.Contains(wide, s) {
 			t.Errorf("wide table lacks %q:\n%s", s, wide)
 		}

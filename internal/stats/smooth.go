@@ -6,7 +6,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// smoothGlyphs are the largest digits and their units, drawn with slanted
+// smoothGlyphs are the largest digits, their signs and their units, drawn with slanted
 // characters.
 var smoothGlyphs = map[rune][4]string{
 	'0': {"🭄🬝🬎🬎🬎🬬🭏", "█▌   ▐█", "█▌   ▐█", "🭕🬺🬹🬹🬹🬻🭠"},
@@ -20,8 +20,9 @@ var smoothGlyphs = map[rune][4]string{
 	'8': {"🭄🬝🬎🬎🬎🬬🭏", "█🬲🬭🬭🬭🬷█", "█🬕🬂🬂🬂🬨█", "🭕🬺🬹🬹🬹🬻🭠"},
 	'9': {"🭄🬝🬎🬎🬎🬬🭏", "█🬲🬭🬭🬭🬷█", "🭣🬂🬂🬂🬂🬨█", "🭕🬺🬹🬹🬹🬻🭠"},
 	'h': {"     ", "🬭🬏   ", "█🬺🬹🬹🬿", "█▌ ▐█"},
-	'm': {"        ", "        ", "🬹🬹🬹🬹🬹🬹🭑🬼", "█▌ █▌ █▌"},
 	'd': {"     ", "   🬞🬭", "🭊🬹🬹🬻█", "🭕🬺🬹🬻█"},
+	'.': {"  ", "  ", "  ", "🬹🬓"},
+	'<': {" 🬞🬭", "🬵🬝🬀", "🬊🬺🬏", " 🬁🬂"},
 }
 
 // smooth draws r and returns how many columns it takes.

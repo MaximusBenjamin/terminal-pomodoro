@@ -355,7 +355,7 @@ func explain(err error, parsed ParsedSession) error {
 		return err
 	}
 	return api.Refusal(fmt.Sprintf("There is no free %s on %s. Type a start time, or a shorter length.",
-		formatDuration(parsed.DurationSecs), api.EffectiveDate(parsed.EndTime).Format("2 January")))
+		common.Hours(float64(parsed.DurationSecs)/3600), api.EffectiveDate(parsed.EndTime).Format("2 January")))
 }
 
 // done shows how a save or delete ended. The field or question that waited for
@@ -484,7 +484,7 @@ func (m Model) View() string {
 		footer.WriteString("  " + helpEntry("enter", "save") + "  " + helpEntry("esc", "cancel"))
 	case modeConfirmDelete:
 		s := m.deleting
-		desc := fmt.Sprintf("%s %s (%s)", s.StartTime.Format("15:04"), s.HabitName, formatDuration(s.ActualSecs))
+		desc := fmt.Sprintf("%s %s (%s)", s.StartTime.Format("15:04"), s.HabitName, common.Hours(float64(s.ActualSecs)/3600))
 		asked := fmt.Sprintf("  Delete \"%s\"?", desc)
 		if m.busy != 0 {
 			asked = "  Deleting…"
@@ -522,7 +522,7 @@ func (m Model) View() string {
 
 		timeStr := fmt.Sprintf("%s - %s", s.StartTime.Format("15:04"), s.EndTime.Format("15:04"))
 		nameStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(s.HabitColor))
-		durStr := formatDuration(s.ActualSecs)
+		durStr := common.Hours(float64(s.ActualSecs) / 3600)
 
 		// A name too long for the panel, 2 columns wider than the tab, is cut
 		// short. The rest of the row takes 21 columns and the length.
@@ -576,16 +576,4 @@ func formatDateGroup(t time.Time) string {
 		return d.Format("Mon, Jan 2, 2006")
 	}
 	return d.Format("Mon, Jan 2")
-}
-
-func formatDuration(secs int) string {
-	if secs < 60 {
-		return fmt.Sprintf("%ds", secs)
-	}
-	h := secs / 3600
-	m := (secs % 3600) / 60
-	if h > 0 {
-		return fmt.Sprintf("%dh %dm", h, m)
-	}
-	return fmt.Sprintf("%dm", m)
 }

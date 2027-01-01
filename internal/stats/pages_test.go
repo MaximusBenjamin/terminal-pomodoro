@@ -190,7 +190,7 @@ func TestTheWeekListCountsTheRest(t *testing.T) {
 	d := madeUp(7, 8)
 	list, _, _ := d.weekBars(monday(d.today))
 	out := shown(d, 0, 74, 34)
-	want := fmt.Sprintf("+ %d more", len(list)-3) // one row of names
+	want := fmt.Sprintf("+ %d more", len(list)-4) // one row of names
 	if len(list) < 6 || !strings.Contains(out, want) {
 		t.Errorf("%d subjects this week, want %q in:\n%s", len(list), want, out)
 	}

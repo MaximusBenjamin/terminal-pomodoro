@@ -159,6 +159,8 @@ Past days are read-only.
 | `←` / `→` | Previous / next week (Today) |
 | `0` | Back to this week |
 
+Studied time is written in hours with one decimal, here and everywhere in the app: `1.1h` is 1 hour and 6 minutes, and `<0.1h` is less than 3 minutes. The running clock, times of day and what you type stay as they are.
+
 Where there is room the large numbers use slanted characters. Terminals not known to draw them, and tmux, screen and Zellij, get half blocks; `TPOM_DIGITS=smooth` or `blocks` picks one yourself.
 
 ### Board

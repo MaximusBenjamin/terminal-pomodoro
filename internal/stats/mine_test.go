@@ -217,14 +217,6 @@ func TestSubjectNumbers(t *testing.T) {
 	}
 }
 
-func TestHM(t *testing.T) {
-	for h, want := range map[float64]string{0: "0m", 0.4: "24m", 4: "4h 00m", 1.4333333: "1h 26m", 204.5667: "204h 34m"} {
-		if got := hm(h); got != want {
-			t.Errorf("hm(%v) = %q, want %q", h, got, want)
-		}
-	}
-}
-
 func plain(s string) string { return ansiRe.ReplaceAllString(s, "") }
 
 var ansiRe = regexp.MustCompile("\x1b\\[[0-9;]*m")

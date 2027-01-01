@@ -56,7 +56,7 @@ func TestB24QuitSaysWhereTheSessionIs(t *testing.T) {
 	}{
 		{201, ``, "Saved your session (1.2h).\n"},
 		{502, ``, "Your session (1.2h) is kept on this computer. It goes to your account when tpom next has internet.\n"},
-		{400, `{"message":"test"}`, ", 1h 12m): test. It is kept on this computer and tried again at the next start.\n"},
+		{400, `{"message":"test"}`, ", 1.2h): test. It is kept on this computer and tried again at the next start.\n"},
 	} {
 		var mu sync.Mutex
 		var cleared bool
@@ -93,7 +93,7 @@ func TestB49QuitPrintsTheCut(t *testing.T) {
 		before, until time.Duration // the session saved before, from the start of mine
 		want          string
 	}{
-		{"part of it", -30 * time.Minute, 20 * time.Minute, ": 52m saved. The other 20m overlap Art "},
+		{"part of it", -30 * time.Minute, 20 * time.Minute, ": 0.9h saved. The other 0.3h overlap Art "},
 		{"all of it", -5 * time.Minute, 80 * time.Minute, " was not saved: Art "},
 	} {
 		posted := 0

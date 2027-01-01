@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -18,11 +19,11 @@ func (d *data) rows(note string) []row {
 	out := []row{{name: "No sessions yet."}}
 	if !d.from.IsZero() {
 		from := monday(d.today)
-		out = []row{{"Today", hm(d.days[d.today.Format(dayKey)])}, {"All time", total(d.total)},
-			{"Streak", fmt.Sprintf("%dd", d.streak.CurrentStreak)}, {"This week", hm(d.span(from, 7))}}
+		out = []row{{"Today", common.Hours(d.days[d.today.Format(dayKey)])}, {"All time", common.Hours(d.total)},
+			{"Streak", fmt.Sprintf("%dd", d.streak.CurrentStreak)}, {"This week", common.Hours(d.span(from, 7))}}
 		list, hours := d.bySize(from, from.AddDate(0, 0, 7))
 		for _, i := range list {
-			out = append(out, row{d.subjects[i].name, hm(hours[i])})
+			out = append(out, row{d.subjects[i].name, common.Hours(hours[i])})
 		}
 	}
 	if note = clean(strings.Join(strings.Fields(note), " ")); note != "" {

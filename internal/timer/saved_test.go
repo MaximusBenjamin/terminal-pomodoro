@@ -25,7 +25,7 @@ func TestSavedSessionIsSaid(t *testing.T) {
 	c := newClocked(t, 25)
 	c.f.result = api.PendingResult{Sent: 1}
 	c.habit = abc[0]
-	want := "Saved: " + c.habit.Name + " 1:00"
+	want := "Saved: " + c.habit.Name + " <0.1h"
 	if cmd := saveRun(c, time.Minute); cmd == nil || !strings.Contains(c.View(), want) || c.lastErr != "" {
 		t.Fatalf("no %q (%q):\n%s", want, c.lastErr, c.View())
 	}
@@ -53,7 +53,7 @@ func TestSavedSessionsOfASplitRun(t *testing.T) {
 	c.habit = abc[0]
 	c.keys(" ").tick(120).keys("j").tick(60).keys("s")
 	c.Model = send(c.Model, "y")
-	want := "Saved: " + abc[0].Name + " 2:00 · " + abc[1].Name + " 1:00"
+	want := "Saved: " + abc[0].Name + " <0.1h · " + abc[1].Name + " <0.1h"
 	if !strings.Contains(c.View(), want) {
 		t.Errorf("no %q:\n%s", want, c.View())
 	}

@@ -15,7 +15,6 @@ import (
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/app"
-	"github.com/MaximusBenjamin/terminal-pomodoro/internal/board"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/setup"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/stats"
@@ -324,10 +323,7 @@ func finishRun(c quitClient, m *app.Model, unsaved []api.NewSession, clearLive b
 	if kept == nil {
 		return
 	}
-	length := board.FormatHours(float64(seconds(kept)) / 3600)
-	if seconds(kept) < 60 {
-		length = "under a minute"
-	}
+	length := common.Hours(float64(seconds(kept)) / 3600)
 	// One run can be several sessions: any of them refused, cut or still
 	// waiting is what gets said.
 	var waiting int
@@ -465,13 +461,13 @@ func moveOfflineData(c *api.Client) (string, error) {
 	switch sum.Sessions {
 	case 0:
 	case 1:
-		msg = fmt.Sprintf("Your offline session (%s) is now in your account.", board.FormatHours(sum.Hours))
+		msg = fmt.Sprintf("Your offline session (%s) is now in your account.", common.Hours(sum.Hours))
 	default:
-		msg = fmt.Sprintf("Your %d offline sessions (%s) are now in your account.", sum.Sessions, board.FormatHours(sum.Hours))
+		msg = fmt.Sprintf("Your %d offline sessions (%s) are now in your account.", sum.Sessions, common.Hours(sum.Hours))
 	}
 	if sum.KeptGoal > 0 {
 		msg = strings.TrimSpace(msg + " The account keeps its daily goal of " +
-			board.FormatHours(float64(sum.KeptGoal)/60) + "; change it in Settings (p).")
+			common.Hours(float64(sum.KeptGoal)/60) + "; change it in Settings (p).")
 	}
 	return msg, nil
 }

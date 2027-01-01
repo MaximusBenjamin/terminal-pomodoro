@@ -16,8 +16,8 @@ type page struct {
 }
 
 // numberSet is a way to draw large numbers, from the largest to the smallest:
-// smooth, four rows high; in half blocks, three; the same with the minutes'
-// letter as text; bold text.
+// smooth, four rows high; in half blocks, three; the same with the unit as
+// text; bold text.
 type numberSet int
 
 const (
@@ -49,8 +49,12 @@ type glyph [5][]byte
 
 var letters = map[rune]glyph{
 	'h': shape("#  ", "#  ", "###", "# #", "# #"),
-	'm': shape("     ", "     ", "#####", "# # #", "# # #"),
 	'd': shape("  #", "  #", "###", "# #", "###"),
+}
+
+var signs = map[rune]glyph{
+	'.': shape(" ", " ", " ", " ", "#"),
+	'<': shape("  #", " # ", "#  ", " # ", "  #"),
 }
 
 func shape(rows ...string) (g glyph) {
@@ -60,8 +64,11 @@ func shape(rows ...string) (g glyph) {
 	return g
 }
 
-// digit draws the strokes of r on a grid four columns wide.
+// digit draws the strokes of r on a grid four columns wide, or its sign.
 func digit(r rune) glyph {
+	if g, ok := signs[r]; ok {
+		return g
+	}
 	g := shape("    ", "    ", "    ", "    ", "    ")
 	at := func(p point) (int, int) { return int(p.x * 3), 2 * int(p.y) }
 	for _, line := range strokes[r] {
@@ -111,7 +118,7 @@ func (p page) numberRows() int {
 // numberWidth is how many columns number takes.
 func (p page) numberWidth(s string) int { return p.walk(0, 0, s, false) }
 
-// number draws a large number such as "5h 42m". Large numbers have no comma.
+// number draws a large number such as "5.7h". Large numbers have no comma.
 func (p page) number(x, y int, s string) { p.walk(x, y, s, true) }
 
 func (p page) walk(x, y int, s string, draw bool) int {
@@ -123,37 +130,29 @@ func (p page) walk(x, y int, s string, draw bool) int {
 		return len(s)
 	}
 	from, gap := x, 0
-	for i, group := range strings.Fields(s) {
-		col := p.ink
-		if i > 0 && p.numbers == textLetters {
-			col = p.muted
-			if p.flat {
-				col = p.faint
+	for _, r := range s {
+		g, isLetter := letters[r]
+		switch {
+		case p.numbers == smooth && !isLetter:
+			x, gap = x+p.smooth(x, y, r, p.ink, draw)+1, 1
+		case p.numbers == smooth:
+			x, gap = x+p.smooth(x, y, r, p.faint, draw)+2, 2
+		case !isLetter:
+			g = digit(r)
+			if draw {
+				p.glyph(x, y, g, p.ink)
 			}
-		}
-		for _, r := range group {
-			g, isLetter := letters[r]
-			switch {
-			case p.numbers == smooth && !isLetter:
-				x, gap = x+p.smooth(x, y, r, col, draw)+1, 1
-			case p.numbers == smooth:
-				x, gap = x+p.smooth(x, y, r, p.faint, draw)+2, 2
-			case !isLetter:
-				if draw {
-					p.glyph(x, y, digit(r), col)
-				}
-				x, gap = x+5, 1
-			case p.numbers == textLetters:
-				if draw {
-					p.set(x, y+2, r, p.ink, true)
-				}
-				x, gap = x+3, 2
-			default:
-				if draw {
-					p.glyph(x, y, g, p.faint)
-				}
-				x, gap = x+len(g[0])+3, 3
+			x, gap = x+len(g[0])+1, 1
+		case p.numbers == textLetters:
+			if draw {
+				p.set(x, y+2, r, p.ink, true)
 			}
+			x, gap = x+3, 2
+		default:
+			if draw {
+				p.glyph(x, y, g, p.faint)
+			}
+			x, gap = x+len(g[0])+3, 3
 		}
 	}
 	return x - from - gap

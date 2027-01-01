@@ -5,6 +5,8 @@ import (
 	"math"
 	"sort"
 	"time"
+
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 )
 
 // week counts the weeks since the first day with hours, that one included.
@@ -112,7 +114,7 @@ func (d *data) todayLine() string {
 	over := h - usual
 	switch day := d.today.Format("Monday"); {
 	case over > 5.0/60:
-		return hm(over) + " over a usual " + day
+		return common.Hours(over) + " over a usual " + day
 	case over >= -5.0/60:
 		return "a usual " + day
 	}
@@ -127,11 +129,7 @@ func (d *data) totalLine() string {
 		if sum >= mark {
 			continue
 		}
-		left := float64(seconds(mark-sum)) / 3600
-		if left < 1 {
-			return hm(max(left, 1.0/60)) + " until " + whole(mark)
-		}
-		return whole(math.Ceil(left)) + " until " + whole(mark)
+		return common.Hours(mark-sum) + " until " + whole(mark)
 	}
 	return ""
 }
@@ -169,7 +167,7 @@ func (d *data) weekLine() string {
 	last := from.AddDate(0, 0, -7)
 	if d.told {
 		if before := d.span(last, 7); before > 0 {
-			return "last week " + hm(before)
+			return "last week " + common.Hours(before)
 		}
 		return ""
 	}
@@ -182,11 +180,11 @@ func (d *data) weekLine() string {
 	}
 	switch ahead := sum - byNow; {
 	case ahead > .25:
-		return hm(ahead) + " more than last week by now"
+		return common.Hours(ahead) + " more than last week by now"
 	case ahead >= -.25:
 		return "same as last week by now"
 	}
-	return "last week " + hm(d.span(last, 7))
+	return "last week " + common.Hours(d.span(last, 7))
 }
 
 // yearSpan is twelve whole months, the last one up to today.
@@ -227,22 +225,10 @@ func (d *data) records() []fig {
 		bestDay = "today"
 	}
 
-	number := hm(weekHours)
-	if weekHours >= 10 {
-		number = whole(math.Floor(weekHours + 1e-6))
-	}
 	bestWeek := "this week"
 	if !week.Equal(monday(d.today)) {
-		// What is left comes from the numbers as shown, so that they add up,
-		// and is never nothing.
-		unit, show := 1.0/60, hm
-		best, now := math.Round(weekHours*60), math.Round(d.span(monday(d.today), 7)*60)
-		if weekHours >= 10 {
-			unit, show = 1, whole
-			best, now = math.Floor(weekHours+1e-6), math.Floor(d.span(monday(d.today), 7)+1e-6)
-		}
-		now = min(now, best-1)
-		bestWeek = "week of " + date(week) + "\nthis week " + show(now*unit) + ", " + show((best-now)*unit) + " to go"
+		now := d.span(monday(d.today), 7)
+		bestWeek = "week of " + date(week) + "\nthis week " + common.Hours(now) + ", " + common.Hours(weekHours-now) + " to go"
 	}
 
 	run := ""
@@ -261,8 +247,8 @@ func (d *data) records() []fig {
 	}
 
 	return []fig{
-		{"Best day", hm(dayHours), bestDay},
-		{"Best week", number, bestWeek},
+		{"Best day", common.Hours(dayHours), bestDay},
+		{"Best week", common.Hours(weekHours), bestWeek},
 		{"Longest streak", fmt.Sprintf("%dd", d.longest), run},
 	}
 }
@@ -271,23 +257,7 @@ func (d *data) records() []fig {
 // steps still tie.
 func seconds(h float64) int { return int(math.Round(h * 3600)) }
 
-func hm(h float64) string {
-	m := int(math.Round(h * 60))
-	if m < 60 {
-		return fmt.Sprintf("%dm", m)
-	}
-	return fmt.Sprintf("%dh %02dm", m/60, m%60)
-}
-
-// total leaves out the minutes from 100 hours on. Never rounded up: a mark is
-// only shown once it is reached.
-func total(h float64) string {
-	if h < 100 {
-		return hm(h)
-	}
-	return whole(math.Floor(h + 1e-6))
-}
-
+// whole writes a mark, which is a round number.
 func whole(h float64) string {
 	n := int(math.Round(h))
 	if n < 1000 {

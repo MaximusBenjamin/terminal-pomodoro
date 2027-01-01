@@ -135,7 +135,7 @@ func TestBoardShowsThisWeekAndWhoIsStudying(t *testing.T) {
 	m := loaded(everyone())
 	v := m.View()
 	for _, s := range []string{"Public board", "2 people this week", "Mei", "Alex (you)",
-		"studying now", "Mei 1h 20m", "enter profile", "←/→ all time"} {
+		"studying now", "Mei 1.3h", "enter profile", "←/→ all time"} {
 		if !strings.Contains(v, s) {
 			t.Errorf("board lacks %q:\n%s", s, v)
 		}
@@ -391,7 +391,7 @@ func TestB16RanksLeaveHoursReadable(t *testing.T) {
 					}
 					rank, _ := strconv.Atoi(line[c[2]:c[3]])
 					r := byRank[rank-1]
-					hours := regexp.MustCompile(`\s` + regexp.QuoteMeta(FormatHours(r.Week)) + `(\s|$)`)
+					hours := regexp.MustCompile(`\s` + regexp.QuoteMeta(common.Hours(r.Week)) + `(\s|$)`)
 					loc := hours.FindStringIndex(line[c[1]:])
 					if !strings.HasPrefix(line[c[1]:], r.Name) || loc == nil {
 						t.Fatalf("%s: a row lacks its hours: %q", at, line)

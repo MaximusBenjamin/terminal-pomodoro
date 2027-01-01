@@ -379,7 +379,7 @@ func TestB53NoTimeTyped(t *testing.T) {
 			}
 			w.add("Maths", dec(23, "14:00"), 3600)
 			before := w.sessions()
-			refused(t, open(w.c), "30m art", "There is no free 30m on 23 December. Type a start time, or a shorter length.")
+			refused(t, open(w.c), "30m art", "There is no free 0.5h on 23 December. Type a start time, or a shorter length.")
 			w.want(before...)
 		})
 

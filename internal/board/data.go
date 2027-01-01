@@ -5,7 +5,6 @@
 package board
 
 import (
-	"fmt"
 	"math"
 	"sort"
 	"strconv"
@@ -232,30 +231,6 @@ func indexOf(rows []api.BoardRow, userID string) int {
 	return -1
 }
 
-// FormatHours: "45m" under an hour, "2.5h" under 100 hours, "418h" from
-// there, "0m" for none.
-func FormatHours(h float64) string {
-	min := roundH(h)
-	tenths := (min + 3) / 6
-	switch {
-	case min <= 0:
-		return "0m"
-	case min < 60:
-		return fmt.Sprintf("%dm", min)
-	case tenths < 1000:
-		return fmt.Sprintf("%d.%dh", tenths/10, tenths%10)
-	}
-	return fmt.Sprintf("%dh", (min+30)/60)
-}
-
-// formatGap shows the time to the next rank: "12 min", "3h 06m".
-func formatGap(minutes int) string {
-	if minutes < 60 {
-		return fmt.Sprintf("%d min", minutes)
-	}
-	return fmt.Sprintf("%dh %02dm", minutes/60, minutes%60)
-}
-
 // count shows a number of people: "1,711".
 func count(n int) string {
 	s := strconv.Itoa(n)
@@ -279,19 +254,6 @@ func ordinal(n int) string {
 		}
 	}
 	return count(n) + suffix
-}
-
-// FormatFor shows a running timer's length: "1h 20m", "12m", "<1m".
-func FormatFor(d time.Duration) string {
-	min := int(d / time.Minute)
-	switch {
-	case min < 1:
-		return "<1m"
-	case min < 60:
-		return fmt.Sprintf("%dm", min)
-	default:
-		return fmt.Sprintf("%dh %dm", min/60, min%60)
-	}
 }
 
 // CleanName drops control characters (such as terminal escape sequences)

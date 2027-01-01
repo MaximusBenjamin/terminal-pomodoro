@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/theme"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -120,7 +121,7 @@ func headOf(p api.UserProfile, now time.Time, w int) [][]piece {
 		if subject = clean(subject); subject != "" {
 			what += " " + fit(subject, 24)
 		}
-		rest = append(rest, piece{fit(what+" · "+hm(max(0, d).Truncate(time.Minute).Hours()), w), kind})
+		rest = append(rest, piece{fit(what+" · "+common.Hours(d.Hours()), w), kind})
 	}
 	switch {
 	case p.StudyingSince != nil:

@@ -44,28 +44,28 @@ func TestTheRecords(t *testing.T) {
 		want    []fig
 	}{
 		"the newest of equals": {twice(), []fig{
-			{"Best day", "3h 00m", "16 Nov 2026"},
-			{"Best week", "4h 00m", "week of 16 Nov\nthis week 1h 00m, 3h 00m to go"},
+			{"Best day", "3.0h", "16 Nov 2026"},
+			{"Best week", "4.0h", "week of 16 Nov\nthis week 1.0h, 3.0h to go"},
 			{"Longest streak", "5d", "30 Nov to 4 Dec"},
 		}},
 		"records today": {today, []fig{
-			{"Best day", "5h 00m", "today"},
-			{"Best week", "6h 00m", "this week"},
+			{"Best day", "5.0h", "today"},
+			{"Best week", "6.0h", "this week"},
 			{"Longest streak", "5d", "30 Nov to 4 Dec"},
 		}},
 		"the running streak": {running, []fig{
-			{"Best day", "1h 00m", "today"},
-			{"Best week", "5h 00m", "week of 7 Dec\nthis week 3h 00m, 2h 00m to go"},
+			{"Best day", "1.0h", "today"},
+			{"Best week", "5.0h", "week of 7 Dec\nthis week 3.0h, 2.0h to go"},
 			{"Longest streak", "8d", "9 Dec to now"},
 		}},
 		"a new account": {map[int]int{0: 25}, []fig{
-			{"Best day", "25m", "today"},
-			{"Best week", "25m", "this week"},
+			{"Best day", "0.4h", "today"},
+			{"Best week", "0.4h", "this week"},
 			{"Longest streak", "1d", "now"},
 		}},
 		"last year": {map[int]int{400: 720}, []fig{
-			{"Best day", "12h 00m", "11 Nov 2025"},
-			{"Best week", "12h", "week of 10 Nov 2025\nthis week 0h, 12h to go"},
+			{"Best day", "12.0h", "11 Nov 2025"},
+			{"Best week", "12.0h", "week of 10 Nov 2025\nthis week 0h, 12.0h to go"},
 			{"Longest streak", "1d", "11 Nov 2025"},
 		}},
 	} {
@@ -123,7 +123,7 @@ func TestLongRecordsFitIn84Columns(t *testing.T) {
 		ss = append(ss, studied(h, ago, mins))
 	}
 	d := dataOf(ss, []common.Habit{h}, 0, statsNow)
-	if got := d.records(); got[1].number != "105h" || got[2].number != "150d" {
+	if got := d.records(); got[1].number != "105.0h" || got[2].number != "150d" {
 		t.Fatalf("%q", got)
 	}
 	c := render(d, newPalette(hex("#0d1117"), hex("#e6edf3"), termenv.TrueColor), style{}, 1, 0, 0, 78, 44, "")
@@ -152,10 +152,10 @@ func TestOldRecordsStayLarge(t *testing.T) {
 
 func TestTheMilestones(t *testing.T) {
 	for hours, want := range map[float64]string{
-		0: "100h until 100h", 99: "1h until 100h", 100: "900h until 1,000h", 242: "758h until 1,000h",
-		999: "1h until 1,000h", 1000: "1,000h until 2,000h", 1999: "1h until 2,000h", 2000: "3,000h until 5,000h",
-		4999: "1h until 5,000h", 5000: "5,000h until 10,000h", 9999: "1h until 10,000h", 10000: "",
-		99.5: "30m until 100h", 12000: "",
+		0: "100.0h until 100h", 99: "1.0h until 100h", 100: "900.0h until 1,000h", 242: "758.0h until 1,000h",
+		999: "1.0h until 1,000h", 1000: "1,000.0h until 2,000h", 1999: "1.0h until 2,000h", 2000: "3,000.0h until 5,000h",
+		4999: "1.0h until 5,000h", 5000: "5,000.0h until 10,000h", 9999: "1.0h until 10,000h", 10000: "",
+		99.5: "0.5h until 100h", 12000: "",
 	} {
 		if got := (&data{total: hours}).totalLine(); got != want {
 			t.Errorf("%g hours: %q, want %q", hours, got, want)
@@ -163,16 +163,17 @@ func TestTheMilestones(t *testing.T) {
 	}
 }
 
-// The numbers shown under the best week add up to it.
-func TestTheWeekAddsUp(t *testing.T) {
+// Each number is rounded on its own, from the exact time.
+func TestWhatIsLeftOfTheBestWeek(t *testing.T) {
 	// Minutes of the best week, then of this one.
 	for _, c := range []struct {
 		best, now    int
 		number, line string
 	}{
-		{37*60 + 40, 7*60 + 50, "37h", "this week 7h, 30h to go"},
-		{37*60 + 40, 37*60 + 10, "37h", "this week 36h, 1h to go"},
-		{9*60 + 40, 60 + 50, "9h 40m", "this week 1h 50m, 7h 50m to go"},
+		{37*60 + 40, 7*60 + 50, "37.7h", "this week 7.8h, 29.8h to go"},
+		{37*60 + 40, 37*60 + 10, "37.7h", "this week 37.2h, 0.5h to go"},
+		{9*60 + 40, 9*60 + 38, "9.7h", "this week 9.6h, <0.1h to go"},
+		{9*60 + 40, 60 + 50, "9.7h", "this week 1.8h, 7.8h to go"},
 	} {
 		got := recordsOf(map[int]int{9: c.best, 0: c.now})[1]
 		if _, line, _ := strings.Cut(got.line, "\n"); got.number != c.number || line != c.line {

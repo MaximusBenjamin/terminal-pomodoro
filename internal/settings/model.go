@@ -539,8 +539,7 @@ func (m Model) View() string {
 	}
 	goal := ""
 	if m.profileOK {
-		goal = strings.TrimSuffix(fmt.Sprintf("%.2f", float64(m.profile.DailyGoalMinutes)/60), "0")
-		goal = strings.TrimSuffix(strings.TrimSuffix(goal, "0"), ".") + "h a day"
+		goal = common.Hours(float64(m.profile.DailyGoalMinutes)/60) + " a day"
 	}
 	if m.client.Offline() {
 		add(0, indent.Render(accent.Render("Daily goal  ")+goal+"  "+helpEntry("p", "change")))

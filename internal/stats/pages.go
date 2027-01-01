@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -189,7 +190,7 @@ func (p page) todayPage(b box) {
 		return
 	}
 	today := d.days[d.today.Format(dayKey)]
-	figs := []fig{{"Today", hm(today), d.todayLine()}, {"All time", total(d.total), d.totalLine()},
+	figs := []fig{{"Today", common.Hours(today), d.todayLine()}, {"All time", common.Hours(d.total), d.totalLine()},
 		{"Streak", fmt.Sprintf("%dd", d.streak.CurrentStreak), d.streakLine()}}
 	if seconds(d.total) == seconds(today) {
 		figs[1] = fig{}
@@ -432,7 +433,7 @@ func (p page) weekLineAt(x, y, w int) {
 	end := x + w
 	x = p.text(x, y, name, p.ink, true)
 	if sum := p.d.span(from, 7); sum > 0 {
-		x = p.text(x+1, y, hm(sum), p.ink, false)
+		x = p.text(x+1, y, common.Hours(sum), p.ink, false)
 	}
 	if note != "" {
 		p.text(x, y, fit(", "+note, end-x), p.muted, false)
@@ -444,7 +445,7 @@ func (p page) weekPanel(b box) {
 	from, name, note := p.weekTitle()
 	x := p.text(b.x, b.y, name, p.ink, true) + 2
 	if sum := d.span(from, 7); sum > 0 {
-		p.text(x, b.y, hm(sum), p.ink, false)
+		p.text(x, b.y, common.Hours(sum), p.ink, false)
 	}
 	p.right(b.x+b.w, b.y, note, p.muted, false)
 
@@ -464,7 +465,7 @@ func (p page) weekPanel(b box) {
 	p.colours = p.apart(p.colours, list)
 	items := make([]named, len(list))
 	for i, s := range list {
-		items[i] = named{d.subjects[s].name, p.colours[s], hm(sums[s])}
+		items[i] = named{d.subjects[s].name, p.colours[s], common.Hours(sums[s])}
 		if d.told {
 			items[i].col = p.faint // the bars do not show the subjects
 		}
@@ -512,7 +513,7 @@ func (p page) weekPanel(b box) {
 		}
 		under(labels, day.Format("Mon"))
 		if h > 0 {
-			under(labels+1, hm(h))
+			under(labels+1, common.Hours(h))
 		}
 	}
 	p.bars(chart, days[:], at, barW, top, cols, p.surface)
@@ -719,7 +720,7 @@ func (p page) curvePanel(in box) {
 	d := p.d
 	p.text(in.x, in.y, "Hours a week", p.ink, true)
 	if d.week() >= 5 {
-		p.right(in.x+in.w, in.y, fmt.Sprintf("usual week %.0fh", d.span(monday(d.today).AddDate(0, 0, -28), 28)/4), p.muted, false)
+		p.right(in.x+in.w, in.y, "usual week "+common.Hours(d.span(monday(d.today).AddDate(0, 0, -28), 28)/4), p.muted, false)
 	}
 	weeks := min(53, d.week())
 	first := monday(d.today).AddDate(0, 0, -7*(weeks-1))
@@ -787,13 +788,13 @@ func (p page) subjectsPage(b box) {
 	}
 	if d.week() >= 2 {
 		week := d.bySubject(monday(d.today), d.today.AddDate(0, 0, 1))
-		cols = append(cols, column{"this week", func(i int) string { return none(week[i], hm) }})
+		cols = append(cols, column{"this week", func(i int) string { return none(week[i], common.Hours) }})
 	}
 	if d.week() >= 5 && !d.told {
 		usual := d.usualWeeks()
-		cols = append(cols, column{"usual week", func(i int) string { return none(usual[i], hm) }})
+		cols = append(cols, column{"usual week", func(i int) string { return none(usual[i], common.Hours) }})
 	}
-	cols = append(cols, column{"all time", func(i int) string { return none(d.subjects[i].all, total) }})
+	cols = append(cols, column{"all time", func(i int) string { return none(d.subjects[i].all, common.Hours) }})
 	ago := func(i int) string {
 		if last := d.subjects[i].last; !last.IsZero() && d.ago(last) >= 2 {
 			return fmt.Sprintf("%d days ago", d.ago(last))
@@ -849,6 +850,6 @@ func (p page) subjectsPage(b box) {
 			y++
 		}
 		p.text(in.x+2, y, fmt.Sprintf("+ %d archived", archived), p.faint, false)
-		p.right(at["all time"], y, total(archivedHours), p.faint, false)
+		p.right(at["all time"], y, common.Hours(archivedHours), p.faint, false)
 	}
 }

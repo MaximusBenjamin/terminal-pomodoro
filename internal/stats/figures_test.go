@@ -38,11 +38,11 @@ func TestSentences(t *testing.T) {
 		d               *data
 		day, all, s, wk string
 	}{
-		{"one day", make(map[int]float64{0: 2}), "", "98h until 100h", "", ""},
-		{"best of everything", make(every(40, 2, 9)), "your best day yet", "11h until 100h", "your longest yet", "your best week yet"},
-		{"over usual", make(map[int]float64{0: 2, 7: 1, 14: 1, 21: 1, 28: 1, 35: 1, 40: 8}), "1h 00m over a usual Friday", "85h until 100h", "", "1h 00m more than last week by now"},
-		{"usual", make(every(40, 2, 2)), "a usual Friday", "18h until 100h", "your longest yet", "same as last week by now"},
-		{"behind", make(every(40, 2, 0)), "", "20h until 100h", "safe today", "last week 14h 00m"},
+		{"one day", make(map[int]float64{0: 2}), "", "98.0h until 100h", "", ""},
+		{"best of everything", make(every(40, 2, 9)), "your best day yet", "11.0h until 100h", "your longest yet", "your best week yet"},
+		{"over usual", make(map[int]float64{0: 2, 7: 1, 14: 1, 21: 1, 28: 1, 35: 1, 40: 8}), "1.0h over a usual Friday", "85.0h until 100h", "", "1.0h more than last week by now"},
+		{"usual", make(every(40, 2, 2)), "a usual Friday", "18.0h until 100h", "your longest yet", "same as last week by now"},
+		{"behind", make(every(40, 2, 0)), "", "20.0h until 100h", "safe today", "last week 14.0h"},
 	} {
 		got := [4]string{c.d.todayLine(), c.d.totalLine(), c.d.streakLine(), c.d.weekLine()}
 		if want := [4]string{c.day, c.all, c.s, c.wk}; got != want {
@@ -94,9 +94,9 @@ func TestNoSecondsAndNoName(t *testing.T) {
 	}
 }
 
-func TestNeverZeroMinutesUntilAMark(t *testing.T) {
+func TestNeverNothingUntilAMark(t *testing.T) {
 	d := &data{total: 2000 - 1.0/3600}
-	if got := d.totalLine(); got != "1m until 2,000h" {
+	if got := d.totalLine(); got != "<0.1h until 2,000h" {
 		t.Errorf("got %q", got)
 	}
 }

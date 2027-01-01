@@ -20,12 +20,12 @@ func TestHiddenRowSaysOnlyYouSeeIt(t *testing.T) {
 		not            []string
 		beside         bool
 	}{
-		"with a gap":          {5, 3, 90, []string{"1 min to #2"}, nil, false},
-		"with a gap, narrow":  {5, 3, 34, []string{"1 min to #2"}, nil, false},
+		"with a gap":          {5, 3, 90, []string{"<0.1h to #2"}, nil, false},
+		"with a gap, narrow":  {5, 3, 34, []string{"<0.1h to #2"}, nil, false},
 		"first of all":        {1, 1, 90, []string{"You are the first one this week."}, nil, true},
 		"no hours yet":        {5, 0, 90, nil, []string{"finish a timer & join"}, true},
 		"no hours, narrow":    {5, 0, 30, nil, []string{"finish a timer & join"}, false},
-		"long board, a gap":   {45, 12, 90, []string{"1 min to #11"}, nil, false},
+		"long board, a gap":   {45, 12, 90, []string{"<0.1h to #11"}, nil, false},
 		"top of a long board": {45, 1, 90, nil, []string{" to #"}, true},
 	} {
 		m := board(t, &fakeClient{members: crowd(c.n, c.mine)}, c.width, 30)

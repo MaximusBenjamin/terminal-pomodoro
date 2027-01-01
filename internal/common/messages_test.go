@@ -48,7 +48,7 @@ func TestRefusedNamesTheDay(t *testing.T) {
 		} else if !day.Equal(today) {
 			said = day.Format("2 January ") + said
 		}
-		want := "The server refused a session (" + said + ", 25m): no. "
+		want := "The server refused a session (" + said + ", 0.4h): no. "
 		if got := (Refused{Start: start, Seconds: 1500, Reason: "no"}).Text(); !strings.HasPrefix(got, want) {
 			t.Errorf("%q, want %q", got, want)
 		}

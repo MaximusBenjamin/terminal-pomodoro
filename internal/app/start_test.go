@@ -162,7 +162,7 @@ var tabNames = map[common.Tab]string{common.HabitsTab: "Habits", common.LogTab: 
 func filled(t *testing.T, a *testApp) {
 	t.Helper()
 	for tab, want := range map[common.Tab]string{
-		common.TimerTab: "Maths", common.HabitsTab: "Maths", common.LogTab: "25m",
+		common.TimerTab: "Maths", common.HabitsTab: "Maths", common.LogTab: "0.4h",
 		common.TodoTab: "read chapter", common.StatsTab: "This week", common.SettingsTab: "Maths",
 	} {
 		if text := a.on(tab); !strings.Contains(text, want) || strings.Contains(text, noConnection) {

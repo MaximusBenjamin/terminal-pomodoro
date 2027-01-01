@@ -89,7 +89,7 @@ func withTwoHours(t *testing.T) (tea.Model, int) {
 func TestStatsCountsTheRunningTimer(t *testing.T) {
 	idle, _ := withTwoHours(t)
 	before := homeSum(t)
-	if got := subjectHours(idle); !strings.Contains(got, "2h 00m") || strings.Contains(got, "2h 25m") {
+	if got := subjectHours(idle); !strings.Contains(got, "2.0h") || strings.Contains(got, "2.4h") {
 		t.Fatalf("before:\n%s", got)
 	}
 	if homeSum(t) != before {
@@ -100,17 +100,17 @@ func TestStatsCountsTheRunningTimer(t *testing.T) {
 	running = wait(running, 25*60)
 	want := func(what string, m tea.Model, hours string) {
 		t.Helper()
-		if got := subjectHours(m); !strings.Contains(got, hours) || strings.Contains(got, "2h 50m") {
+		if got := subjectHours(m); !strings.Contains(got, hours) || strings.Contains(got, "2.8h") {
 			t.Errorf("%s, want %s:\n%s", what, hours, got)
 		}
 	}
-	want("running", running, "2h 25m")
-	want("running, read again", loadStats(running), "2h 25m")
+	want("running", running, "2.4h")
+	want("running, read again", loadStats(running), "2.4h")
 	paused := keys(running, " ")
-	want("paused", paused, "2h 25m")
+	want("paused", paused, "2.4h")
 	stopped := keys(paused, "s")
-	want("at the save question", stopped, "2h 25m")
-	want("discarded", keys(stopped, "x", "y"), "2h 00m")
+	want("at the save question", stopped, "2.4h")
+	want("discarded", keys(stopped, "x", "y"), "2.0h")
 }
 
 func TestStatsCountsASavedRunOnce(t *testing.T) {
@@ -121,10 +121,10 @@ func TestStatsCountsASavedRunOnce(t *testing.T) {
 	if saved.(Model).timer.IsConfirming() {
 		t.Fatalf("not saved:\n%s", words(onScreen(saved, 24)))
 	}
-	if got := subjectHours(saved); strings.Contains(got, "2h 50m") {
+	if got := subjectHours(saved); strings.Contains(got, "2.8h") {
 		t.Errorf("saved, not read again yet:\n%s", got)
 	}
-	if got := subjectHours(loadStats(saved)); !strings.Contains(got, "2h 25m") || strings.Contains(got, "2h 50m") {
+	if got := subjectHours(loadStats(saved)); !strings.Contains(got, "2.4h") || strings.Contains(got, "2.8h") {
 		t.Errorf("saved:\n%s", got)
 	}
 }
@@ -140,11 +140,11 @@ func TestStatsCountsARunOnAnotherDevice(t *testing.T) {
 	}
 	ls := common.LiveState{State: "running", Active: true, HabitID: id, Source: "ios",
 		StartedAt: time.Now().Add(-25 * time.Minute), UpdatedAt: time.Now()}
-	if got := subjectHours(with(ls)); !strings.Contains(got, "2h 25m") {
+	if got := subjectHours(with(ls)); !strings.Contains(got, "2.4h") {
 		t.Errorf("running elsewhere:\n%s", got)
 	}
 	ls.UpdatedAt = time.Now().Add(-time.Hour)
-	if got := subjectHours(with(ls)); strings.Contains(got, "2h 25m") {
+	if got := subjectHours(with(ls)); strings.Contains(got, "2.4h") {
 		t.Errorf("a stale run:\n%s", got)
 	}
 }

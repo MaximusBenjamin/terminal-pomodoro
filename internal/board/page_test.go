@@ -134,7 +134,7 @@ func TestWithoutBoardPageTheBoardWorksFromEveryoneBoard(t *testing.T) {
 	}
 	m := board(t, c, 158, 47)
 	v := screen(t, m)
-	for _, s := range []string{"you are 41st of 300 this week", "ahead of 86%", "P0001", "P0010-", "P0041 (you)", "1 min to #40", "┄┄┄"} {
+	for _, s := range []string{"you are 41st of 300 this week", "ahead of 86%", "P0001", "P0010-", "P0041 (you)", "<0.1h to #40", "┄┄┄"} {
 		if !strings.Contains(v, s) {
 			t.Errorf("fallback board lacks %q:\n%s", s, v)
 		}
@@ -249,9 +249,9 @@ func TestHeadlinesAndNotes(t *testing.T) {
 		{1, 1, []string{"Public board  ·  this week", "You are the first one this week."}, []string{"person"}},
 		{1, 0, []string{"1 person this week", "finish a timer & join", "–"}, []string{"first one"}},
 		{0, 0, []string{"Public board  ·  this week", "finish a timer & join"}, []string{"0 people"}},
-		{5, 3, []string{"5 people this week", "1 min to #2"}, []string{"you are", "┄"}},
+		{5, 3, []string{"5 people this week", "<0.1h to #2"}, []string{"you are", "┄"}},
 		{5, 1, []string{"5 people this week"}, []string{" to "}},
-		{45, 12, []string{"you are 12th of 45 this week", "1 min to #11"}, []string{"ahead of"}},
+		{45, 12, []string{"you are 12th of 45 this week", "<0.1h to #11"}, []string{"ahead of"}},
 		{300, 0, []string{"300 people this week", "┄", "finish a timer & join"}, []string{"you are", "ahead of"}},
 		{3000, 699, []string{"you are 699th of 3,000 this week", "ahead of 76%", "699."}, nil},
 		{3000, 1711, []string{"you are 1,711th of 3,000 this week", "1711."}, []string{"ahead of"}},
@@ -273,9 +273,6 @@ func TestHeadlinesAndNotes(t *testing.T) {
 		if got := ordinal(n); got != want {
 			t.Errorf("ordinal(%d) = %q, want %q", n, got, want)
 		}
-	}
-	if got := formatGap(186); got != "3h 06m" {
-		t.Errorf("formatGap(186) = %q", got)
 	}
 }
 

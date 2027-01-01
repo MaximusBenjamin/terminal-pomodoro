@@ -125,15 +125,15 @@ func (m Model) renderSplit() string {
 	if len(sessions) < 2 {
 		return ""
 	}
-	texts := m.named(sessions)
+	texts := m.named(sessions, clock)
 	for i, t := range texts {
 		texts[i] = common.MutedStyle.Render(t)
 	}
 	return wrap(texts, common.MutedStyle.Render(" · "), m.width)
 }
 
-// named is each session's subject and time.
-func (m Model) named(sessions []api.NewSession) []string {
+// named is each session's subject and time, as length writes it.
+func (m Model) named(sessions []api.NewSession, length func(seconds int) string) []string {
 	texts := make([]string, len(sessions))
 	for i, s := range sessions {
 		name := m.habit.Name
@@ -142,7 +142,7 @@ func (m Model) named(sessions []api.NewSession) []string {
 				name = p.habit.Name
 			}
 		}
-		texts[i] = strings.TrimSpace(name + " " + clock(s.ActualSeconds))
+		texts[i] = strings.TrimSpace(name + " " + length(s.ActualSeconds))
 	}
 	return texts
 }

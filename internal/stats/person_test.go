@@ -93,8 +93,8 @@ func TestAPersonHasTheNumbersOfTheirStats(t *testing.T) {
 		today := own.today.Format(dayKey)
 		is("first day", told.from, own.from)
 		is("weeks", told.week(), own.week())
-		is("today", hm(told.days[today]), hm(own.days[today]))
-		is("all time", total(told.total), total(own.total))
+		is("today", common.Hours(told.days[today]), common.Hours(own.days[today]))
+		is("all time", common.Hours(told.total), common.Hours(own.total))
 		is("milestone", told.totalLine(), own.totalLine())
 		is("streak", told.streak.CurrentStreak, own.streak.CurrentStreak)
 		if own.from.IsZero() {
@@ -106,7 +106,7 @@ func TestAPersonHasTheNumbersOfTheirStats(t *testing.T) {
 		is("longest streak", a[2].number, b[2].number)
 		for back := range own.week() {
 			from := monday(own.today).AddDate(0, 0, -7*back)
-			is("week", hm(told.span(from, 7)), hm(own.span(from, 7)))
+			is("week", common.Hours(told.span(from, 7)), common.Hours(own.span(from, 7)))
 		}
 		for day := own.from; !day.After(own.today); day = day.AddDate(0, 0, 1) {
 			k := day.Format(dayKey)
@@ -117,7 +117,7 @@ func TestAPersonHasTheNumbersOfTheirStats(t *testing.T) {
 			week := d.bySubject(monday(d.today), d.today.AddDate(0, 0, 1))
 			for i, s := range d.subjects {
 				if s.all > 0 {
-					out = append(out, fmt.Sprint(s.name, s.color, s.archived, hm(s.all), hm(week[i]), s.last))
+					out = append(out, fmt.Sprint(s.name, s.color, s.archived, common.Hours(s.all), common.Hours(week[i]), s.last))
 				}
 			}
 			return out
@@ -152,7 +152,7 @@ func TestAPersonsPagesLeaveOutWhatIsNotKnown(t *testing.T) {
 	m := somebody(api.UserProfile{DisplayName: "Mei", TodayKey: "2026-12-19"}, sampleToday, 114, 29)
 	for _, k := range []string{"1", "3"} {
 		m.Key(k)
-		if out := text(onDark(m, style{})); !strings.Contains(out, "No sessions yet.") || strings.Contains(out, "0m") || strings.Contains(out, "0d") {
+		if out := text(onDark(m, style{})); !strings.Contains(out, "No sessions yet.") || strings.Contains(out, "0h") || strings.Contains(out, "0d") {
 			t.Errorf("without a session, page %s:\n%s", k, out)
 		}
 	}
@@ -171,7 +171,7 @@ func TestAPersonsWeek(t *testing.T) {
 		}
 	}
 	m.Key("left")
-	if out := text(onDark(m, style{})); strings.Contains(out, "●") || !strings.Contains(out, hm(m.data.span(monday(m.data.today).AddDate(0, 0, -7), 7))) {
+	if out := text(onDark(m, style{})); strings.Contains(out, "●") || !strings.Contains(out, common.Hours(m.data.span(monday(m.data.today).AddDate(0, 0, -7), 7))) {
 		t.Errorf("last week has its hours, and no subjects:\n%s", out)
 	}
 }
@@ -182,21 +182,21 @@ func TestARunningTimerCounts(t *testing.T) {
 		Subjects:      []api.ProfileSubject{{Name: "Maths", Color: "#ff9e64", Hours: 10, WeekHours: 1, LastDay: "2026-12-16"}},
 		StudyingSince: &since, StudyingSubject: "maths", StudyingColor: "#ff9e64"}
 	d := toldData(p, statsNow)
-	if got := []string{hm(d.days["2026-12-16"]), hm(d.total), hm(d.subjects[0].all), hm(d.subjects[0].week)}; !slices.Equal(got, []string{"2h 20m", "11h 20m", "11h 20m", "2h 20m"}) || len(d.subjects) != 1 {
+	if got := []string{common.Hours(d.days["2026-12-16"]), common.Hours(d.total), common.Hours(d.subjects[0].all), common.Hours(d.subjects[0].week)}; !slices.Equal(got, []string{"2.3h", "11.3h", "11.3h", "2.3h"}) || len(d.subjects) != 1 {
 		t.Errorf("counted in: %v, subjects %+v", got, d.subjects)
 	}
 	if p.Days["2026-12-16"] != 1 || p.Subjects[0].Hours != 10 {
 		t.Error("the read profile changed")
 	}
 	p.StudyingSubject = "Latin"
-	if d := toldData(p, statsNow); len(d.subjects) != 2 || d.subjects[1].name != "Latin" || hm(d.subjects[1].week) != "1h 20m" {
+	if d := toldData(p, statsNow); len(d.subjects) != 2 || d.subjects[1].name != "Latin" || common.Hours(d.subjects[1].week) != "1.3h" {
 		t.Errorf("a first session of a subject: %+v", d.subjects)
 	}
-	if out := text(onDark(somebody(p, statsNow, 74, 18), style{})); !strings.Contains(out, "● studying Latin · 1h 20m") {
+	if out := text(onDark(somebody(p, statsNow, 74, 18), style{})); !strings.Contains(out, "● studying Latin · 1.3h") {
 		t.Errorf("studying now:\n%s", out)
 	}
 	p.StudyingSince, p.PausedSeconds, p.PausedSubject = nil, &paused, "Maths"
-	if out := text(onDark(somebody(p, statsNow, 74, 18), style{})); !strings.Contains(out, "❚❚ paused Maths · 10m") || hm(toldData(p, statsNow).total) != "10h 00m" {
+	if out := text(onDark(somebody(p, statsNow, 74, 18), style{})); !strings.Contains(out, "❚❚ paused Maths · 0.2h") || common.Hours(toldData(p, statsNow).total) != "10.0h" {
 		t.Errorf("paused, and not counted:\n%s", out)
 	}
 }

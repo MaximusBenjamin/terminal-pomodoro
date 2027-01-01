@@ -60,7 +60,7 @@ func TestB51CutMessagesStayUntilSeen(t *testing.T) {
 
 	shown := func(a *testApp) bool {
 		text := a.text()
-		return strings.Contains(text, "50m saved. The other 10m overlap Maths ") && strings.Contains(text, "was not saved: Maths ")
+		return strings.Contains(text, "0.8h saved. The other 0.2h overlap Maths ") && strings.Contains(text, "was not saved: Maths ")
 	}
 	for range 2 {
 		a := open(t, nil)

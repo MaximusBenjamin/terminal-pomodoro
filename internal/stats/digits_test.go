@@ -18,7 +18,7 @@ func TestDigitsDiffer(t *testing.T) {
 	for _, set := range []numberSet{smooth, drawn} {
 		for _, colors := range []termenv.Profile{termenv.TrueColor, termenv.ANSI} {
 			seen := map[string]rune{}
-			for _, r := range "0123456789hmd" {
+			for _, r := range "0123456789.<hd" {
 				p := testPage(8, 4, colors)
 				p.numbers = set
 				p.number(0, 0, string(r))
@@ -42,8 +42,10 @@ func TestSmoothDigits(t *testing.T) {
 		switch r {
 		case '1', 'h', 'd':
 			want = 5
-		case 'm':
-			want = 8
+		case '.':
+			want = 2
+		case '<':
+			want = 3
 		}
 		for _, row := range g {
 			n := 0
@@ -59,7 +61,7 @@ func TestSmoothDigits(t *testing.T) {
 		}
 	}
 	// The units are half as high and stand on the digits' bottom line.
-	for _, r := range "hmd" {
+	for _, r := range "hd" {
 		if g := smoothGlyphs[r]; strings.TrimSpace(g[0]) != "" || strings.TrimSpace(g[3]) == "" {
 			t.Errorf("%c: %q", r, g)
 		}
@@ -67,7 +69,7 @@ func TestSmoothDigits(t *testing.T) {
 }
 
 func TestNumberWidthIsWhatIsDrawn(t *testing.T) {
-	for _, s := range []string{"0m", "45m", "10h 42m", "1,089h", "112d"} {
+	for _, s := range []string{"0h", "<0.1h", "0.8h", "10.7h", "1,089.4h", "112d"} {
 		for n := smooth; n <= boldText; n++ {
 			p := testPage(60, 4, termenv.ANSI)
 			p.numbers = n
@@ -80,10 +82,6 @@ func TestNumberWidthIsWhatIsDrawn(t *testing.T) {
 				if c.s == "," {
 					t.Errorf("%q: a comma", s)
 				}
-			}
-			// The smooth m leaves its last column blank.
-			if n == smooth && strings.HasSuffix(s, "m") {
-				wide = max(wide, p.numberWidth(s))
 			}
 			if wide != p.numberWidth(s) {
 				t.Errorf("%q, set %d: %d columns drawn, %d counted", s, n, wide, p.numberWidth(s))
@@ -199,14 +197,14 @@ func TestTheDigitsDoNotTouchTheNames(t *testing.T) {
 // 1000 hours do not fit smooth beside the other numbers in 84 columns.
 func TestTooNarrowForSmoothDigits(t *testing.T) {
 	p := testPage(1, 1, termenv.TrueColor)
-	figs := []fig{{"Today", "2h 36m", ""}, {"All time", "1,042h", ""}, {"Streak", "3d", ""}}
+	figs := []fig{{"Today", "2.6h", ""}, {"All time", "1,042.3h", ""}, {"Streak", "3d", ""}}
 	if q, _ := p.setRow(smooth, 74, figs); q.numbers == smooth {
 		t.Error("smooth in 74 columns")
 	}
 	if q, _ := p.setRow(smooth, 120, figs); q.numbers != smooth {
 		t.Errorf("set %d in 120 columns", q.numbers)
 	}
-	short := []fig{{"Today", "25m", ""}, {"All time", "242h", "58h until 300h"}, {"Streak", "4d", ""}}
+	short := []fig{{"Today", "0.4h", ""}, {"All time", "4.2h", "95.8h until 100h"}, {"Streak", "4d", ""}}
 	if q, _ := p.setRow(smooth, 74, short); q.numbers != smooth {
 		t.Errorf("set %d for short numbers in 74 columns", q.numbers)
 	}

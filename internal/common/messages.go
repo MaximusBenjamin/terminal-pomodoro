@@ -82,18 +82,7 @@ func (r Refused) Text() string {
 		at = day + " " + at
 	}
 	return fmt.Sprintf("The server refused a session (%s, %s): %s. It is kept on this computer and tried again at the next start.",
-		at, length(r.Seconds), r.Reason)
-}
-
-// length writes seconds as 45s, 59m or 1h 5m.
-func length(seconds int) string {
-	switch {
-	case seconds >= 3600:
-		return fmt.Sprintf("%dh %dm", seconds/3600, seconds/60%60)
-	case seconds >= 60:
-		return fmt.Sprintf("%dm", seconds/60)
-	}
-	return fmt.Sprintf("%ds", seconds)
+		at, Hours(float64(r.Seconds)/3600), r.Reason)
 }
 
 // Overlap says that a session could not be saved whole, as sessions saved
@@ -116,7 +105,7 @@ type Taken struct {
 }
 
 // Text says so to the person, in the words of the phone (cutMessage in
-// ios/tpom/Shared/Models.swift).
+// ios/tpom/Shared/Models.swift) but for the lengths, which are in Hours.
 func (o Overlap) Text() string { return o.textAt(time.Now()) }
 
 func (o Overlap) textAt(now time.Time) string {
@@ -147,7 +136,7 @@ func (o Overlap) textAt(now time.Time) string {
 		return fmt.Sprintf("%s was not saved: %s %s saved before and %s that time. To change that, edit the Log.", session, list, were, cover)
 	}
 	return fmt.Sprintf("%s: %s saved. The other %s overlap %s, which %s saved before. To change that, edit the Log.",
-		session, length(o.Saved), length(o.Seconds-o.Saved), list, were)
+		session, Hours(float64(o.Saved)/3600), Hours(float64(o.Seconds-o.Saved)/3600), list, were)
 }
 
 // Habit represents a study habit.

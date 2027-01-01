@@ -17,7 +17,7 @@ func TestNarrowList(t *testing.T) {
 	if out := plain(statsOf(114, 7, ss, habits).View()); !strings.Contains(out, "All time") || strings.Contains(out, "j/k move") {
 		t.Errorf("a low tab:\n%s", out)
 	}
-	if out := plain(statsOf(40, 10, nil, habits).View()); !strings.Contains(out, "No sessions yet.") || strings.Contains(out, "0m") {
+	if out := plain(statsOf(40, 10, nil, habits).View()); !strings.Contains(out, "No sessions yet.") || strings.Contains(out, "0h") {
 		t.Errorf("no sessions:\n%s", out)
 	}
 }

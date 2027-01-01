@@ -231,7 +231,7 @@ func TestB25RefusedSessionIsShownAndKept(t *testing.T) {
 	a.send(statsPollMsg{})
 	a.wait(time.Second)
 	want := "The server refused a session ("
-	if text := a.text(); !strings.Contains(text, want) || !strings.Contains(text, "1s): test. It is kept on this computer and tried again at the next start.") {
+	if text := a.text(); !strings.Contains(text, want) || !strings.Contains(text, "<0.1h): test. It is kept on this computer and tried again at the next start.") {
 		t.Errorf("no message naming the reason:\n%s", text)
 	}
 	if n := rowsIn(t, pendingFile(t, "refused_sessions")); n != 1 {

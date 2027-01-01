@@ -40,7 +40,7 @@ func TestPreviewFollowsYourRow(t *testing.T) {
 		f.profiles["id-Alex"] = p
 		m := loaded(f)
 		m = settle(m, m.loadProfile("id-Alex"))
-		if v := m.View(); !strings.Contains(v, "0m total") {
+		if v := m.View(); !strings.Contains(v, " 0h total") {
 			t.Fatalf("%s: no preview:\n%s", name, v)
 		}
 
@@ -48,7 +48,7 @@ func TestPreviewFollowsYourRow(t *testing.T) {
 		p.TotalHours = 5.0 / 60
 		f.profiles["id-Alex"] = p
 		m = settle(m, reread(m))
-		if v := m.View(); !strings.Contains(v, "5m total") || strings.Contains(v, "0m total") {
+		if v := m.View(); !strings.Contains(v, "0.1h total") || strings.Contains(v, " 0h total") {
 			t.Errorf("%s:\n%s", name, v)
 		}
 		asked := len(f.opened)

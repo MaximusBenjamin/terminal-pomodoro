@@ -228,9 +228,7 @@ describe.each(copies)('%s', (_name, b) => {
 		});
 	});
 
-	// The same table is in internal/board/data_test.go: app and website write
-	// hours the same way.
-	it('formatHours writes hours as the app does', () => {
+	it('formatHours writes minutes, then hours', () => {
 		const want: [number, string][] = [
 			[0, '0m'], [45, '45m'], [59, '59m'], [60, '1.0h'], [62, '1.0h'], [63, '1.1h'], [65, '1.1h'], [75, '1.3h'],
 			[747, '12.5h'], [5996, '99.9h'], [5997, '100h'], [6029, '100h'], [6030, '101h'], [6040, '101h']

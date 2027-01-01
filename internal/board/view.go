@@ -198,7 +198,7 @@ func notes(pg api.BoardPage, p Period) (beside, under string) {
 					to = fmt.Sprintf(" to #%d", o.Rank)
 				}
 			}
-			return formatGap(pg.ToNextMinutes) + to, ""
+			return common.Hours(float64(pg.ToNextMinutes)/60) + to, ""
 		}
 	}
 	return "", ""
@@ -318,7 +318,7 @@ func (m Model) liveLine(rows []api.BoardRow, w int) []string {
 	for i, r := range studying {
 		r.IsMe = false
 		running := max(0, m.now().Sub(*r.StudyingSince))
-		item := friendStyle.Render(fitName(r, 16)) + " " + liveStyle.Render(FormatFor(running))
+		item := friendStyle.Render(fitName(r, 16)) + " " + liveStyle.Render(common.Hours(running.Hours()))
 		sep := "  "
 		if i > 0 {
 			sep = muted.Render(" · ")
@@ -346,7 +346,7 @@ func (m Model) previewLine(rows []api.BoardRow, w int) []string {
 	if c := m.profiles[r.UserID]; c != nil && c.ok {
 		level, title := levelFor(c.profile.TotalHours)
 		pieces = append(pieces, levelStyle.Render(fmt.Sprintf("Lv %d %s", level, title)),
-			muted.Render(FormatHours(c.profile.TotalHours)+" total"))
+			muted.Render(common.Hours(c.profile.TotalHours)+" total"))
 		if c.profile.CurrentStreak > 0 {
 			pieces = append(pieces, fireStyle.Render(fmt.Sprintf("%dd streak", c.profile.CurrentStreak)))
 		}
@@ -395,7 +395,7 @@ type layout struct {
 const (
 	minRankW = 3 // "10."
 	markW    = 3 // "▸● ": the cursor, then the studying dot
-	hoursW   = 7 // "1363h", "12.5h"
+	hoursW   = 9 // "12,345.6h"
 	maxNameW = 40
 	maxBarW  = 40
 	noteGap  = 3 // between the hours and the note
@@ -685,7 +685,7 @@ func renderRow(r api.BoardRow, l layout, maxMin int, selected bool, note string)
 	if r.Minutes > 0 {
 		st = common.AccentStyle
 	}
-	line += on(st).Render(pad(FormatHours(h.Hours()), hoursW, true))
+	line += on(st).Render(pad(common.Hours(h.Hours()), hoursW, true))
 	if note != "" {
 		line += strings.Repeat(" ", noteGap) + muted.Render(note)
 	}
