@@ -39,7 +39,7 @@ begin
   if got is distinct from expected then raise exception '%: got %, want %', what, got, expected; end if;
 end $$;
 
--- 1. 20,000 sessions, 200 subjects, 5,000 to-dos: up to the limit is stored,
+-- 1. 100,000 sessions, 200 subjects, 5,000 to-dos: up to the limit is stored,
 --    one more is 429 and stores nothing, alone or among many in one request.
 do $$
 declare
@@ -49,7 +49,7 @@ begin
   insert into public.habits (user_id, name) values (me, 'maths') returning id into hid;
   for r in
     select * from (values
-      ('sessions', 20000, format('insert into public.sessions (user_id, habit_id, planned_minutes, actual_seconds, start_time)
+      ('sessions', 100000, format('insert into public.sessions (user_id, habit_id, planned_minutes, actual_seconds, start_time)
           select %L, %s, 25, 60, now() - interval ''1 year'' from generate_series(1, $n$)', me, hid)),
       ('habits', 200, format('insert into public.habits (user_id, name) select %L, ''s'' || g from generate_series(1, $n$) g', me)),
       ('todos', 5000, format('insert into public.todos (user_id, text, effective_date) select %L, ''t'', current_date from generate_series(1, $n$)', me))

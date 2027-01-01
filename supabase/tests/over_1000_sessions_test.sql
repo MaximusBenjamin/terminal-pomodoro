@@ -1,5 +1,5 @@
 -- Every total of the boards and the profile counts all sessions of somebody
--- with 2,500 and with 20,000, the most an account can have. One transaction,
+-- with 2,500 and with 100,000, the most an account can have. One transaction,
 -- rolled back.
 
 begin;
@@ -19,10 +19,10 @@ begin
   insert into public.habits (user_id, name) values (ann, 'maths') returning id into hid;
   perform set_config('request.jwt.claim.sub', ann::text, true);
 
-  foreach n in array array[2500, 20000] loop
-    -- A quarter of an hour every 2 hours.
+  foreach n in array array[2500, 100000] loop
+    -- A quarter of an hour every half hour.
     insert into public.sessions (user_id, habit_id, planned_minutes, actual_seconds, start_time)
-    select ann, hid, 15, 900, now() - interval '1 hour' - g * interval '2 hours'
+    select ann, hid, 15, 900, now() - interval '1 hour' - g * interval '30 minutes'
     from generate_series((select count(*) from public.sessions where user_id = ann), n - 1) g;
     want := trim_scale(n / 4.0);
     began := clock_timestamp();
