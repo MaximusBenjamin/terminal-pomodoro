@@ -81,6 +81,7 @@ type Model struct {
 	noticeAt time.Time // notices fade after noticeFor
 	period   Period    // the leaderboard in focus
 	offline  bool      // no account: the tab offers to sign in
+	timing   bool      // a run is under way in this window
 	choice   common.Choice
 	hidden   bool // the last known choice was not to be on the public board
 
@@ -123,6 +124,9 @@ func (m Model) IsTyping() bool { return false }
 
 // SetNotice shows a message on the board.
 func (m *Model) SetNotice(text string) { m.notice, m.noticeAt = text, m.now() }
+
+// SetTiming tells the board whether a run is under way in this window.
+func (m *Model) SetTiming(timing bool) { m.timing = timing }
 
 // SetChoice tells the board whether you are on the public board, as far as
 // that is known.

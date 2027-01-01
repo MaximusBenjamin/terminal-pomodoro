@@ -221,7 +221,7 @@ func TestC22Screens(t *testing.T) {
 					if ends := hoursColumns(v); len(ends) != 1 {
 						t.Errorf("%s: hours end in columns %v:\n%s", at, ends, v)
 					}
-					if mine == 0 && !strings.Contains(v, "log a session to join") {
+					if mine == 0 && !strings.Contains(v, "finish a timer & join") {
 						t.Errorf("%s: no invitation:\n%s", at, v)
 					}
 					// Every row can be reached, and yours stays.
@@ -247,12 +247,12 @@ func TestHeadlinesAndNotes(t *testing.T) {
 		not     []string
 	}{
 		{1, 1, []string{"Public board  ·  this week", "You are the first one this week."}, []string{"person"}},
-		{1, 0, []string{"1 person this week", "log a session to join", "–"}, []string{"first one"}},
-		{0, 0, []string{"Public board  ·  this week", "log a session to join"}, []string{"0 people"}},
+		{1, 0, []string{"1 person this week", "finish a timer & join", "–"}, []string{"first one"}},
+		{0, 0, []string{"Public board  ·  this week", "finish a timer & join"}, []string{"0 people"}},
 		{5, 3, []string{"5 people this week", "1 min to #2"}, []string{"you are", "┄"}},
 		{5, 1, []string{"5 people this week"}, []string{" to "}},
 		{45, 12, []string{"you are 12th of 45 this week", "1 min to #11"}, []string{"ahead of"}},
-		{300, 0, []string{"300 people this week", "┄", "log a session to join"}, []string{"you are", "ahead of"}},
+		{300, 0, []string{"300 people this week", "┄", "finish a timer & join"}, []string{"you are", "ahead of"}},
 		{3000, 699, []string{"you are 699th of 3,000 this week", "ahead of 76%", "699."}, nil},
 		{3000, 1711, []string{"you are 1,711th of 3,000 this week", "1711."}, []string{"ahead of"}},
 	} {

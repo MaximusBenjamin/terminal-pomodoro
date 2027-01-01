@@ -733,7 +733,9 @@ placed:
 		case common.StatsTab:
 			return m.stats.View()
 		case common.BoardTab:
-			return m.board.View()
+			b := m.board
+			b.SetTiming(m.timer.IsActive() || m.timer.IsConfirming())
+			return b.View()
 		case common.HabitsTab:
 			return m.habits.View()
 		case common.LogTab:

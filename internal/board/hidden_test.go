@@ -23,8 +23,8 @@ func TestHiddenRowSaysOnlyYouSeeIt(t *testing.T) {
 		"with a gap":          {5, 3, 90, []string{"1 min to #2"}, nil, false},
 		"with a gap, narrow":  {5, 3, 34, []string{"1 min to #2"}, nil, false},
 		"first of all":        {1, 1, 90, []string{"You are the first one this week."}, nil, true},
-		"no hours yet":        {5, 0, 90, nil, []string{"log a session to join"}, true},
-		"no hours, narrow":    {5, 0, 30, nil, []string{"log a session to join"}, false},
+		"no hours yet":        {5, 0, 90, nil, []string{"finish a timer & join"}, true},
+		"no hours, narrow":    {5, 0, 30, nil, []string{"finish a timer & join"}, false},
 		"long board, a gap":   {45, 12, 90, []string{"1 min to #11"}, nil, false},
 		"top of a long board": {45, 1, 90, nil, []string{" to #"}, true},
 	} {
@@ -63,7 +63,7 @@ func TestHiddenRowSaysOnlyYouSeeIt(t *testing.T) {
 // Not known whether you are on the board: the note says so where "Only you see
 // this row" or how to join stood, and the table stays as it is.
 func TestBoardNoteWhileNotKnown(t *testing.T) {
-	sameNote := strings.NewReplacer(hiddenText, "NOTE", "log a session to join", "NOTE",
+	sameNote := strings.NewReplacer(hiddenText, "NOTE", "finish a timer & join", "NOTE",
 		"checking who sees you", "NOTE", "who sees you: unknown", "NOTE")
 	for _, size := range [][2]int{{80, 24}, {60, 20}, {40, 20}} {
 		for _, mine := range []int{0, 1, 3, 12} {
@@ -75,7 +75,7 @@ func TestBoardNoteWhileNotKnown(t *testing.T) {
 				for choice, text := range map[common.Choice]string{common.Checking: "checking who sees you", common.Unchecked: "who sees you: unknown"} {
 					m.SetChoice(choice)
 					got := screen(t, m)
-					if strings.Contains(got, text) != note || strings.Contains(got, hiddenText) || strings.Contains(got, "log a session") ||
+					if strings.Contains(got, text) != note || strings.Contains(got, hiddenText) || strings.Contains(got, "finish a timer") ||
 						sameNote.Replace(got) != sameNote.Replace(before) {
 						t.Errorf("%v, place %d, was %v, now %v:\n%s\nwas:\n%s", size, mine, was, choice, got, before)
 					}
@@ -91,7 +91,7 @@ func TestBoardNoteWhileNotKnown(t *testing.T) {
 	m := New(&fakeClient{members: crowd(5, 0)})
 	m.width, m.height = 74, 18
 	m, _ = m.Update(m.load()())
-	if v := m.View(); strings.Contains(v, "log a session") || !strings.Contains(v, "checking who sees you") {
+	if v := m.View(); strings.Contains(v, "finish a timer") || !strings.Contains(v, "checking who sees you") {
 		t.Errorf("before the settings are read:\n%s", v)
 	}
 }

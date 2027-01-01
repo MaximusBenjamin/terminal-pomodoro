@@ -190,7 +190,7 @@ func headline(pg api.BoardPage, p Period) []string {
 // What your own row can say beside the gap to the next rank. All are as wide,
 // so that the table stays as it is when one takes the place of another.
 const (
-	toJoin    = "log a session to join"
+	toJoin    = "finish a timer & join"
 	onlyYou   = "Only you see this row"
 	checking  = "checking who sees you"
 	unchecked = "who sees you: unknown"
@@ -247,9 +247,13 @@ func (m Model) viewBoard(w int) string {
 	default:
 		who = checking
 	}
+	// A run under way, here or on another device, is not asked for.
+	if beside == toJoin && (m.timing || slices.ContainsFunc(pg.Rows, func(r api.BoardRow) bool { return r.IsMe && r.StudyingSince != nil })) {
+		beside = ""
+	}
 	if who != "" {
 		// The gap to the next rank stays beside your row; this then stands
-		// under the board. Logging a session does not make a hidden row join.
+		// under the board. A finished timer does not make a hidden row join.
 		if beside == "" || beside == toJoin {
 			beside = who
 		} else {

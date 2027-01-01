@@ -114,7 +114,7 @@ func viewOf(m tea.Model, tab common.Tab) string {
 // Every text either screen has about who sees you.
 var aboutYou = []string{
 	"board: yes.", "board: no.", "Only you see your hours", "board: saving…", "board: checking…", "board: could not check.",
-	"log a session to join", "Only you see this row", "checking who sees you", "who sees you: unknown",
+	"finish a timer & join", "Only you see this row", "checking who sees you", "who sees you: unknown",
 }
 
 // wantScreens checks which of those the two screens have: these and no other.
@@ -133,7 +133,7 @@ func wantScreens(t *testing.T, m tea.Model, when string, want ...string) {
 }
 
 var (
-	saysListed    = []string{"board: yes.", "log a session to join"}
+	saysListed    = []string{"board: yes.", "finish a timer & join"}
 	saysHidden    = []string{"board: no.", "Only you see your hours", "Only you see this row"}
 	saysSaving    = []string{"board: saving…", "checking who sees you"}
 	saysChecking  = []string{"board: checking…", "checking who sees you"}
@@ -223,7 +223,7 @@ func TestPublicBoardSwitchClaimsNothingUnanswered(t *testing.T) {
 // While the choice is read again, and when that fails, the Board keeps its
 // table and selected row, and a hidden person is never told how to join.
 func TestBoardNoteWhileTheChoiceIsReadAgain(t *testing.T) {
-	sameNote := strings.NewReplacer("log a session to join", "NOTE", "Only you see this row", "NOTE",
+	sameNote := strings.NewReplacer("finish a timer & join", "NOTE", "Only you see this row", "NOTE",
 		"checking who sees you", "NOTE", "who sees you: unknown", "NOTE")
 	for name, read := range map[string]int{"delayed": delayed, "failed": failed, "never answered": never} {
 		for _, listed := range []bool{false, true} {
