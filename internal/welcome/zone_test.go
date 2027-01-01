@@ -56,7 +56,7 @@ func TestSignUpTakesTheComputersZone(t *testing.T) {
 		if m.outcome != Ready || w.account.saved["timezone"] != c.tz || w.account.saved["setup_done"] != true {
 			t.Fatalf("outcome %d saved %v", m.outcome, w.account.saved)
 		}
-		if !strings.Contains(m.Notice(), c.said) || !strings.Contains(m.Notice(), "Account created for") {
+		if !strings.Contains(m.Notice(), c.said) || strings.Contains(m.Notice(), "Account created for") {
 			t.Errorf("notice %q, want %q", m.Notice(), c.said)
 		}
 	}

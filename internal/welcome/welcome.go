@@ -169,6 +169,11 @@ func (m Model) Client() Client { return m.client }
 // the account.
 func (m Model) Notice() string { return m.notice }
 
+// created says which account was just made.
+func (m Model) created() string {
+	return "Account created for " + strings.TrimSpace(m.fields[0].Value()) + "."
+}
+
 func (m Model) Init() tea.Cmd {
 	if m.screen == loadingScreen && m.client != nil {
 		return loadProfile(m.client)
@@ -219,7 +224,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.client = msg.client
 		who := "Signed in as " + strings.TrimSpace(m.fields[0].Value()) + "."
 		if m.mode == register {
-			who = "Account created for " + strings.TrimSpace(m.fields[0].Value()) + "."
+			who = m.created()
 		}
 		m.notice = strings.TrimSpace(who + " " + msg.notice)
 		m.screen, m.busy = loadingScreen, true
@@ -258,6 +263,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.client = msg.client
 		m.outcome = Ready
+		// The first question has said this; the app need not say it again.
+		if m.mode == register {
+			m.notice = strings.TrimSpace(strings.TrimPrefix(m.notice, m.created()))
+		}
 		if m.zoneTaken() {
 			m.notice = strings.TrimSpace(m.notice + "\n" + setup.ZoneTaken(m.answers.Timezone, m.fromClock))
 		}
