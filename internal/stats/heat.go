@@ -55,14 +55,14 @@ func (p page) monthColour(m, today time.Time, other rgb) rgb {
 
 // tone is the heat map step of a day's hours.
 func tone(h float64) int {
-	switch {
+	switch s := seconds(h); {
 	case h <= 0:
 		return 0
-	case h < 1:
+	case s < 1*3600:
 		return 1
-	case h < 2:
+	case s < 2*3600:
 		return 2
-	case h < 4:
+	case s < 4*3600:
 		return 3
 	}
 	return 4
