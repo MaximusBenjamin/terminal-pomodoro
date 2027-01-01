@@ -12,6 +12,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
 )
 
 // TimerState represents the current state of the timer.
@@ -174,18 +175,39 @@ func (m *Model) firstHabit() {
 
 // New creates a new timer model with default settings.
 func New(c *api.Client) Model {
-	p := progress.New(
-		progress.WithGradient(string(theme.ColorAccent), string(theme.ColorMagenta)),
-		progress.WithoutPercentage(),
-	)
 	return Model{
 		state:          Idle,
 		plannedMinutes: 25,
 		client:         c,
-		progress:       p,
+		progress:       newBar(),
 		unread:         true,
 		live:           &liveQueue{},
 	}
+}
+
+// newBar is the timer's progress bar. Every font draws the shade characters its
+// own way, so the empty part is a full block in a quiet colour, and stays a
+// shade only without colour, where nothing else tells it from the filled part.
+func newBar() progress.Model {
+	colors := lipgloss.ColorProfile()
+	p := progress.New(
+		progress.WithGradient(string(theme.ColorAccent), string(theme.ColorMagenta)),
+		progress.WithoutPercentage(),
+		progress.WithColorProfile(colors),
+	)
+	track := theme.ColorTrack.Dark
+	if !lipgloss.HasDarkBackground() {
+		track = theme.ColorTrack.Light
+	}
+	switch colors {
+	case termenv.TrueColor:
+		p.Empty, p.EmptyColor = p.Full, track.TrueColor
+	case termenv.ANSI256:
+		p.Empty, p.EmptyColor = p.Full, track.ANSI256
+	case termenv.ANSI:
+		p.Empty, p.EmptyColor = p.Full, track.ANSI
+	}
+	return p
 }
 
 // Init implements tea.Model. It starts the remote-run poll so a timer running
