@@ -92,7 +92,7 @@ While you are on the board, anyone, without an account, can see:
 - on the leaderboard (`/board`): your name, hours today, this week and all time, hours per day for your last 7 days, your streak, and whether a timer is running and since when
 - on your page (`/<handle>`, made from your name) and its JSON: totals, hours per day over the past year, hours per subject by name, streak and leeway days, the running or paused timer with its subject, and your latest session (subject, length and when it ended)
 
-People signed in to tpom can also open your **profile** in the app: when you joined, hours per day (a heatmap since your first day), hours per subject and per hour of the day, streak and longest streak, badges, your last ten sessions, and what you are studying right now.
+People signed in to tpom can also open your **profile** in the app: when you joined, hours per day since your first day, hours per subject (this week and all time) and when you last studied it, streak and longest streak, and what you are studying right now. The server also sends the app your hours per hour of the day and your last ten sessions, which it does not show.
 
 While you are not on the board, visitors and other users see none of this; you still see your own row and profile. Your daily goal, todos and email are never shown to others. Offline use is never listed. What tpom stores and where is on the [privacy page](https://tpom.maxbakker.com/privacy).
 
@@ -173,7 +173,7 @@ Where there is room the large numbers use slanted characters. Terminals not know
 
 A green dot marks who is studying now. Bars compare each person with the leader.
 
-In a profile: `Esc` goes back, `←` / `→` open the previous / next person, `↑` / `↓` scroll, `p` opens yours. A profile shows a level (from total hours), total hours and today's hours in large digits, this week's hours, this week per day, streak and longest streak, best day, hours per subject, a heatmap of the past year, badges with the next ones to reach, and their latest sessions on their own clock. A running or paused timer shows at the top.
+A profile is the same pages as Stats, with the same keys, and your own row opens your own Stats. `Esc` goes back, `[` / `]` open the previous / next person, `p` opens yours. Beside or above the pages are their name, when they joined and a running or paused timer. Days are in their own time zone. Their hours per day are not known by subject, so for others the bars and the curve have one colour.
 
 ### Habits
 

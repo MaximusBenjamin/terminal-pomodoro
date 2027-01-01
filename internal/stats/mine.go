@@ -2,33 +2,34 @@ package stats
 
 import (
 	"fmt"
-	"sort"
 	"time"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
-	"github.com/MaximusBenjamin/terminal-pomodoro/internal/profile"
 )
 
-// The Stats tab is your own profile, worked out here from your sessions so
-// it also works offline, with your own streak rule and leeway.
+// The Stats tab is worked out here from your sessions so it also works
+// offline, with your own streak rule and leeway.
 
-const dayKey = profile.DayKey
+// dayKey is the layout of day keys.
+const dayKey = "2006-01-02"
 
 // dayOf is the effective day (4:00 start, local clock) a session belongs
 // to, as a key.
 func dayOf(t time.Time) string { return api.EffectiveDate(t.Local()).Format(dayKey) }
 
-// keyDate turns a day key into the UTC midnight the profile package uses.
+// keyDate turns a day key into the UTC midnight the pages use.
 func keyDate(k string) time.Time {
 	t, _ := time.Parse(dayKey, k)
 	return t
 }
 
-// mine is everything the Stats tab shows.
+// mine is your hours and streaks.
 type mine struct {
-	profile api.UserProfile
+	days    map[string]float64
+	total   float64
 	streak  StreakResult
+	longest int
 	today   time.Time // UTC midnight of today's key
 	// todayCounts: today already counts for the streak.
 	todayCounts bool
@@ -37,98 +38,38 @@ type mine struct {
 	runFrom, runTo time.Time
 }
 
-// buildMine works your profile out from all your sessions (newest first),
-// your active habits, your name and streak rule.
-func buildMine(ss []api.SessionWithHabit, habits []common.Habit, name string, minMinutes, leeway int, now time.Time) mine {
+// buildMine works your hours and streaks out from all your sessions, your
+// active habits and your streak rule.
+func buildMine(ss []api.SessionWithHabit, habits []common.Habit, minMinutes, leeway int, now time.Time) mine {
 	todayKey := dayOf(now)
-	today := keyDate(todayKey)
-	weekFrom := today.AddDate(0, 0, -((int(today.Weekday()) + 6) % 7)).Format(dayKey)
-	monthFrom := today.AddDate(0, 0, -29).Format(dayKey)
-
-	active := make(map[int]common.Habit, len(habits))
+	counts := make(map[int]bool, len(habits))
 	for _, h := range habits {
-		active[h.ID] = h
+		counts[h.ID] = h.CountsForStreak
 	}
-	p := api.UserProfile{DisplayName: name, IsMe: true, TodayKey: todayKey, Days: map[string]float64{}, ByHour: make([]float64, 24)}
+	m := mine{today: keyDate(todayKey), days: map[string]float64{}}
+	first := todayKey
 	streakSecs := map[string]int{}
-	subs := map[int]*api.ProfileSubject{}
-	ss = append([]api.SessionWithHabit(nil), ss...)
-	sort.SliceStable(ss, func(i, j int) bool { return ss[i].StartTime.After(ss[j].StartTime) })
 	for _, s := range ss {
 		k := dayOf(s.StartTime)
 		if k > todayKey {
 			continue // a clock that ran ahead
 		}
 		h := float64(s.ActualSecs) / 3600
-		p.Days[k] += h
-		p.TotalHours += h
-		p.SessionCount++
-		p.ByHour[s.StartTime.Local().Hour()] += h
-		if a, ok := active[s.HabitID]; !ok || a.CountsForStreak {
+		m.days[k] += h
+		m.total += h
+		if c, active := counts[s.HabitID]; c || !active {
 			// Archived habits always count, as on the board.
 			streakSecs[k] += s.ActualSecs
-		}
-		sub := subs[s.HabitID]
-		if sub == nil {
-			sub = &api.ProfileSubject{Name: s.HabitName, Color: s.HabitColor}
-			if a, ok := active[s.HabitID]; ok {
-				sub.Name, sub.Color = a.Name, a.Color
-			} else {
-				sub.Archived = true
-			}
-			subs[s.HabitID] = sub
-		}
-		sub.Hours += h
-		sub.Sessions++
-		if k >= weekFrom {
-			sub.WeekHours += h
-		}
-		if k >= monthFrom {
-			sub.MonthHours += h
-		}
-		if k > sub.LastDay {
-			sub.LastDay = k
-		}
-		if len(p.Recent) < profile.Rows {
-			p.Recent = append(p.Recent, api.ProfileSession{Subject: sub.Name, Color: sub.Color,
-				Start: s.StartTime.Local().Format("2006-01-02T15:04"), Day: k, Seconds: s.ActualSecs})
+			first = min(first, k)
 		}
 	}
-	for k, h := range p.Days {
-		if h <= 0 {
-			continue
-		}
-		p.DaysStudied++
-		if p.FirstDay == "" || k < p.FirstDay {
-			p.FirstDay = k
-		}
-		if p.BestDay == nil || h > p.BestDay.Hours {
-			p.BestDay = &api.ProfileDay{Day: k, Hours: h}
-		}
+	m.streak = calculateStreakAt(streakSecs, minMinutes, leeway, api.EffectiveDate(now.Local()))
+	m.todayCounts = streakSecs[todayKey] >= max(1, minMinutes*60)
+	m.longest, m.runFrom, m.runTo = longestRun(streakSecs, minMinutes, leeway, keyDate(first), m.today)
+	if st := m.streak; st.CurrentStreak > 0 && st.CurrentStreak >= m.longest {
+		m.longest, m.runFrom, m.runTo = st.CurrentStreak, st.Since, time.Time{}
 	}
-	for _, s := range subs {
-		p.Subjects = append(p.Subjects, *s)
-	}
-	sort.SliceStable(p.Subjects, func(i, j int) bool {
-		if p.Subjects[i].Hours != p.Subjects[j].Hours {
-			return p.Subjects[i].Hours > p.Subjects[j].Hours
-		}
-		return habitLess(p.Subjects[i].Name, p.Subjects[j].Name)
-	})
-
-	st := calculateStreakAt(streakSecs, minMinutes, leeway, api.EffectiveDate(now.Local()))
-	p.CurrentStreak = st.CurrentStreak
-	var runFrom, runTo time.Time
-	if first, ok := time.Parse(dayKey, p.FirstDay); ok == nil {
-		var run int
-		run, runFrom, runTo = longestRun(streakSecs, minMinutes, leeway, first, today)
-		if st.CurrentStreak > 0 && st.CurrentStreak >= run {
-			run, runFrom, runTo = st.CurrentStreak, st.Since, time.Time{}
-		}
-		p.BestStreak = run
-	}
-	return mine{profile: p, streak: st, today: today, todayCounts: streakSecs[todayKey] >= max(1, minMinutes*60),
-		runFrom: runFrom, runTo: runTo}
+	return m
 }
 
 // longestRun is the longest run under the streak rule (see streak.go)

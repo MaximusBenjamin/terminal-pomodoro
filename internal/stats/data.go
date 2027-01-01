@@ -12,7 +12,7 @@ import (
 
 // data is what the pages are drawn from.
 type data struct {
-	sessions []session // oldest first
+	sessions []session // oldest first; yours only
 	days     map[string]float64
 	today    time.Time // UTC midnight of today's key
 	clock    float64   // hours into today's study day
@@ -24,6 +24,12 @@ type data struct {
 	runFrom, runTo time.Time
 	// todayCounts: today already counts for the streak.
 	todayCounts bool
+	from        time.Time // the first day with hours; zero without any
+	whose       string    // "your" or "their", in the sentences
+	// told: made from what the server tells about a person: the hours of each
+	// day, of each subject this week and all time, and the two streaks. Not
+	// their sessions, clock or streak rule.
+	told bool
 }
 
 type session struct {
@@ -38,7 +44,37 @@ type topic struct {
 	name, color string
 	archived    bool
 	all         float64
+	week        float64 // this week; only when told
 	last        time.Time
+}
+
+// topics collects subjects. Those with the same name are one, in the active
+// one's name, colour and state.
+type topics struct {
+	byName map[string]*topic
+	list   []*topic
+}
+
+func (ts *topics) add(name, color string, archived bool) *topic {
+	name = cmp.Or(clean(name), "No name")
+	k := strings.ToLower(name)
+	t := ts.byName[k]
+	if t == nil {
+		t = &topic{name: name, color: color, archived: archived}
+		ts.byName[k] = t
+		ts.list = append(ts.list, t)
+	} else if t.archived && !archived {
+		t.name, t.color, t.archived = name, color, false
+	}
+	return t
+}
+
+// bySize is the subjects, most hours first, then by name.
+func (ts *topics) bySize() []*topic {
+	slices.SortStableFunc(ts.list, func(a, b *topic) int {
+		return cmp.Or(cmp.Compare(seconds(b.all), seconds(a.all)), byTitle(a.name, b.name))
+	})
+	return ts.list
 }
 
 // intoDay is how many hours of its study day, which starts at 4:00, t is in.
@@ -48,30 +84,14 @@ func intoDay(t time.Time) float64 {
 }
 
 func newData(m mine, ss []api.SessionWithHabit, habits []common.Habit, now time.Time) *data {
-	d := &data{days: m.profile.Days, today: m.today, clock: intoDay(now), total: m.profile.TotalHours,
-		streak: m.streak, longest: m.profile.BestStreak, todayCounts: m.todayCounts,
-		runFrom: m.runFrom, runTo: m.runTo}
+	d := &data{days: m.days, today: m.today, clock: intoDay(now), total: m.total,
+		streak: m.streak, longest: m.longest, todayCounts: m.todayCounts,
+		runFrom: m.runFrom, runTo: m.runTo, whose: "your"}
 
-	// Subjects with the same name are one, in the active one's name, colour
-	// and state.
-	byName := map[string]*topic{}
-	var subjects []*topic
-	add := func(name, color string, archived bool) *topic {
-		name = cmp.Or(clean(name), "No name")
-		k := strings.ToLower(name)
-		t := byName[k]
-		if t == nil {
-			t = &topic{name: name, color: color, archived: archived}
-			byName[k] = t
-			subjects = append(subjects, t)
-		} else if t.archived && !archived {
-			t.name, t.color, t.archived = name, color, false
-		}
-		return t
-	}
+	subjects := topics{byName: map[string]*topic{}}
 	active := map[int]*topic{}
 	for _, h := range habits {
-		active[h.ID] = add(h.Name, h.Color, false)
+		active[h.ID] = subjects.add(h.Name, h.Color, false)
 	}
 	of := []*topic{} // the subject of each session
 	for _, s := range ss {
@@ -81,7 +101,7 @@ func newData(m mine, ss []api.SessionWithHabit, habits []common.Habit, now time.
 		}
 		t := active[s.HabitID]
 		if t == nil {
-			t = add(s.HabitName, s.HabitColor, true)
+			t = subjects.add(s.HabitName, s.HabitColor, true)
 		}
 		hours := float64(s.ActualSecs) / 3600
 		t.all += hours
@@ -92,12 +112,8 @@ func newData(m mine, ss []api.SessionWithHabit, habits []common.Habit, now time.
 		of = append(of, t)
 	}
 
-	sorted := slices.Clone(subjects)
-	slices.SortStableFunc(sorted, func(a, b *topic) int {
-		return cmp.Or(cmp.Compare(seconds(b.all), seconds(a.all)), byTitle(a.name, b.name))
-	})
 	place := map[*topic]int{}
-	for i, t := range sorted {
+	for i, t := range subjects.bySize() {
 		place[t] = i
 		d.subjects = append(d.subjects, *t)
 	}
@@ -105,6 +121,9 @@ func newData(m mine, ss []api.SessionWithHabit, habits []common.Habit, now time.
 		d.sessions[i].subject = place[t]
 	}
 	slices.SortStableFunc(d.sessions, func(a, b session) int { return a.day.Compare(b.day) })
+	if len(d.sessions) > 0 {
+		d.from = d.sessions[0].day
+	}
 	return d
 }
 

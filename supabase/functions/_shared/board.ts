@@ -217,7 +217,7 @@ export interface BoardPage {
 }
 
 /**
- * Whole minutes as the app writes hours (FormatHours in internal/profile):
+ * Whole minutes as the app writes hours (FormatHours in internal/board):
  * "45m", "12.5h", and whole hours from 100 on.
  */
 export function formatHours(minutes: number): string {

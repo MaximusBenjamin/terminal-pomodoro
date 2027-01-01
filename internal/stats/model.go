@@ -23,30 +23,39 @@ type dataLoadedMsg struct {
 	at         time.Time // when the load began
 }
 
-// Model is the Stats tab: your hours as a few pages.
+// Pages is somebody's hours on the screen, as a few pages: yours on the Stats
+// tab, or those of a person on the Board.
+type Pages struct {
+	data    *data // what is drawn; nil before the first load
+	width   int
+	height  int
+	loadErr string
+	page    string  // the open page's name; "" is the first
+	back    int     // weeks back
+	scroll  int     // first line of the page shown
+	g       bool    // g was the last key: another goes to the first page
+	who     *Person // named with the pages, on the Board
+	head    [][]piece
+	beside  bool // head is on the line of the page names, not above it
+}
+
+// Model is the Stats tab: your pages, and what they are made from.
 type Model struct {
+	Pages
 	client     *api.Client
 	sessions   []api.SessionWithHabit
 	habits     []common.Habit
 	minMinutes int
 	leeway     int
-	data       *data // what is drawn; nil before the first load
-	width      int
-	height     int
-	loadErr    string
 	readAt     time.Time // when the load now on screen began
 	running    []api.NewSession
-	page       string // the open page's name; "" is the first
-	back       int    // weeks back
-	scroll     int    // first line of the page shown
-	g          bool   // g was the last key: another goes to the first page
 }
 
 // New creates a new stats model.
 func New(c *api.Client, leeway int) Model {
 	return Model{
+		Pages:  Pages{width: 80},
 		client: c,
-		width:  80,
 		leeway: leeway,
 	}
 }
@@ -94,23 +103,23 @@ func (m Model) Init() tea.Cmd {
 
 func (m *Model) rebuild() {
 	now, ss := time.Now(), m.counted()
-	m.data = newData(buildMine(ss, m.habits, "", m.minMinutes, m.leeway, now), ss, m.habits, now)
+	m.data = newData(buildMine(ss, m.habits, m.minMinutes, m.leeway, now), ss, m.habits, now)
 	m.keep()
 }
 
 // at is the open page among the visible ones.
-func (m Model) at() int {
+func (m Pages) at() int {
 	i := slices.IndexFunc(m.data.visible(), func(v int) bool { return pages[v].name == m.page })
 	return max(0, i)
 }
 
 // open shows page n of the visible ones, from its start.
-func (m *Model) open(n int) {
+func (m *Pages) open(n int) {
 	m.page, m.back, m.scroll = pages[m.data.visible()[n]].name, 0, 0
 }
 
 // keep holds the open page and how far back it is within what there is.
-func (m *Model) keep() {
+func (m *Pages) keep() {
 	if m.data == nil {
 		return
 	}
@@ -147,21 +156,22 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		m.keep()
 	case tea.KeyMsg:
 		if m.data != nil {
-			m.key(msg.String())
+			m.Key(msg.String())
 		}
 	}
 	return m, nil
 }
 
 // most is the furthest the open page scrolls.
-func (m Model) most() int {
+func (m Pages) most() int {
 	if narrow(m.width, m.height) {
 		return max(0, len(m.data.rows(m.loadErr))-m.height)
 	}
 	return m.data.maxScroll(m.at(), m.height)
 }
 
-func (m *Model) key(k string) {
+// Key moves through the pages.
+func (m *Pages) Key(k string) {
 	n, count := m.at(), len(m.data.visible())
 	step, half, most := 3, max(1, m.height/2), m.most()
 	if narrow(m.width, m.height) {
@@ -203,7 +213,7 @@ func (m *Model) key(k string) {
 }
 
 // down scrolls the page, and from its end goes on to the next.
-func (m *Model) down(lines int) {
+func (m *Pages) down(lines int) {
 	switch {
 	case m.scroll < m.most():
 		m.scroll += lines
@@ -214,7 +224,7 @@ func (m *Model) down(lines int) {
 
 // up scrolls the page, and from its start goes back to the end of the one
 // before.
-func (m *Model) up(lines int) {
+func (m *Pages) up(lines int) {
 	switch {
 	case m.scroll > 0:
 		// The places down stopped at, counted from the top.
@@ -225,8 +235,8 @@ func (m *Model) up(lines int) {
 	}
 }
 
-// View renders the stats view.
-func (m Model) View() string {
+// View draws the open page.
+func (m Pages) View() string {
 	if m.data == nil {
 		text := cmp.Or(m.loadErr, "Loading…")
 		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, common.MutedStyle.Render(text))
@@ -234,7 +244,16 @@ func (m Model) View() string {
 	colors := lipgloss.ColorProfile()
 	bg, fg := screenColours()
 	st := style{flat: colors >= termenv.ANSI, mono: colors == termenv.Ascii, fullEdges: os.Getenv("TERM_PROGRAM") == "Apple_Terminal", blocks: slantless(os.Getenv)}
-	return render(m.data, newPalette(bg, fg, colors), st, m.at(), m.back, m.scroll, m.width, m.height, m.loadErr).render(colors)
+	pal := newPalette(bg, fg, colors)
+	return m.draw(pal, st).render(colors)
+}
+
+func (m Pages) draw(pal palette, st style) *canvas {
+	c := render(m.data, pal, st, m.at(), m.back, m.scroll, m.width, m.height, m.loadErr)
+	if m.who != nil {
+		return m.framed(c, pal)
+	}
+	return c
 }
 
 // habitLess orders subjects by name ignoring case, as the database lists

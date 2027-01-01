@@ -169,7 +169,7 @@ func TestOneSubjectAndOtherInTheCurve(t *testing.T) {
 		d := madeUp(100, n)
 		p := testPage(1, 1, termenv.TrueColor)
 		p.d, p.colours = d, make([]rgb, len(d.subjects))
-		series, legend := p.curveSeries(monday(d.first()), d.week())
+		series, legend := p.curveSeries(monday(d.from), d.week())
 		sum := 0.0
 		for _, s := range series {
 			for _, h := range s {

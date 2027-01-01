@@ -6,6 +6,7 @@ import (
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
+	"github.com/MaximusBenjamin/terminal-pomodoro/internal/stats"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -89,8 +90,9 @@ type Model struct {
 	hoverSeq int
 
 	profiles map[string]*cached
-	open     bool // the selected person's profile is showing
-	scroll   int
+	open     bool        // the selected person's profile is showing
+	profile  stats.Pages // where in it
+	mine     stats.Pages // what your Stats show
 
 	now func() time.Time
 }
@@ -121,6 +123,9 @@ func (m *Model) SetActive(active bool) {
 // IsTyping reports whether the board has the keyboard. It never does now
 // that there is nothing to type; kept for the app's key routing.
 func (m Model) IsTyping() bool { return false }
+
+// SetMine tells the board what your Stats show: your own profile is the same.
+func (m *Model) SetMine(p stats.Pages) { m.mine = p }
 
 // SetNotice shows a message on the board.
 func (m *Model) SetNotice(text string) { m.notice, m.noticeAt = text, m.now() }
@@ -326,6 +331,9 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 		c.at = m.now()
 		if msg.err != nil {
 			c.err = api.Reason(msg.err)
+			if errors.Is(msg.err, api.ErrNoProfile) {
+				c.profile, c.ok = api.UserProfile{}, false // they chose not to be seen
+			}
 			return m, nil
 		}
 		c.profile, c.ok, c.err = msg.profile, true, ""
@@ -395,7 +403,7 @@ func (m Model) openProfile() (Model, tea.Cmd) {
 	if m.selected == "" {
 		return m, nil
 	}
-	m.open, m.scroll = true, 0
+	m.open, m.profile = true, stats.Pages{}
 	// Opening reads it again when it is more than a few seconds old.
 	if c := m.profiles[m.selected]; c == nil || (!c.loading && m.now().Sub(c.at) > openFresh) {
 		return m, m.loadProfile(m.selected)
@@ -409,22 +417,10 @@ func (m Model) updateProfile(msg tea.KeyMsg) (Model, tea.Cmd) {
 	case "esc", "backspace", "enter":
 		m.open = false
 		m.ensureSelection()
-	case "up", "k":
-		m.scroll = max(0, m.scroll-3)
-	case "down", "j":
-		m.scroll = min(m.maxScroll(), m.scroll+3)
-	case "pgup":
-		m.scroll = max(0, m.scroll-max(3, m.height-6))
-	case "pgdown", " ":
-		m.scroll = min(m.maxScroll(), m.scroll+max(3, m.height-6))
-	case "home", "g":
-		m.scroll = 0
-	case "end", "G":
-		m.scroll = m.maxScroll()
-	case "left", "right":
+	case "[", "]":
 		// The previous or next person of the leaderboard in focus.
 		delta := 1
-		if msg.String() == "left" {
+		if msg.String() == "[" {
 			delta = -1
 		}
 		rows := m.rows()
@@ -433,14 +429,14 @@ func (m Model) updateProfile(msg tea.KeyMsg) (Model, tea.Cmd) {
 		}
 		i := indexOf(rows, m.selected)
 		m.selected = rows[(max(0, i)+delta+len(rows))%len(rows)].UserID
-		m.scroll = 0
+		m.profile = stats.Pages{}
 		if m.stale(m.selected) {
 			return m, m.loadProfile(m.selected)
 		}
 	case "p":
 		for _, r := range m.rows() {
 			if r.IsMe && r.UserID != m.selected {
-				m.selected, m.scroll = r.UserID, 0
+				m.selected, m.profile = r.UserID, stats.Pages{}
 				if m.stale(m.selected) {
 					return m, m.loadProfile(m.selected)
 				}
@@ -448,14 +444,30 @@ func (m Model) updateProfile(msg tea.KeyMsg) (Model, tea.Cmd) {
 		}
 	case "r":
 		return m, tea.Batch(m.load(), m.loadProfile(m.selected))
+	default:
+		if c := m.profiles[m.selected]; c != nil && c.ok {
+			m.profile = m.shown()
+			m.profile.Key(msg.String())
+		}
 	}
 	return m, nil
 }
 
-// maxScroll is how far the open profile scrolls at the current size.
-func (m Model) maxScroll() int {
-	_, n := m.renderProfile()
-	return n
+// shown is the open profile as it is now.
+func (m Model) shown() stats.Pages {
+	c := m.profiles[m.selected]
+	who := stats.Person{UserProfile: c.profile, Keys: [][2]string{{"esc", "back"}}}
+	if c.err != "" {
+		who.Note = "Could not refresh: " + c.err
+	}
+	if len(m.rows()) > 1 {
+		who.Keys = append(who.Keys, [2]string{"[ ]", "person"})
+	}
+	if !c.profile.IsMe {
+		who.Keys = append(who.Keys, [2]string{"p", "you"})
+	}
+	m.profile.Show(who, m.mine, m.now(), m.width, m.height)
+	return m.profile
 }
 
 // ProfileOpen reports whether a profile is showing.

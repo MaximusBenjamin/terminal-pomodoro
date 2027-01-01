@@ -22,13 +22,4 @@ var (
 		Light: lipgloss.CompleteColor{TrueColor: "#d0d4e0", ANSI256: "252", ANSI: "7"},
 		Dark:  lipgloss.CompleteColor{TrueColor: "#3b4261", ANSI256: "238", ANSI: "8"},
 	}
-
-	// Heatmap intensity levels (dark green to bright green)
-	HeatmapColors = []lipgloss.Color{
-		lipgloss.Color("#3b4261"), // 0 - none (muted gray)
-		lipgloss.Color("#1e3a1e"), // 1 - low
-		lipgloss.Color("#2d6b2d"), // 2 - medium-low
-		lipgloss.Color("#52a852"), // 3 - medium
-		lipgloss.Color("#9ece6a"), // 4 - high (bright green)
-	}
 )

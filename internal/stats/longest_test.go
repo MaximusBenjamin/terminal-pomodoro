@@ -45,8 +45,8 @@ func TestLongestStreakStartsAtTheFirstCountingDay(t *testing.T) {
 			}
 			ss = append(ss, studied(h, len(tt.marks)-1-i-2, mins))
 		}
-		m := buildMine(ss, []common.Habit{counting, aside}, "Alex", 30, 1, now)
-		if got := m.profile.BestStreak; got != tt.want {
+		m := buildMine(ss, []common.Habit{counting, aside}, 30, 1, now)
+		if got := m.longest; got != tt.want {
 			t.Errorf("%q: longest %d, want %d", tt.marks, got, tt.want)
 		}
 	}
@@ -134,7 +134,7 @@ func TestLongestStreakAsTheServerGenerated(t *testing.T) {
 				}
 			}
 		}
-		got := buildMine(ss, []common.Habit{counting, aside}, "Alex", minimum, leeway, statsNow).profile.BestStreak
+		got := buildMine(ss, []common.Habit{counting, aside}, minimum, leeway, statsNow).longest
 		if want := serverStreak(secs, today, minimum, leeway); got != want {
 			if differ++; differ <= 3 {
 				t.Errorf("history %d, leeway %d, minimum %d: longest %d, the server says %d", n, leeway, minimum, got, want)

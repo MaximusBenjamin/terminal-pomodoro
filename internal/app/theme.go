@@ -18,6 +18,4 @@ var (
 	ColorMagenta  = theme.ColorMagenta
 	ColorCyan     = theme.ColorCyan
 	ColorOrange   = theme.ColorOrange
-
-	HeatmapColors = theme.HeatmapColors
 )

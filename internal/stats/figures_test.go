@@ -9,7 +9,7 @@ import (
 )
 
 func dataOf(ss []api.SessionWithHabit, habits []common.Habit, minMinutes int, now time.Time) *data {
-	return newData(buildMine(ss, habits, "", minMinutes, 1, now), ss, habits, now)
+	return newData(buildMine(ss, habits, minMinutes, 1, now), ss, habits, now)
 }
 
 func TestSentences(t *testing.T) {

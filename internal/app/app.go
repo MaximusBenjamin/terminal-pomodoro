@@ -230,8 +230,10 @@ func (m Model) Init() tea.Cmd {
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	next, cmd := m.update(msg)
 	m = next.(Model)
-	// Whatever the message did to the timer, Stats counts it as it is now.
+	// Whatever the message did to the timer, Stats counts it as it is now, and
+	// so does your profile on the Board.
 	m.stats.SetRunning(m.timer.Counting())
+	m.board.SetMine(m.stats.Pages)
 	return m, cmd
 }
 

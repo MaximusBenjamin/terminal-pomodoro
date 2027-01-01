@@ -9,7 +9,6 @@ import (
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
-	"github.com/MaximusBenjamin/terminal-pomodoro/internal/profile"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/theme"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -44,8 +43,7 @@ func (m Model) View() string {
 	case m.page() == nil:
 		body = muted.Render("Loading board...")
 	case m.open:
-		out, _ := m.renderProfile()
-		return out
+		return m.viewProfile()
 	default:
 		// The board sits a third of the free height down: at the top of a
 		// small window, never lost at the top of a tall one. A message
@@ -63,35 +61,19 @@ func (m Model) View() string {
 	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, body)
 }
 
-// renderProfile draws the selected person's profile, and how far it
-// scrolls.
-func (m Model) renderProfile() (string, int) {
-	w, h := max(20, m.width), max(3, m.height)
+// viewProfile draws the selected person's profile.
+func (m Model) viewProfile() string {
 	c := m.profiles[m.selected]
-	if c == nil || !c.ok {
-		var lines []string
-		switch {
-		case c != nil && c.err != "" && !c.loading:
-			lines = append(flow(wordsStyled("Could not load this profile: "+c.err, errStyle), " ", w), "",
-				help("r", "try again")+"   "+help("esc", "back"))
-		default:
-			lines = []string{muted.Render("Loading " + m.selectedName() + "'s profile..."), "", help("esc", "back")}
-		}
-		return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, strings.Join(lines, "\n")), 0
+	if c != nil && c.ok {
+		return m.shown().View()
 	}
-	keys := []string{help("esc", "back"), help("←/→", "previous/next person"), help("↑/↓", "scroll")}
-	if !c.profile.IsMe {
-		keys = append(keys, help("p", "your profile"))
+	w := max(20, m.width)
+	lines := []string{muted.Render("Loading " + m.selectedName() + "'s profile..."), "", help("esc", "back")}
+	if c != nil && c.err != "" && !c.loading {
+		lines = append(flow(wordsStyled("Could not load this profile: "+c.err, errStyle), " ", w), "",
+			help("r", "try again")+"   "+help("esc", "back"))
 	}
-	hint := fitKeys(keys, w)
-	errText := ""
-	if c.err != "" {
-		errText = c.err
-	}
-	return profile.Render(profile.Screen{
-		Profile: c.profile, Now: m.now(), Width: w, Height: h,
-		Scroll: m.scroll, Hint: hint, Loading: c.loading, Err: errText,
-	})
+	return lipgloss.Place(w, max(3, m.height), lipgloss.Center, lipgloss.Center, strings.Join(lines, "\n"))
 }
 
 func (m Model) selectedName() string {
@@ -362,14 +344,14 @@ func (m Model) previewLine(rows []api.BoardRow, w int) []string {
 	r := rows[i]
 	pieces := []string{common.AccentStyle.Render("▸ ") + friendStyle.Bold(true).Render(fitName(r, 30))}
 	if c := m.profiles[r.UserID]; c != nil && c.ok {
-		lvl := profile.LevelFor(c.profile.TotalHours)
-		pieces = append(pieces, levelStyle.Render(fmt.Sprintf("Lv %d %s", lvl.N, lvl.Title)),
+		level, title := levelFor(c.profile.TotalHours)
+		pieces = append(pieces, levelStyle.Render(fmt.Sprintf("Lv %d %s", level, title)),
 			muted.Render(FormatHours(c.profile.TotalHours)+" total"))
 		if c.profile.CurrentStreak > 0 {
 			pieces = append(pieces, fireStyle.Render(fmt.Sprintf("%dd streak", c.profile.CurrentStreak)))
 		}
-		if s, ok := profile.TopSubject(c.profile); ok {
-			pieces = append(pieces, muted.Render("mostly ")+friendStyle.Render(truncate(profile.CleanName(s.Name), 20)))
+		if s := topSubject(c.profile.Subjects); s != "" {
+			pieces = append(pieces, muted.Render("mostly ")+friendStyle.Render(truncate(CleanName(s), 20)))
 		}
 	}
 	line := ""

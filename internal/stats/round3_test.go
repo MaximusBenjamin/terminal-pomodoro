@@ -215,7 +215,7 @@ func TestJAndKMoveThroughThePages(t *testing.T) {
 func TestTheHeatmapNamesWhatItShows(t *testing.T) {
 	ss, habits := gapped()
 	d := dataOf(ss, habits, 30, faultNow)
-	since := "Since " + d.first().Format("2 Jan")
+	since := "Since " + d.from.Format("2 Jan")
 	if out := text(pageOf(d, termenv.TrueColor, 0, 78, 44)); strings.Contains(out, since) || !strings.Contains(out, "Past 35 weeks") {
 		t.Errorf("cut to the width:\n%s", out)
 	}

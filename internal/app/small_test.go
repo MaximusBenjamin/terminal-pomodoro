@@ -95,16 +95,14 @@ func studying(t *testing.T) Model {
 func boardOf(t *testing.T, width, height int) tea.Model {
 	t.Helper()
 	day := time.Now().Format("2006-01-02")
-	var subjects, recent []map[string]any
+	var subjects []map[string]any
 	for i := 0; i < 10; i++ {
 		subjects = append(subjects, map[string]any{"name": fmt.Sprintf("subj-%02d", i), "color": "#ff9e64", "hours": 20 - i, "week_hours": 1})
-		recent = append(recent, map[string]any{"subject": fmt.Sprintf("rec-%02d", i), "color": "#ff9e64", "start": day + "T09:00", "day": day, "seconds": 600})
 	}
 	member := map[string]any{"user_id": "u1", "display_name": "Mei", "is_me": true, "joined_at": "2026-01-01T00:00:00Z",
 		"timezone": "UTC", "today_key": day, "total_hours": 100, "days": map[string]any{day: 1.5}, "streak_days": map[string]any{}}
 	profile := map[string]any{"user_id": "u1", "display_name": "Mei", "today_key": day, "joined_at": "2026-01-01T00:00:00Z",
-		"total_hours": 100, "session_count": 10, "days_studied": 9, "days": map[string]any{day: 1.5},
-		"by_hour": make([]float64, 24), "subjects": subjects, "recent": recent}
+		"total_hours": 100, "days": map[string]any{day: 1.5}, "subjects": subjects}
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var v any = []any{}
 		if strings.Contains(r.URL.Path, "board_page") { // a server without it
@@ -382,26 +380,16 @@ func TestB41StatsScrollsToTheEndUnderTheUpdateLine(t *testing.T) {
 
 func TestB41ProfileScrollsToTheEndUnderTheUpdateLine(t *testing.T) {
 	for _, size := range [][2]int{{80, 24}, {100, 30}} {
-		m := boardOf(t, size[0], size[1])
-		end := onScreen(keys(m, "G"), size[1])
-		last := ""
-		for i := 0; i < 10; i++ { // the last one a window without messages shows
-			if name := fmt.Sprintf("rec-%02d", i); strings.Contains(end, name) {
-				last = name
-			}
-		}
-		if last == "" {
-			t.Fatalf("%dx%d: no sessions:\n%s", size[0], size[1], end)
-		}
-		at, _ := m.Update(updateLine)
+		at, _ := boardOf(t, size[0], size[1]).Update(updateLine)
 		for i := 0; i < 80; i++ {
 			at = keys(at, "j")
 		}
-		for _, how := range []tea.Model{at, keys(at, "g", "G")} {
-			screen := onScreen(how, size[1])
-			if strings.Contains(screen, "more below") || !strings.Contains(screen, last) {
-				t.Errorf("%dx%d: %s is out of reach:\n%s", size[0], size[1], last, screen)
-			}
+		screen := onScreen(at, size[1])
+		if !strings.Contains(screen, "subj-09") || !strings.Contains(screen, "esc back") {
+			t.Errorf("%dx%d: not at the end:\n%s", size[0], size[1], screen)
+		}
+		if wrong := fits(at.View(), size[0], size[1]); wrong != "" {
+			t.Errorf("%dx%d: %s", size[0], size[1], wrong)
 		}
 	}
 }

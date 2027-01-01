@@ -2,7 +2,6 @@ package stats
 
 import (
 	"fmt"
-	"math"
 	"math/rand"
 	"os"
 	"regexp"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/common"
-	"github.com/MaximusBenjamin/terminal-pomodoro/internal/profile"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -54,31 +52,18 @@ func sampleData() ([]api.SessionWithHabit, []common.Habit) {
 
 func TestBuildMine(t *testing.T) {
 	ss, habits := sampleData()
-	m := buildMine(ss, habits, "Alex", 0, 0, statsNow)
-	p := m.profile
-	if p.TotalHours < 13.58 || p.TotalHours > 13.59 {
-		t.Errorf("total = %v, want 13h 35m", p.TotalHours)
+	m := buildMine(ss, habits, 0, 0, statsNow)
+	if m.total < 13.58 || m.total > 13.59 {
+		t.Errorf("total = %v, want 13h 35m", m.total)
 	}
-	if p.SessionCount != len(ss) || p.DaysStudied != 17 || p.FirstDay != "2026-11-26" {
-		t.Errorf("sessions %d, days %d, first %s", p.SessionCount, p.DaysStudied, p.FirstDay)
+	if got := m.days["2026-12-16"]; len(m.days) != 17 || got < 2.99 || got > 3.01 {
+		t.Errorf("%d days, want 17; today = %v, want 3h (1h + 1.5h + the 1:30 session)", len(m.days), got)
 	}
-	if got := p.Days["2026-12-16"]; got < 2.99 || got > 3.01 {
-		t.Errorf("today = %v, want 3h (1h + 1.5h + the 1:30 session)", got)
+	if m.streak.CurrentStreak != 5 {
+		t.Errorf("streak = %d, want 5 (the side project day does not count)", m.streak.CurrentStreak)
 	}
-	if p.CurrentStreak != 5 {
-		t.Errorf("streak = %d, want 5 (the side project day does not count)", p.CurrentStreak)
-	}
-	if p.BestStreak != 11 {
-		t.Errorf("longest = %d, want 11 (latin, archived, counts)", p.BestStreak)
-	}
-	if len(p.Subjects) != 4 || p.Subjects[0].Name != "maths" || !p.Subjects[1].Archived || p.Subjects[1].Name != "latin" {
-		t.Errorf("subjects = %+v", p.Subjects)
-	}
-	if p.Subjects[0].WeekHours < 3.49 || p.Subjects[0].WeekHours > 3.51 {
-		t.Errorf("maths this week = %v, want 3.5h (Monday to today)", p.Subjects[0].WeekHours)
-	}
-	if len(p.Recent) == 0 || p.Recent[0].Start != "2026-12-17T01:00" || p.Recent[0].Day != "2026-12-16" {
-		t.Errorf("newest session = %+v", p.Recent[0])
+	if m.longest != 11 {
+		t.Errorf("longest = %d, want 11 (latin, archived, counts)", m.longest)
 	}
 }
 
@@ -209,11 +194,9 @@ func TestScrollStaysThroughResizes(t *testing.T) {
 	}
 }
 
-// The new figures give each subject the profile's numbers.
-func TestSubjectNumbersMatchTheProfile(t *testing.T) {
+func TestSubjectNumbers(t *testing.T) {
 	ss, habits := sampleData()
-	m := buildMine(ss, habits, "Alex", 0, 1, statsNow)
-	d := newData(m, ss, habits, statsNow)
+	d := dataOf(ss, habits, 0, statsNow)
 	week := d.bySubject(monday(d.today), d.today.AddDate(0, 0, 1))
 	today := d.bySubject(d.today, d.today.AddDate(0, 0, 1))
 	want := map[string][3]float64{ // week, today, all time
@@ -231,22 +214,6 @@ func TestSubjectNumbersMatchTheProfile(t *testing.T) {
 				t.Errorf("%s: column %d = %v, want %v", s.name, j, got, want[s.name][j])
 			}
 		}
-	}
-	for _, ps := range m.profile.Subjects {
-		for i, s := range d.subjects {
-			if s.name == ps.Name && math.Abs(week[i]-ps.WeekHours) > 0.001 {
-				t.Errorf("%s: week %v differs from the profile's %v", s.name, week[i], ps.WeekHours)
-			}
-		}
-	}
-}
-
-func TestWeekAverageIsPerDayOfTheWeekSoFar(t *testing.T) {
-	ss, habits := sampleData()
-	m := buildMine(ss, habits, "Alex", 0, 1, statsNow)
-	// Mon-Wed: 3.5h maths + 1.5h physics = 5h over 3 days.
-	if got := profile.WeekAverage(m.profile, m.today); got < 1.666 || got > 1.667 {
-		t.Errorf("average = %v, want 1.67h a day", got)
 	}
 }
 

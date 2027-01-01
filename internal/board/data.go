@@ -11,9 +11,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/MaximusBenjamin/terminal-pomodoro/internal/api"
-	"github.com/MaximusBenjamin/terminal-pomodoro/internal/profile"
 )
 
 // Period is what a leaderboard ranks by.
@@ -232,9 +232,21 @@ func indexOf(rows []api.BoardRow, userID string) int {
 	return -1
 }
 
-// FormatHours shows hours like the Stats tab: "45m" under an hour, "2.5h"
-// from an hour on, "0m" for none; whole hours from 100 on.
-func FormatHours(h float64) string { return profile.FormatHours(h) }
+// FormatHours: "45m" under an hour, "2.5h" under 100 hours, "418h" from
+// there, "0m" for none.
+func FormatHours(h float64) string {
+	min := roundH(h)
+	tenths := (min + 3) / 6
+	switch {
+	case min <= 0:
+		return "0m"
+	case min < 60:
+		return fmt.Sprintf("%dm", min)
+	case tenths < 1000:
+		return fmt.Sprintf("%d.%dh", tenths/10, tenths%10)
+	}
+	return fmt.Sprintf("%dh", (min+30)/60)
+}
 
 // formatGap shows the time to the next rank: "12 min", "3h 06m".
 func formatGap(minutes int) string {
@@ -284,4 +296,15 @@ func FormatFor(d time.Duration) string {
 
 // CleanName drops control characters (such as terminal escape sequences)
 // from a name another person chose, and trims it.
-func CleanName(s string) string { return profile.CleanName(s) }
+func CleanName(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+	if s = strings.TrimSpace(s); s == "" {
+		return "Someone"
+	}
+	return s
+}

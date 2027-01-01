@@ -7,14 +7,12 @@ import (
 	"time"
 )
 
-func (d *data) first() time.Time { return d.sessions[0].day }
-
-// week counts the weeks since the first session, that one included.
+// week counts the weeks since the first day with hours, that one included.
 func (d *data) week() int {
-	if len(d.sessions) == 0 {
+	if d.from.IsZero() {
 		return 0
 	}
-	return int(monday(d.today).Sub(monday(d.first())).Hours()/168) + 1
+	return int(monday(d.today).Sub(monday(d.from)).Hours()/168) + 1
 }
 
 func (d *data) ago(day time.Time) int { return int(d.today.Sub(day).Hours() / 24) }
@@ -26,9 +24,15 @@ func (d *data) span(from time.Time, n int) (sum float64) {
 	return sum
 }
 
-// bySubject is the hours of each subject from one day up to another.
+// bySubject is the hours of each subject from one day up to another. Told,
+// that is known of this week only, as a whole.
 func (d *data) bySubject(from, to time.Time) []float64 {
 	hours := make([]float64, len(d.subjects))
+	if d.told && from.Equal(monday(d.today)) {
+		for i, s := range d.subjects {
+			hours[i] = s.week
+		}
+	}
 	for _, s := range d.sessions {
 		if !s.day.Before(from) && s.day.Before(to) {
 			hours[s.subject] += s.hours
@@ -65,16 +69,14 @@ func (d *data) weekBars(from time.Time) (list []int, hours []float64, days [7][]
 	return list, hours, days
 }
 
-// usualWeek is the average of the last four full weeks, of one subject or,
-// for -1, of all.
-func (d *data) usualWeek(subject int) (sum float64) {
+// usualWeeks is the average of the last four full weeks, by subject.
+func (d *data) usualWeeks() []float64 {
 	end := monday(d.today)
-	for i, h := range d.bySubject(end.AddDate(0, 0, -28), end) {
-		if subject < 0 || i == subject {
-			sum += h / 4
-		}
+	hours := d.bySubject(end.AddDate(0, 0, -28), end)
+	for i := range hours {
+		hours[i] /= 4
 	}
-	return sum
+	return hours
 }
 
 func (d *data) todayLine() string {
@@ -90,11 +92,11 @@ func (d *data) todayLine() string {
 		}
 	}
 	if h > best && before >= 14 {
-		return "your best day yet"
+		return d.whose + " best day yet"
 	}
 	var same []float64
 	for i := 1; i <= 8; i++ {
-		if day := d.today.AddDate(0, 0, -7*i); !day.Before(d.first()) {
+		if day := d.today.AddDate(0, 0, -7*i); !day.Before(d.from) {
 			same = append(same, d.days[day.Format(dayKey)])
 		}
 	}
@@ -139,9 +141,9 @@ func (d *data) streakLine() string {
 	switch {
 	case s.CurrentStreak == 0:
 		return ""
-	case studied && s.CurrentStreak >= 7 && s.CurrentStreak == d.longest:
-		return "your longest yet"
-	case studied:
+	case (studied || d.told) && s.CurrentStreak >= 7 && s.CurrentStreak == d.longest:
+		return d.whose + " longest yet"
+	case studied || d.told:
 		return ""
 	case s.LeewayRemaining > 0:
 		return "safe today"
@@ -158,13 +160,19 @@ func (d *data) weekLine() string {
 		return ""
 	}
 	best := 0.0
-	for m := monday(d.first()); m.Before(from); m = m.AddDate(0, 0, 7) {
+	for m := monday(d.from); m.Before(from); m = m.AddDate(0, 0, 7) {
 		best = max(best, d.span(m, 7))
 	}
 	if d.week() > 4 && sum > best {
-		return "your best week yet"
+		return d.whose + " best week yet"
 	}
 	last := from.AddDate(0, 0, -7)
+	if d.told {
+		if before := d.span(last, 7); before > 0 {
+			return "last week " + hm(before)
+		}
+		return ""
+	}
 	sameDay := d.today.AddDate(0, 0, -7)
 	byNow := 0.0
 	for _, s := range d.sessions {
@@ -197,7 +205,7 @@ func (d *data) yearSpan() (first, last time.Time) {
 func (d *data) records() []fig {
 	var day, week time.Time
 	var dayHours, weekHours float64
-	for t := monday(d.first()); !t.After(d.today); t = t.AddDate(0, 0, 1) {
+	for t := monday(d.from); !t.After(d.today); t = t.AddDate(0, 0, 1) {
 		if h := d.days[t.Format(dayKey)]; h > 0 && seconds(h) >= seconds(dayHours) {
 			day, dayHours = t, h
 		}
@@ -239,7 +247,7 @@ func (d *data) records() []fig {
 
 	run := ""
 	switch from, to := d.runFrom, d.runTo; {
-	case d.longest == 0:
+	case d.longest == 0 || d.told:
 	case to.IsZero() && from.Format(dayKey) == d.today.Format(dayKey):
 		run = "now"
 	case to.IsZero():

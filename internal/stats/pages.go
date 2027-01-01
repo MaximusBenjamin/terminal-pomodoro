@@ -180,8 +180,12 @@ func (p page) message(b box, lines ...string) {
 
 func (p page) todayPage(b box) {
 	d := p.d
-	if len(d.sessions) == 0 {
-		p.message(b, "No sessions yet.", "Start one on the Timer tab, or add one you already did on the Log tab.")
+	if d.from.IsZero() {
+		lines := []string{"No sessions yet."}
+		if !d.told {
+			lines = append(lines, "Start one on the Timer tab, or add one you already did on the Log tab.")
+		}
+		p.message(b, lines...)
 		return
 	}
 	today := d.days[d.today.Format(dayKey)]
@@ -345,7 +349,7 @@ func (p page) figurePanels(top box, figs []fig, wide [3]int) {
 // columns, newest weeks first to stay.
 func (d *data) recentWeeks(w int) (first time.Time, weeks int) {
 	first, last := d.yearSpan()
-	if f := d.first(); f.After(first) {
+	if f := d.from; f.After(first) {
 		first = time.Date(f.Year(), f.Month(), 1, 0, 0, 0, 0, time.UTC)
 	}
 	if oldest := monday(last).AddDate(0, 0, -7*((w-3)/2-1)); oldest.After(first) {
@@ -359,7 +363,7 @@ func (d *data) recentWeeks(w int) (first time.Time, weeks int) {
 func (p page) recentHeat(b box) {
 	first, weeks := p.d.recentWeeks(b.w)
 	b.x += max(0, (b.w-3-2*weeks)/2)
-	p.heat(b, first, p.d.today, p.d.first(), p.d.today, p.d.days)
+	p.heat(b, first, p.d.today, p.d.from, p.d.today, p.d.days)
 }
 
 // heatPanel draws the recent heatmap at the top of b, with what it shows and
@@ -375,8 +379,8 @@ func (p page) heatPanel(b box, titled bool) int {
 		start, _ := p.d.yearSpan()
 		name := fmt.Sprintf("Past %d weeks", weeks)
 		switch {
-		case p.d.first().After(start) && !first.After(p.d.first()):
-			name = "Since " + p.d.first().Format("2 Jan")
+		case p.d.from.After(start) && !first.After(p.d.from):
+			name = "Since " + p.d.from.Format("2 Jan")
 		case !first.After(start):
 			name = "Past 12 months"
 		}
@@ -461,13 +465,21 @@ func (p page) weekPanel(b box) {
 	items := make([]named, len(list))
 	for i, s := range list {
 		items[i] = named{d.subjects[s].name, p.colours[s], hm(sums[s])}
+		if d.told {
+			items[i].col = p.faint // the bars do not show the subjects
+		}
 	}
 	listed := p.legendRow(box{b.x, b.y + 1, b.w, 1}, items, 8)
 	cols := make([]rgb, 0, listed+1)
 	for _, i := range items[:listed] {
 		cols = append(cols, i.col)
 	}
-	if listed < len(list) {
+	if d.told {
+		cols = []rgb{p.accent}
+		for i := range days {
+			days[i] = []float64{d.days[from.AddDate(0, 0, i).Format(dayKey)]}
+		}
+	} else if listed < len(list) {
 		cols = append(cols, p.faint)
 		for i := range days {
 			rest := 0.0
@@ -570,7 +582,15 @@ func (p page) legendRow(b box, items []named, least int) int {
 
 // curveSeries is the weekly hours of the subjects studied since first: the
 // five with the most when there are more than six, and the rest as "Other".
+// Told, it is all hours as one, without a name.
 func (p page) curveSeries(first time.Time, weeks int) (series [][]float64, legend []named) {
+	if p.d.told {
+		all := make([]float64, weeks)
+		for w := range all {
+			all[w] = p.d.span(first.AddDate(0, 0, 7*w), 7)
+		}
+		return [][]float64{all}, []named{{col: p.accent}}
+	}
 	list, _ := p.d.bySize(first, first.AddDate(0, 0, 7*weeks))
 	p.colours = p.apart(p.colours, list)
 	shown := len(list)
@@ -674,6 +694,9 @@ func (p page) spaced(w int, figs []fig) (at [3]int, fits bool) {
 // do not fit.
 func (p page) recordLine(x, y, w int, figs []fig) {
 	date := func(f fig) string {
+		if f.line == "" {
+			return ""
+		}
 		first, _, _ := strings.Cut(f.line, "\n")
 		return ", " + first
 	}
@@ -696,14 +719,16 @@ func (p page) curvePanel(in box) {
 	d := p.d
 	p.text(in.x, in.y, "Hours a week", p.ink, true)
 	if d.week() >= 5 {
-		p.right(in.x+in.w, in.y, fmt.Sprintf("usual week %.0fh", d.usualWeek(-1)), p.muted, false)
+		p.right(in.x+in.w, in.y, fmt.Sprintf("usual week %.0fh", d.span(monday(d.today).AddDate(0, 0, -28), 28)/4), p.muted, false)
 	}
 	weeks := min(53, d.week())
 	first := monday(d.today).AddDate(0, 0, -7*(weeks-1))
 	series, legend := p.curveSeries(first, weeks)
 	// This chart is large, so its labels are as bright as text.
 	p.muted, p.faint = p.ink, p.ink
-	p.legendRow(box{in.x, in.y + 1, in.w, 1}, legend, 4)
+	if !d.told {
+		p.legendRow(box{in.x, in.y + 1, in.w, 1}, legend, 4)
+	}
 	cols := make([]rgb, len(legend))
 	for i, l := range legend {
 		cols[i] = l.col
@@ -741,7 +766,11 @@ func (p page) curvePanel(in box) {
 
 func (p page) subjectsPage(b box) {
 	d := p.d
-	if len(d.sessions) == 0 {
+	if d.told && len(d.subjects) == 0 {
+		p.message(b, "No subjects yet.")
+		return
+	}
+	if d.from.IsZero() {
 		p.message(b, "Your subjects appear here after the first session.")
 		return
 	}
@@ -760,8 +789,9 @@ func (p page) subjectsPage(b box) {
 		week := d.bySubject(monday(d.today), d.today.AddDate(0, 0, 1))
 		cols = append(cols, column{"this week", func(i int) string { return none(week[i], hm) }})
 	}
-	if d.week() >= 5 {
-		cols = append(cols, column{"usual week", func(i int) string { return none(d.usualWeek(i), hm) }})
+	if d.week() >= 5 && !d.told {
+		usual := d.usualWeeks()
+		cols = append(cols, column{"usual week", func(i int) string { return none(usual[i], hm) }})
 	}
 	cols = append(cols, column{"all time", func(i int) string { return none(d.subjects[i].all, total) }})
 	ago := func(i int) string {

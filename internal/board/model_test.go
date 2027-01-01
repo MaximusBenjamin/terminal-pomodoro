@@ -124,6 +124,7 @@ func everyone() *fakeClient {
 		members: []api.BoardMember{alex, mei},
 		profiles: map[string]api.UserProfile{
 			"id-Mei": {UserID: "id-Mei", DisplayName: "Mei", TodayKey: "2026-12-16", TotalHours: 40,
+				Days:          map[string]float64{"2026-12-08": 37, "2026-12-15": 3},
 				CurrentStreak: 4, Subjects: []api.ProfileSubject{{Name: "algorithms", Hours: 30, MonthHours: 9}}},
 			"id-Alex": {UserID: "id-Alex", DisplayName: "Alex", IsMe: true, TodayKey: "2026-12-16", TotalHours: 300},
 		},
@@ -190,8 +191,8 @@ func TestSelectionStartsOnYouAndOpensProfiles(t *testing.T) {
 	if !m.ProfileOpen() {
 		t.Fatal("enter did not open the profile")
 	}
-	v = m.View()
-	for _, s := range []string{"Mei", "Lv 4", "algorithms", "This week", "Activity", "esc back"} {
+	v = ansi.Strip(m.View())
+	for _, s := range []string{"Mei", "Today", "All time", "Subjects", "This week", "j/k move", "esc back", "[ ] person", "p you"} {
 		if !strings.Contains(v, s) {
 			t.Errorf("profile lacks %q:\n%s", s, v)
 		}
@@ -200,10 +201,10 @@ func TestSelectionStartsOnYouAndOpensProfiles(t *testing.T) {
 		t.Errorf("profile mentions a goal:\n%s", v)
 	}
 	// Next person, then p for yourself, then esc back to the board.
-	m, cmd = m.Update(key("right"))
+	m, cmd = m.Update(key("]"))
 	m = run(m, cmd)
 	if m.selected != "id-Alex" || !strings.Contains(m.View(), "Alex (you)") {
-		t.Errorf("right: selected %q, want Alex:\n%s", m.selected, m.View())
+		t.Errorf("]: selected %q, want Alex:\n%s", m.selected, m.View())
 	}
 	m, _ = m.Update(key("esc"))
 	if m.ProfileOpen() || !strings.Contains(m.View(), "enter profile") {
@@ -438,5 +439,48 @@ func TestB16TablesFitTheirRoom(t *testing.T) {
 			t.Fatalf("case %d: %d people, %d lines: rank %d (yours) or %d (selected) is not in view:\n%s",
 				i, n, maxLines, mine, sel.Rank, strings.Join(lines, "\n"))
 		}
+	}
+}
+
+func opened(t *testing.T, f *fakeClient) Model {
+	t.Helper()
+	m := loaded(f)
+	m, _ = m.Update(key("up"))
+	m, cmd := m.Update(key("enter"))
+	m = run(m, cmd)
+	if m.selected != "id-Mei" || !m.ProfileOpen() {
+		t.Fatalf("Mei is not open:\n%s", m.View())
+	}
+	return m
+}
+
+func TestAProfileHasTheKeysOfStats(t *testing.T) {
+	m := opened(t, everyone())
+	for _, step := range [][2]string{{"left", "Week of 7 Dec"}, {"0", "This week"}, {"2", "all time"}, {"1", "All time"}} {
+		m, _ = m.Update(key(step[0]))
+		if v := ansi.Strip(m.View()); m.selected != "id-Mei" || !strings.Contains(v, step[1]) {
+			t.Errorf("after %s (%s) no %q:\n%s", step[0], m.selected, step[1], v)
+		}
+	}
+	m, cmd := m.Update(key("p"))
+	m = run(m, cmd)
+	if v := ansi.Strip(m.View()); !strings.Contains(v, "Alex (you)") || strings.Contains(v, "p you") || !strings.Contains(v, "[ ] person") {
+		t.Errorf("your own profile:\n%s", v)
+	}
+}
+
+// Somebody who chose not to be seen is not shown from memory either.
+func TestAPersonWhoLeavesIsNoLongerShown(t *testing.T) {
+	f := everyone()
+	m := opened(t, f)
+	delete(f.profiles, "id-Mei")
+	m, cmd := m.Update(key("r"))
+	m = run(m, cmd)
+	if v := ansi.Strip(m.View()); !strings.Contains(v, "no longer on the board") || strings.Contains(v, "All time") {
+		t.Errorf("after they left:\n%s", v)
+	}
+	m, _ = m.Update(key("esc"))
+	if v := ansi.Strip(m.View()); m.ProfileOpen() || strings.Contains(v, "Lv 4") {
+		t.Errorf("back on the board:\n%s", v)
 	}
 }

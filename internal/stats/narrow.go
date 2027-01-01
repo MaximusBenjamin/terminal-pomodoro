@@ -16,7 +16,7 @@ type row struct{ name, value string }
 // subjects, and why the last load failed.
 func (d *data) rows(note string) []row {
 	out := []row{{name: "No sessions yet."}}
-	if len(d.sessions) > 0 {
+	if !d.from.IsZero() {
 		from := monday(d.today)
 		out = []row{{"Today", hm(d.days[d.today.Format(dayKey)])}, {"All time", total(d.total)},
 			{"Streak", fmt.Sprintf("%dd", d.streak.CurrentStreak)}, {"This week", hm(d.span(from, 7))}}
@@ -35,7 +35,7 @@ func (d *data) rows(note string) []row {
 // fits.
 func (p page) plain(rows []row, scroll int) {
 	const numbers, heat = 3, 10
-	if len(p.d.sessions) == 0 || p.w < 20 || p.h < len(rows)+heat {
+	if p.d.from.IsZero() || p.w < 20 || p.h < len(rows)+heat {
 		p.list(rows, 0, scroll)
 		return
 	}
