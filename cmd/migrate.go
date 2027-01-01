@@ -88,7 +88,7 @@ var migrateCmd = &cobra.Command{
 		}
 
 		// --- Migrate sessions ---
-		localSessions, err := s.RecentSessions(10000) // get all
+		localSessions, err := s.RecentSessions(-1) // SQLite: no limit
 		if err != nil {
 			return fmt.Errorf("reading local sessions: %w", err)
 		}

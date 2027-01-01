@@ -1,10 +1,13 @@
 package cmd
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"math/rand"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -124,5 +127,33 @@ func TestMigrateStoresEverySessionOnce(t *testing.T) {
 		if len(s.sessions) != len(want) {
 			t.Fatalf("round %d: %d sessions after a changed length, want %d", round, len(s.sessions), len(want))
 		}
+	}
+}
+
+func TestMigrateUploadsMoreThan10000Sessions(t *testing.T) {
+	never := func() bool { return false }
+	s := &migrateServer{refuse: never, lose: never}
+	quitting(t, s.ServeHTTP)
+	old, err := store.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.Close()
+	db, err := sql.Open("sqlite", filepath.Join(os.Getenv("HOME"), ".pomo", "pomo.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10001)
+		INSERT INTO sessions (habit_id, start_time, end_time, planned_minutes, actual_seconds, completed)
+		SELECT 1, datetime('2022-01-01', i || ' hours'), datetime('2022-01-01', i || ' hours'), 25, 1500, 1 FROM n`)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateCmd.RunE(migrateCmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.sessions) != 10001 {
+		t.Fatalf("%d sessions in the account, want 10001", len(s.sessions))
 	}
 }
