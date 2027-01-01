@@ -153,7 +153,7 @@ Past days are read-only.
 | `←` / `→` | Previous / next week (Today) |
 | `0` | Back to this week |
 
-Where there is room the large numbers use slanted characters. Apple Terminal, the Linux console and the old Windows console keep half blocks; `TPOM_DIGITS=smooth` or `blocks` picks one yourself.
+Where there is room the large numbers use slanted characters. Terminals not known to draw them, and tmux, screen and Zellij, get half blocks; `TPOM_DIGITS=smooth` or `blocks` picks one yourself.
 
 ### Board
 

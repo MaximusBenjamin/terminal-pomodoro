@@ -93,22 +93,59 @@ func TestNumberWidthIsWhatIsDrawn(t *testing.T) {
 }
 
 func TestTheDigitsSuitTheTerminal(t *testing.T) {
+	const x = "xterm-256color"
+	wez := func(v string) map[string]string {
+		return map[string]string{"TERM_PROGRAM": "WezTerm", "TERM_PROGRAM_VERSION": v, "TERM": x}
+	}
+	program := func(name, v string) map[string]string {
+		return map[string]string{"TERM_PROGRAM": name, "TERM_PROGRAM_VERSION": v, "TERM": x}
+	}
 	for _, c := range []struct {
-		goos   string
 		env    map[string]string
 		blocks bool
 	}{
-		{"darwin", map[string]string{"TERM_PROGRAM": "rex"}, false},
-		{"darwin", map[string]string{"TERM_PROGRAM": "Apple_Terminal"}, true},
-		{"linux", map[string]string{"TERM": "linux"}, true},
-		{"linux", map[string]string{"TERM": "xterm-256color"}, false},
-		{"windows", nil, true},
-		{"windows", map[string]string{"WT_SESSION": "1"}, false},
-		{"darwin", map[string]string{"TERM_PROGRAM": "Apple_Terminal", "TPOM_DIGITS": "smooth"}, false},
-		{"linux", map[string]string{"TPOM_DIGITS": "blocks"}, true},
+		// WezTerm's last stable release, under WSL: it draws five of them.
+		{wez("20240203-110809-5046fc22"), true},
+		{wez("20240505-132657-a3879311"), true},
+		{wez("20261121-000000-ee6f3044"), false},
+		{wez(""), true},
+		{wez("0-unstable-2026-11-21"), true},
+		{program("ghostty", "1.0.0"), false},
+		{program("ghostty", ""), true},
+		{program("rex", "1.0.1"), false},
+		{program("rex", ""), true},
+		{program("iTerm.app", "3.6.11"), true},
+		{program("iTerm.app", "3.7.0beta1"), false},
+		{program("Apple_Terminal", "455"), true},
+		{program("vscode", "1.107.0"), true},
+		{program("tmux", "3.5a"), true},
+		// Windows, and WSL inside Windows Terminal.
+		{map[string]string{"WT_SESSION": "1"}, false},
+		{map[string]string{"WT_SESSION": "1", "TERM": x}, false},
+		{nil, true},
+		// A WT_SESSION left over in another terminal does not count.
+		{map[string]string{"TERM_PROGRAM": "WezTerm", "TERM_PROGRAM_VERSION": "20240203-110809-5046fc22", "WT_SESSION": "1"}, true},
+		{map[string]string{"WT_SESSION": "1", "TERM": "alacritty"}, true},
+		{map[string]string{"TERM": "xterm-kitty", "KITTY_PUBLIC_KEY": "1:key"}, false},
+		{map[string]string{"TERM": "xterm-kitty"}, true},
+		{map[string]string{"TERM": x, "KONSOLE_VERSION": "220400"}, false},
+		{map[string]string{"TERM": x, "KONSOLE_VERSION": "211203"}, true},
+		{map[string]string{"TERM": x, "KONSOLE_VERSION": "211203", "VTE_VERSION": "7600"}, true},
+		{map[string]string{"TERM": x, "VTE_VERSION": "6000"}, false},
+		{map[string]string{"TERM": x, "VTE_VERSION": "5802"}, true},
+		{map[string]string{"TERM": "alacritty", "VTE_VERSION": "7600"}, true},
+		{map[string]string{"TERM": "foot"}, true},
+		{map[string]string{"TERM": "linux"}, true},
+		// ssh does not pass the terminal's name on.
+		{map[string]string{"TERM": x}, true},
+		{map[string]string{"TERM_PROGRAM": "rex", "TERM_PROGRAM_VERSION": "1.0.1", "TMUX": "/tmp/tmux,1,0"}, true},
+		{map[string]string{"TERM_PROGRAM": "ghostty", "TERM_PROGRAM_VERSION": "1.4.0", "STY": "1.pts-0"}, true},
+		{map[string]string{"WT_SESSION": "1", "ZELLIJ": "0"}, true},
+		{map[string]string{"TERM": x, "TPOM_DIGITS": "smooth"}, false},
+		{map[string]string{"WT_SESSION": "1", "TPOM_DIGITS": "blocks"}, true},
 	} {
-		if got := slantless(func(k string) string { return c.env[k] }, c.goos); got != c.blocks {
-			t.Errorf("%s %v: blocks %v", c.goos, c.env, got)
+		if got := slantless(func(k string) string { return c.env[k] }); got != c.blocks {
+			t.Errorf("%v: blocks %v", c.env, got)
 		}
 	}
 }

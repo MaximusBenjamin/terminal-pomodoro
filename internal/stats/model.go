@@ -3,7 +3,6 @@ package stats
 import (
 	"cmp"
 	"os"
-	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -234,7 +233,7 @@ func (m Model) View() string {
 	}
 	colors := lipgloss.ColorProfile()
 	bg, fg := screenColours()
-	st := style{flat: colors >= termenv.ANSI, mono: colors == termenv.Ascii, fullEdges: os.Getenv("TERM_PROGRAM") == "Apple_Terminal", blocks: slantless(os.Getenv, runtime.GOOS)}
+	st := style{flat: colors >= termenv.ANSI, mono: colors == termenv.Ascii, fullEdges: os.Getenv("TERM_PROGRAM") == "Apple_Terminal", blocks: slantless(os.Getenv)}
 	return render(m.data, newPalette(bg, fg, colors), st, m.at(), m.back, m.scroll, m.width, m.height, m.loadErr).render(colors)
 }
 
