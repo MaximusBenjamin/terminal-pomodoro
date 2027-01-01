@@ -195,30 +195,46 @@ func (p page) todayPage(b box) {
 		}
 		in := p.panel(outer)
 		// A line under the tab can leave no row for the sentences.
-		rows := p.numberRows() + 2
-		if in.h < rows+8 {
-			rows--
+		rows := 5
+		if in.h < 13 {
+			rows = 4
 			for i := range figs {
 				figs[i].line = ""
 			}
 		}
-		p.figureRow(box{in.x, in.y, in.w, rows}, figs)
-		y := in.y + rows + min(1, max(0, in.h-rows-9))
+		q, at := p.setRow(drawn, in.w, figs)
+		q.figureRow(box{in.x, in.y, in.w, rows}, figs, at)
+		y := in.y + rows + min(1, max(0, in.h-14))
 		p.recentHeat(box{in.x, y, in.w, 0})
 		if y+9 <= in.y+in.h {
 			p.weekLineAt(in.x, in.y+in.h-1, in.w)
 		}
 		return
 	}
-	h := numbersH
+	// The largest numbers take a row more, and leave the week one to show in.
+	from := drawn
+	if b.h >= 4+numbersH+heatPanelH {
+		from = smooth
+	}
+	var q page
+	var at [3]int
+	if b.w < 106 {
+		q, at = p.setRow(from, b.w-4, figs)
+	} else {
+		q, at = p.setPanels(from, b.w, figs)
+	}
+	h := numbersH + q.numberRows() - 3
+	if q.numbers > drawn {
+		h = numbersH
+	}
 	if b.h >= 30 {
 		h += 2
 	}
 	top, rest := b.rows(h)
 	if b.w < 106 {
-		p.figureRow(p.panel(top), figs)
+		q.figureRow(q.panel(top), figs, at)
 	} else {
-		p.figurePanels(top, figs)
+		q.figurePanels(top, figs, at)
 	}
 	_, rest = rest.rows(p.heatPanel(rest, b.h >= 30))
 	p.weekSection(rest)
@@ -229,37 +245,78 @@ const numbersH, heatPanelH, heatFits = 7, 10, 13
 
 type fig struct{ name, number, line string }
 
-// figureRow is the three large numbers side by side in one panel.
-func (p page) figureRow(in box, figs []fig) {
+// width is how many columns f takes.
+func (p page) width(f fig) int {
+	return max(len(f.name), len(f.line), p.numberWidth(f.number))
+}
+
+// setRow is the page with the numbers that fit side by side in w columns, and
+// the column each starts at. The smooth ones are spaced by their widths, the
+// others stand at fixed places.
+func (p page) setRow(from numberSet, w int, figs []fig) (page, [3]int) {
 	var at [3]int
-	p = p.fitting(func(p page) bool {
+	p = p.fitting(from, func(p page) bool {
+		if p.numbers == smooth {
+			// Between two numbers is room for four columns, between two of
+			// the lines under them for two.
+			apart := func(f fig) int { return max(p.numberWidth(f.number)+4, len(f.line)+2) }
+			first, last := apart(figs[0]), p.width(figs[2])
+			slack := w - first - apart(figs[1]) - last
+			at = [3]int{0, first + slack/2, w - last}
+			return slack >= 0
+		}
 		width := func(i int) int { return p.numberWidth(figs[i].number) }
 		at[2] = min(57, 70-max(width(2), len(figs[2].line)))
 		at[1] = min(30, at[2]-max(width(1)+3, len(figs[1].line)+2))
-		return at[1] >= max(width(0)+4, len(figs[0].line)+1)
+		fits := at[1] >= max(width(0)+4, len(figs[0].line)+1)
+		for i := range at {
+			at[i] = at[i] * w / 70
+		}
+		return fits
 	})
+	return p, at
+}
+
+// figureRow is the three large numbers side by side in one panel.
+func (p page) figureRow(in box, figs []fig, at [3]int) {
 	for i, f := range figs {
 		if f.name != "" {
-			p.figure(box{in.x + at[i]*in.w/70, in.y, 0, in.h}, f.name, f.number, f.line)
+			p.figure(box{in.x + at[i], in.y, 0, in.h}, f.name, f.number, f.line)
 		}
 	}
 }
 
-// figurePanels is the three large numbers in a panel each.
-func (p page) figurePanels(top box, figs []fig) {
-	n := (top.w - 4) / 3
-	p = p.fitting(func(p page) bool {
+// setPanels is the page with the numbers that fit a panel each in w columns,
+// and the widths of the panels: thirds, unless only the smooth numbers' own
+// widths make room for them.
+func (p page) setPanels(from numberSet, w int, figs []fig) (page, [3]int) {
+	var wide [3]int
+	p = p.fitting(from, func(p page) bool {
+		third := (w - 4) / 3
+		wide = [3]int{third, third, w - 4 - 2*third}
+		even, spare := true, w-4
 		for _, f := range figs {
-			if p.numberWidth(f.number) > n-4 {
-				return false
-			}
+			even = even && p.numberWidth(f.number) <= third-4
+			spare -= p.width(f) + 4
 		}
-		return true
+		if even || p.numbers != smooth {
+			return even
+		}
+		for i, f := range figs {
+			wide[i] = p.width(f) + 4 + spare/3
+		}
+		wide[2] = w - 4 - wide[0] - wide[1]
+		return spare >= 0
 	})
+	return p, wide
+}
+
+// figurePanels is the three large numbers in a panel each.
+func (p page) figurePanels(top box, figs []fig, wide [3]int) {
 	for i, f := range figs {
 		one := top
 		if i < 2 {
-			one, top = top.cols(n)
+			one, top = top.cols(wide[i])
 		}
 		if f.name != "" {
 			p.figure(p.panel(one), f.name, f.number, f.line)
@@ -720,7 +777,11 @@ func (p page) yearPage(b box) {
 		rest.h = min(rest.h, 9)
 		var need []int
 		spare := 0
-		p := p.fitting(func(p page) bool {
+		from := drawn
+		if rest.h >= 8 {
+			from = smooth
+		}
+		p := p.fitting(from, func(p page) bool {
 			need, spare = nil, b.w-6
 			for _, r := range recs {
 				need = append(need, max(len(r.name), len(r.when), p.numberWidth(r.number))+4)

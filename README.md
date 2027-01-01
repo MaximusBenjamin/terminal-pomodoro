@@ -153,7 +153,7 @@ Past days are read-only.
 | `←` / `→` | Previous / next week (Today) or year (Year) |
 | `0` | Back to this week or year |
 
-The large numbers use sextant characters. Apple Terminal, the Linux console and the old Windows console keep half blocks; `TPOM_DIGITS=small` or `blocks` picks one yourself.
+Where there is room the large numbers use slanted characters. Apple Terminal, the Linux console and the old Windows console keep half blocks; `TPOM_DIGITS=smooth` or `blocks` picks one yourself.
 
 ### Board
 
