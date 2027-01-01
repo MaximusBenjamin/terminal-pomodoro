@@ -1,8 +1,12 @@
 # tpom - Terminal Pomodoro
 
-A minimalist pomodoro timer for the terminal, built with Go. Lazygit-style TUI with habit tracking, heatmaps, and statistics. Cloud sync via Supabase.
+A minimalist pomodoro timer for the terminal, built with Go. Lazygit-style TUI with habit tracking, heatmaps, and statistics. Cloud sync via Supabase. Hours studied can be compared on the [public leaderboard](https://tpom.maxbakker.com/board).
 
 ![Go](https://img.shields.io/badge/Go-1.26-blue) ![License](https://img.shields.io/badge/License-MIT-green)
+
+<p align="center">
+  <img src="assets/demo.gif" alt="Timer, Stats and the leaderboard" width="800">
+</p>
 
 <p align="center">
   <img src="assets/timer.png" alt="Timer" width="700">
@@ -57,6 +61,12 @@ Once a day tpom checks GitHub in the background for a newer release and, if ther
 
 ```bash
 go install github.com/MaximusBenjamin/terminal-pomodoro@latest
+```
+
+This installs `terminal-pomodoro`. On macOS and Linux, link it as `tpom`:
+
+```bash
+ln -sf "$(go env GOPATH)/bin/terminal-pomodoro" "$(go env GOPATH)/bin/tpom"
 ```
 
 ### Clone and build
