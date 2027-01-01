@@ -415,8 +415,9 @@ func runWelcome(fromOffline bool, greeting string) (welcome.Model, error) {
 // welcomeDeps connects the welcome screen to the account and the offline file.
 func welcomeDeps() welcome.Deps {
 	return welcome.Deps{
-		Login:    api.Login,
-		Register: api.Register,
+		NeverHadAccount: !api.HadAccount(),
+		Login:           api.Login,
+		Register:        api.Register,
 		SignedIn: func(tok api.AuthToken) (welcome.Client, string, error) {
 			if err := api.SaveAuth(tok); err != nil {
 				return nil, "", fmt.Errorf("saving the sign-in: %w", err)

@@ -90,6 +90,22 @@ func IsLoggedIn() bool {
 	return err == nil && token.AccessToken != ""
 }
 
+// HadAccount reports whether somebody has signed in on this computer. Every
+// sign-in and sign-out leaves auth.lock behind, which is never deleted;
+// auth.json covers a sign-in from before there were lock files.
+func HadAccount() bool {
+	path, err := authFilePath()
+	if err != nil {
+		return true
+	}
+	for _, p := range []string{path, lockPath(path, ".lock")} {
+		if _, err := os.Stat(p); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // Logout removes the stored auth token.
 func Logout() error {
 	path, lock, err := lockAuth()

@@ -648,3 +648,33 @@ func randomRun(t *testing.T, rng *rand.Rand) {
 		}
 	}
 }
+
+func TestHadAccount(t *testing.T) {
+	testhome.New(t)
+	if _, err := NewOfflineClient(); err != nil {
+		t.Fatal(err)
+	}
+	if HadAccount() {
+		t.Error("offline use is no account")
+	}
+	if err := SaveAuth(AuthToken{AccessToken: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Logout(); err != nil {
+		t.Fatal(err)
+	}
+	if !HadAccount() {
+		t.Error("signed out again")
+	}
+
+	dir, err := DataDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, "auth.lock"), filepath.Join(dir, "auth.json")); err != nil {
+		t.Fatal(err)
+	}
+	if !HadAccount() {
+		t.Error("signed in before there were lock files")
+	}
+}

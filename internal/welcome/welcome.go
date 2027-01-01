@@ -29,8 +29,9 @@ type Client interface {
 
 // Deps are the outside world: the sign-in calls and how to get a client.
 type Deps struct {
-	Login    func(email, password string) (api.AuthToken, error)
-	Register func(email, password string) (api.AuthToken, error)
+	NeverHadAccount bool
+	Login           func(email, password string) (api.AuthToken, error)
+	Register        func(email, password string) (api.AuthToken, error)
 	// SignedIn saves the sign-in and returns the account's client. When this
 	// computer has offline data it is moved to the account; notice says so.
 	SignedIn func(api.AuthToken) (c Client, notice string, err error)
@@ -132,8 +133,8 @@ type Model struct {
 // person asked to sign in; the third option then goes back to the app.
 func New(d Deps, fromOffline bool) Model {
 	m := Model{deps: d, fromOffline: fromOffline, width: 80, height: 24, adding: &sync.Mutex{}, now: time.Now}
-	if fromOffline {
-		m.cursor = signIn
+	if d.NeverHadAccount {
+		m.cursor = register
 	}
 	return m
 }

@@ -280,6 +280,22 @@ func TestDefaultsAreKeptWithEnterAndReplacedByTyping(t *testing.T) {
 	}
 }
 
+func TestEnterCreatesAnAccountOnlyWhereThereNeverWasOne(t *testing.T) {
+	for _, never := range []bool{true, false} {
+		want := signIn
+		if never {
+			want = register
+		}
+		for _, fromOffline := range []bool{false, true} {
+			d := newWorld().deps()
+			d.NeverHadAccount = never
+			if m := keys(New(d, fromOffline), "enter"); m.screen != credsScreen || m.mode != want {
+				t.Errorf("never %v, from offline %v:\n%s", never, fromOffline, m.View())
+			}
+		}
+	}
+}
+
 func TestFromOfflineCanGoBack(t *testing.T) {
 	w := newWorld()
 	m := New(w.deps(), true)
