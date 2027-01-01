@@ -225,15 +225,16 @@ func (d *data) records() []fig {
 	}
 	bestWeek := "this week"
 	if !week.Equal(monday(d.today)) {
-		now := d.span(monday(d.today), 7)
-		done, togo := hm(now), hm(weekHours-now)
-		if now >= 1 {
-			done = whole(math.Floor(now + 1e-6))
+		// What is left comes from the numbers as shown, so that they add up,
+		// and is never nothing.
+		unit, show := 1.0/60, hm
+		best, now := math.Round(weekHours*60), math.Round(d.span(monday(d.today), 7)*60)
+		if weekHours >= 10 {
+			unit, show = 1, whole
+			best, now = math.Floor(weekHours+1e-6), math.Floor(d.span(monday(d.today), 7)+1e-6)
 		}
-		if weekHours-now >= 1 {
-			togo = whole(math.Ceil(weekHours - now - 1e-6))
-		}
-		bestWeek = "week of " + date(week) + "\nthis week " + done + ", " + togo + " to go"
+		now = min(now, best-1)
+		bestWeek = "week of " + date(week) + "\nthis week " + show(now*unit) + ", " + show((best-now)*unit) + " to go"
 	}
 
 	run := ""
