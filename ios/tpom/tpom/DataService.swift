@@ -36,11 +36,15 @@ class DataService {
 
     func fetchSessions() async {
         do {
-            sessions = try await supabase.from("sessions")
-                .select()
-                .order("start_time", ascending: false)
-                .execute()
-                .value
+            sessions = try await everySession { after in
+                try await supabase.from("sessions")
+                    .select()
+                    .gt("id", value: after)
+                    .order("id")
+                    .limit(1000)
+                    .execute()
+                    .value
+            }
         } catch {
             self.error = friendlyError(error)
         }

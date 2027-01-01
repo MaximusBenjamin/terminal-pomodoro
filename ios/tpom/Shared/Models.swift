@@ -42,6 +42,17 @@ struct Session: Codable, Identifiable {
     }
 }
 
+/// Every session, newest first. The server cuts a reply at 1,000 rows, so `read`
+/// gives the first 1,000 by id after the given one.
+func everySession(_ read: (_ after: Int) async throws -> [Session]) async rethrows -> [Session] {
+    var all: [Session] = []
+    while true {
+        let page = try await read(all.last?.id ?? 0)
+        all += page
+        if page.count < 1000 { return all.sorted { $0.startTime > $1.startTime } }
+    }
+}
+
 // For inserts (no id, no user_id -- Supabase sets these via defaults and RLS)
 struct NewHabit: Codable {
     let name: String

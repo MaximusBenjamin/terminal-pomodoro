@@ -21,7 +21,11 @@ enum WidgetAPIClient {
 
     private static func fetchWithToken(_ accessToken: String) async -> WidgetSnapshot? {
         async let habitsResult = fetchJSON([Habit].self, path: "/rest/v1/habits?archived=eq.false&order=name", token: accessToken)
-        async let sessionsResult = fetchJSON([Session].self, path: "/rest/v1/sessions?order=start_time.desc", token: accessToken)
+        async let sessionsResult = try? everySession { after in
+            guard let page = await fetchJSON([Session].self, path: "/rest/v1/sessions?id=gt.\(after)&order=id&limit=1000", token: accessToken)
+            else { throw URLError(.badServerResponse) }
+            return page
+        }
 
         guard let habits = await habitsResult, let sessions = await sessionsResult else { return nil }
 
