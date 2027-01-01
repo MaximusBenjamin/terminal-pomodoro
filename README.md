@@ -9,10 +9,6 @@ A minimalist pomodoro timer for the terminal, built with Go. Lazygit-style TUI w
 </p>
 
 <p align="center">
-  <img src="assets/timer.png" alt="Timer" width="700">
-</p>
-
-<p align="center">
   <img src="assets/stats.png" alt="Stats" width="700">
 </p>
 
