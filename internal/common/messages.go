@@ -43,6 +43,7 @@ type PendingMsg struct {
 	Refused  []Refused // refused by the server just now
 	SetAside []string  // damaged files set aside since the last report
 	Saved    bool      // the answer to a session just saved on the timer
+	Session  string    // then its subject and time, for the timer to say
 	Overlaps []Overlap // sessions cut, and not yet seen to be
 	Reason   string    // why the last try failed; "" for no connection
 }

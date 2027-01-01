@@ -115,6 +115,10 @@ type Model struct {
 
 	// live orders the writes of the live status (see commands.go).
 	live *liveQueue
+
+	// said is the line about the session just saved; saidGen tells its timer.
+	said    string
+	saidGen int
 }
 
 // sessionClient is the part of api.Client the timer uses.
@@ -251,6 +255,7 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
 
 	case tea.KeyMsg:
+		m.Unsay()
 		// Confirming state handles its own keys
 		if m.state == Confirming {
 			return m.handleConfirm(msg)
@@ -325,6 +330,18 @@ func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 		case shown || (msg.Saved && m.state == Idle && m.lastErr == ""):
 			m.waitText = common.WaitingText(msg.Left, msg.Reason)
 			m.lastErr = m.waitText
+		}
+		// Only what is stored as it was: not waiting, refused or cut.
+		if msg.Saved && m.state == Idle && msg.Left == 0 && len(msg.Refused) == 0 && len(msg.Overlaps) == 0 && msg.Session != "" {
+			m.said = "Saved: " + msg.Session
+			m.saidGen++
+			gen := m.saidGen
+			return m, tea.Tick(saidFor, func(time.Time) tea.Msg { return savedGoneMsg{gen} })
+		}
+
+	case savedGoneMsg:
+		if msg.gen == m.saidGen {
+			m.said = ""
 		}
 
 	case common.HabitSelectedMsg:
@@ -639,6 +656,10 @@ func (m Model) View() string {
 	}
 	if m.entering {
 		more = append(more, "", common.AccentStyle.Render("real study time: "+m.entry+"█"))
+	}
+
+	if m.said != "" && m.state == Idle {
+		more = append(more, common.MutedStyle.Render(m.said))
 	}
 
 	// Error

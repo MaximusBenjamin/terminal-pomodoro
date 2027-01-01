@@ -338,6 +338,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.client.DropOverlapNotes(ids...)
 		}
 		m.notice, m.warnings, m.overlaps = "", nil, nil
+		m.timer.Unsay()
 		if m.quitConfirm {
 			m.quitConfirm = false
 			switch msg.String() {

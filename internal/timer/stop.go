@@ -131,15 +131,24 @@ func (m Model) save(seconds int) (Model, tea.Cmd) {
 		return m, nil
 	}
 
+	what := strings.Join(m.named(sessions), " · ")
 	m.Forget()
 	m.reset()
 	client := m.client
 	return m, func() tea.Msg {
 		msg := client.SendPending().Msg()
-		msg.Saved = true
+		msg.Saved, msg.Session = true, what
 		return msg
 	}
 }
+
+// saidFor is how long the timer says what it saved.
+const saidFor = 5 * time.Second
+
+type savedGoneMsg struct{ gen int }
+
+// Unsay takes the line about the saved session away: a key was pressed.
+func (m *Model) Unsay() { m.said = "" }
 
 // clock formats seconds as m:ss or h:mm:ss.
 func clock(s int) string {
