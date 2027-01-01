@@ -53,25 +53,17 @@ export interface LiveDerived {
 
 const pad = (n: number) => String(n).padStart(2, '0');
 
+const formats = new Map<string, Intl.DateTimeFormat>();
+
 function zonedParts(d: Date, tz: string) {
-	const fmt = new Intl.DateTimeFormat('en-US', {
-		timeZone: tz,
-		year: 'numeric',
-		month: '2-digit',
-		day: '2-digit',
-		hour: '2-digit',
-		minute: '2-digit',
-		second: '2-digit',
-		hour12: false
-	});
+	let fmt = formats.get(tz);
+	if (!fmt) {
+		fmt = new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' });
+		formats.set(tz, fmt);
+	}
 	const parts = fmt.formatToParts(d);
 	const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '0';
-	return {
-		year: Number(get('year')),
-		month: Number(get('month')),
-		day: Number(get('day')),
-		hour: Number(get('hour')) % 24
-	};
+	return { year: Number(get('year')), month: Number(get('month')), day: Number(get('day')) };
 }
 
 export function effectiveDateKey(iso: string, tz: string): string {

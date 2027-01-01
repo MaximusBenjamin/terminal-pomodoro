@@ -11,6 +11,7 @@
 // supabase/config.toml) so plain unauthenticated GETs work.
 
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { readAll } from '../_shared/board.ts';
 import { handleStats } from '../_shared/profile.ts';
 import type { PublicHabit, PublicSession, PublicLiveState } from '../_shared/stats.ts';
 
@@ -39,9 +40,19 @@ Deno.serve((req) =>
 				return (data as string | null) ?? null;
 			},
 			async read(uid) {
-				const [habitsR, sessionsR, liveR, settingsR] = await Promise.all([
+				const [habitsR, sessions, liveR, settingsR] = await Promise.all([
 					admin.from('habits').select('id, name, color, counts_for_streak').eq('user_id', uid).eq('archived', false),
-					admin.from('sessions').select('habit_id, actual_seconds, overtime_seconds, completed, start_time').eq('user_id', uid),
+					readAll(async (from, to) => {
+						const { data, error } = await admin
+							.from('sessions')
+							.select('habit_id, actual_seconds, overtime_seconds, completed, start_time')
+							.eq('user_id', uid)
+							.order('start_time')
+							.order('id')
+							.range(from, to);
+						if (error) throw error;
+						return data as PublicSession[];
+					}),
 					admin.from('live_state').select('active, state, habit_id, planned_minutes, started_at, elapsed_base_seconds, source, updated_at').eq('user_id', uid).maybeSingle(),
 					admin
 						.from('user_settings')
@@ -49,10 +60,10 @@ Deno.serve((req) =>
 						.eq('user_id', uid)
 						.maybeSingle()
 				]);
-				if (habitsR.error || sessionsR.error || liveR.error || settingsR.error) throw new Error('read failed');
+				if (habitsR.error || liveR.error || settingsR.error) throw new Error('read failed');
 				return {
 					habits: (habitsR.data ?? []) as PublicHabit[],
-					sessions: (sessionsR.data ?? []) as PublicSession[],
+					sessions,
 					live: (liveR.data ?? null) as PublicLiveState | null,
 					leeway: (settingsR.data?.leeway_days_per_week ?? 0) as number,
 					streakMin: (settingsR.data?.streak_min_minutes ?? 0) as number,
